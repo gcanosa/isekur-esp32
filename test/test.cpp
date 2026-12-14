@@ -104,6 +104,70 @@ int main(int, char** argv) {
     for (auto& l : web) js << l << "\n";
     js << set << "\n";
 
+    // autoaway
+    clock += 60000, c.tick(), c.take(s), web.clear();
+    auto hook = c.cast;
+    auto run = [&](int sec) { while (sec--) clock += 1000, c.tick(); return all(c.take(s)); };
+    c.cast = nullptr;
+    {
+        int left = c.screens.exchange(0);
+        c.exec(c.home, "/set autoaway.enabled on");
+        assert(!has(run(20), "AWAY")), assert(has(run(20), "AWAY :Not here right now\r\n"));
+        feed(":x 306 me_ :away\r\n"), assert(s->away && !has(run(5), "AWAY"));
+        c.screens = 1, assert(has(run(2), "AWAY\r\n"));
+        feed(":x 305 me_ :back\r\n");
+        clock += 60000, c.exec(b, "/away mine"), feed(":x 306 me_ :away\r\n");
+        assert(has(run(5), "AWAY :mine") && !has(run(5), "AWAY"));  // yours is left alone
+        feed(":x 305 me_ :back\r\n"), c.exec(c.home, "/set autoaway.enabled off"), c.screens = left;
+    }
+    c.cast = hook;
+
+    // previews
+    assert(public_ip(0x08080808) && !public_ip(0x7F000001) && !public_ip(0xC0A80151) && !public_ip(0x0A000001) && !public_ip(0xAC1F0001) && !public_ip(0xA9FEA9FE) && !public_ip(0) && !public_ip(0xFFFFFFFF) && public_ip(0xAC200001));
+    for (const char* x : {"http://a.b/", "https://u@a.b/", "https://a.b:22/", "https://[::1]/", "https:///x", "https://a.b\\@c/"}) assert(url_host(x) == (strstr(x, "\\") ? "a.b" : ""));
+    assert(url_join("https://a.b/c/d?e/f", "x.png") == "https://a.b/c/x.png" && url_join("https://a.b", "/x") == "https://a.b/x" && url_join("https://a.b/", "//c.d/x") == "https://c.d/x");
+    assert(url_join("https://a.b/", "javascript:x").empty() && url_join("https://a.b/", "http://a.b/").empty() && url_join("https://a.b/", "data:x").empty());
+    std::vector<Fetch> jobs;
+    c.fetch = [&](const Fetch& f) { jobs.push_back(f); };
+    feed(":r!u@h PRIVMSG #auto :https://no.example/\r\n"), assert(jobs.empty());
+    c.exec(c.home, "/set preview.enabled on");
+    feed(":r!u@h PRIVMSG #auto :see (http://a.example/x), www.b.example and https://c.example/p.PNG?1 https://d.example https://youtu.be/q\r\n");
+    assert(jobs.size() == 2 && jobs[0].url == "https://a.example/x" && jobs[1].url == "https://www.b.example" && has(b->lines.back().em, "\"image\""));
+    Fetch pg = jobs[0];
+    pg.status = 200, pg.type = "text/html", pg.body = "<html><HEAD><title>no</title><meta name=x content='>'><meta property=\"og:title\" content=\"A &amp; B > C &#x1b;[31m\"><meta content='/i.png' property='og:image'></head>";
+    web.clear(), c.fetched(pg);
+    assert(has(all(web), "\"title\":\"A & B > C [31m\"") && has(all(web), "https://a.example/i.png"));
+    for (const char* x : {"", "<title>", "<title></title>", "<meta", "<meta name=", "<meta name=\"", "<title>&#;&#x;&;&</title>", "<meta content"}) pg.body = x, c.fetched(pg);
+    pg.id = 999999, c.fetched(pg), pg.buf = 999, c.fetched(pg);
+    c.select(b), t.resize(100, 30), assert(has(t.render(), "a.example · A & B > C"));
+    c.exec(c.home, "/set preview.enabled off");
+
+    // twilight: Berlin, 21 June 2026: the sun sets at 21:33 and rises at 4:43 (CEST)
+    assert(std::abs(sun_altitude(1782070380, 52.52, 13.40) + 0.83) < 0.5 && std::abs(sun_altitude(1782009780, 52.52, 13.40) + 0.83) < 0.5);
+    assert(sun_altitude(1782039600, 52.52, 13.40) > 55 && sun_altitude(1782039600, -33.9, 151.2) < -20);
+    c.exec(c.home, "/set twilight.location 52.52,13.40");
+    assert(c.night(1782039600) == 0 && c.night(1782086400) > 0.95 && c.night(1782070380) > 0.4 && c.night(1782070380) < 0.6);
+    for (const char* x : {"/set twilight.location 99,1", "/set twilight.location Berlin", "/set twilight.start 25:00", "/set twilight.night 10", "/set twilight.mode x"}) c.exec(c.home, x), assert(c.home->lines.back().kind == LK::ERROR);
+    c.exec(c.home, "/set twilight.mode always"), c.exec(c.home, "/set twilight.enabled on");
+    web.clear(), run(40), assert(c.tint[0] > 0.99f && c.tint[2] < 0.6f && has(all(web), "\"tint\":["));
+    assert(!t.render().empty()), web.clear(), run(5), assert(!has(all(web), "\"theme\""));  // settled: quiet
+    c.exec(c.home, "/twilight off"), run(40), assert(!c.tinted());
+    c.exec(c.home, "/set twilight.enabled off");
+
+    // screensavers
+    for (const char* k : {"matrix", "particles", "stars"}) {
+        c.exec(c.home, std::string("/screensaver ") + k), assert(c.saver == k);
+        c.web_input("{\"t\":\"ssize\",\"w\":9999,\"h\":0}"), c.web_input("{\"t\":\"ssize\",\"w\":80,\"h\":24}");
+        for (int i = 0; i < 300; i++) { clock += 100, c.tick(); if (i % 97 == 0) t.resize(20 + i, 6 + i / 10); std::string o = t.render(); assert(!o.empty() || !*k); }
+        t.input("x", 1), assert(c.saver.empty() && has(t.render(), "?25h"));
+    }
+    c.exec(c.home, "/set screensaver.idle 1"), run(70), assert(!c.saver.empty());
+    c.web_input("{\"t\":\"wake\",\"move\":1}"), assert(c.saver.empty());
+    c.exec(c.home, "/set screensaver.idle 0");
+    for (auto& x : web) js << x << "\n";
+    js << c.web_snapshot()[0] << "\n";
+    js.close();
+
     // a drop: back with the same channels; gone for good when removed
     c.disconnected(s, "test");
     assert(!b->joined && b->want && s->retry_at > clock);

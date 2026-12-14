@@ -40,6 +40,8 @@ const std::vector<CmdInfo> COMMANDS = {
     {"set", "[section.key [value]]", "Show or change a setting (\"\" clears it)", ""},
     {"theme", "[name]", "Show or change the theme", ""},
     {"clear", "", "Empty this tab", ""},
+    {"screensaver", "[matrix|particles|stars]", "Start a screensaver; any key ends it", ""},
+    {"twilight", "[preview | off [minutes] | auto | 1000..6500]", "Warmer colors at night", ""},
     {"web", "on|off", "Start or stop the webchat", ""},
     {"login", "user password", "The login for SSH and the webchat", "passwd"},
     {"wifi", "\"network\" \"password\"", "The Wi-Fi to join", ""},
@@ -63,6 +65,20 @@ const std::vector<Key> KEYS = {
     {"general", "scrollback", "300", nullptr, false, "Look"},
     {"general", "ntp_server", "pool.ntp.org", nullptr, false, "Board"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
+    {"autoaway", "enabled", "off", ONOFF, false, "Away by itself when nobody is attached"},
+    {"autoaway", "idle", "0", nullptr, false, "Away by itself when nobody is attached"},
+    {"autoaway", "grace", "30", nullptr, false, "Away by itself when nobody is attached"},
+    {"autoaway", "message", "Not here right now", nullptr, false, "Away by itself when nobody is attached"},
+    {"preview", "enabled", "off", ONOFF, false, "A card under links"},
+    {"screensaver", "idle", "0", nullptr, false, "Minutes without anyone, 0: never"},
+    {"screensaver", "saver", "random", "random matrix particles stars", false, "Minutes without anyone, 0: never"},
+    {"twilight", "enabled", "off", ONOFF, false, "Warmer colors at night"},
+    {"twilight", "mode", "sun", "sun schedule always", false, "Warmer colors at night"},
+    {"twilight", "location", "", nullptr, false, "Warmer colors at night"},
+    {"twilight", "start", "21:00", nullptr, false, "Warmer colors at night"},
+    {"twilight", "end", "07:00", nullptr, false, "Warmer colors at night"},
+    {"twilight", "night", "3400", nullptr, false, "Warmer colors at night"},
+    {"twilight", "dim", "0", nullptr, false, "Warmer colors at night"},
     {"server", "host", "", nullptr, false, "Connection"},
     {"server", "port", "6667", nullptr, false, "Connection"},
     {"server", "tls", "false", "true false", false, "Connection"},
@@ -162,6 +178,8 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
         if (a > b->activity) b->activity = a;
         b->web_dirty = true;
     }
+    l.id = next_line++;
+    if ((k == LK::MSG || k == LK::ACTION) && b->srv && b->type != BT::STATUS && on("preview", "enabled")) preview(b, l);
     b->lines.push_back(std::move(l)), b->added++;
     size_t max = std::clamp(atoi(opt("general", "scrollback").c_str()), 50, 1000);
     while (b->lines.size() > max) b->lines.pop_front();
@@ -214,7 +232,7 @@ void Core::connected(Server* s) {
     std::string sec = "server." + s->name, user = opt("general", "user"), pass = opt(sec, "password");
     s->state = SS::REGISTERING, s->inbuf.clear(), s->sendq.clear(), s->caps.clear(), s->caps_ls.clear(), s->nick_tries = 0;
     s->nick = opt(sec, "nick").empty() ? opt("general", "nick") : opt(sec, "nick");
-    s->umodes.clear(), s->away = false, s->lag_ms = 0, s->ping_at = 0, s->rx_at = now_ms(), s->tokens = 5, s->tokens_at = now_ms();
+    s->umodes.clear(), s->away = s->auto_away = false, s->lag_ms = 0, s->ping_at = 0, s->rx_at = now_ms(), s->tokens = 5, s->tokens_at = now_ms();
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
     send(s, "CAP LS 302");
     if (!pass.empty()) send(s, "PASS :" + pass);
@@ -435,7 +453,7 @@ void Core::numeric(Server* s, const Msg& m) {
         }
         for (auto& x : bufs) if (x->srv == s) x->web_dirty = true;
         return;
-    case 305: s->away = false; break;
+    case 305: s->away = s->auto_away = false; break;
     case 306: s->away = true; break;
     case 324:
         if (b) { std::string md = m.p(2); md.erase(std::remove(md.begin(), md.end(), '+'), md.end()); b->modes = md, changed(b); return; }
@@ -566,7 +584,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     else if (cmd == "nick") { if (args.empty()) usage(); else send(s, "NICK " + word(args)); }
     else if (cmd == "raw") { if (args.empty()) usage(); else send(s, args); }
     else if (cmd == "whois") { std::string n = word(args); if (n.empty()) n = b->name; send(s, "WHOIS " + n + " " + n); }
-    else if (is({"away", "back"})) send(s, cmd == "back" || args.empty() ? "AWAY" : "AWAY :" + args);
+    else if (is({"away", "back"})) s->auto_away = false, send(s, cmd == "back" || args.empty() ? "AWAY" : "AWAY :" + args);
     else if (is({"topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice"})) {
         if (b->type != BT::CHANNEL) return err("Only in a channel's tab");
         if (cmd == "topic") {
@@ -621,6 +639,14 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     } else if (cmd == "clear") {
         b->lines.clear(), ver++;
         if (cast) cast(web_lines(b, "lines", 0, 0));
+    }
+    else if (cmd == "screensaver") {
+        std::string k = word(args);
+        if (!k.empty() && (" random " + std::string(ci->usage)).find(k) == std::string::npos) return usage();
+        if (!saver_start(k.empty() ? opt("screensaver", "saver") : k)) err("No terminal or webchat attached to show it on");
+    } else if (cmd == "twilight") {
+        std::string r = twilight_cmd(args);
+        print(b, r[0] == '!' ? LK::ERROR : LK::INFO, r[0] == '!' ? r.substr(1) : r);
     }
     // ---- the board
     else if (cmd == "web") {
@@ -721,6 +747,11 @@ void Core::set(Buffer* b, std::string args) {
     if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return err(k + " is one of: " + i->choices);
     if (k == "port" && !v.empty() && !number(v, 1, 65535)) return err("The port is 1 to 65535");
     if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return err("scrollback is 50 to 1000 lines");
+    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}};
+    for (auto& r : RANGE) if (sec == r.sec && k == r.key && !v.empty() && !number(v, r.lo, r.hi)) return err(k + " is " + std::to_string(r.lo) + " to " + std::to_string(r.hi));
+    double la, lo;
+    if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
+    if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return err(k + " is an hour, as 21:00");
     if (clear) cfg[sec].erase(k);
     else cfg[sec][k] = v;
     save = true, ver++;
@@ -740,5 +771,6 @@ void Core::tick() {
         if (now - s->rx_at > 180000) { if (s->rx_at) print(s->status, LK::ERROR, "No answer for 3 minutes"), s->gen++, s->rx_at = now; }
         else if (s->state == SS::CONNECTED && !s->ping_at && now - s->rx_at > 60000) s->ping_at = now, send(s.get(), "PING :lag");
     }
+    extras();
     web_flush();
 }

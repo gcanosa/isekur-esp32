@@ -1,5 +1,6 @@
 // iSekur lite: the state every screen shares (SSH terminal, webchat, USB console). No ESP-IDF in here: test/ builds it on a PC.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <ctime>
 #include <deque>
@@ -59,7 +60,7 @@ time_t parse_server_time(const std::string& iso);
 
 // ---- core.cpp --------------------------------------------------------------
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; };
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; std::string em = {}; std::vector<std::string> cards = {}; };  // em, cards: its previews, for the webchat (JSON) and the terminal
 enum class BT { STATUS, CHANNEL, QUERY };
 enum class SS { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED };
 struct Nick { std::string nick, prefix; bool away = false; };
@@ -91,11 +92,32 @@ struct Server {
     double tokens = 5;                  // flood control: 5 lines at once, then one every 2 s
     long long tokens_at = 0, retry_at = 0, up_at = 0, rx_at = 0, ping_at = 0, ctcp_at = 0;  // ms
     int fails = 0, lag_ms = 0, nick_tries = 0;
-    bool away = false;
+    bool away = false, auto_away = false;  // auto_away: autoaway said so
     std::string inbuf;
 };
 struct CmdInfo { const char *name, *usage, *summary, *aliases; };
 extern const std::vector<CmdInfo> COMMANDS;
+
+// ---- extra.cpp: autoaway, preview, screensaver, twilight ----------------------
+struct Cell { uint32_t ch = ' '; Style st; bool operator==(const Cell& o) const { return ch == o.ch && st == o.st; } };
+struct Saver {  // the picture on one screen
+    void frame(const std::string& kind, int w, int h, long long now, std::vector<Cell>& g);
+private:
+    struct P { float x, y, vx, vy, ph, sp; int n; };
+    std::string kind;
+    int w = 0, h = 0;
+    long long at = 0, next = 0;
+    std::vector<P> p;
+    std::vector<uint32_t> glyphs;
+    P meteor{};
+};
+struct Fetch { int buf = 0; long long id = 0; std::string url, show; int status = 0; std::string type, body; };  // a page for a line's preview; show: the link as posted
+bool public_ip(uint32_t host_order);
+std::string url_host(const std::string& u);
+std::string url_join(const std::string& base, const std::string& u);
+double sun_altitude(time_t t, double lat, double lon);
+bool parse_place(const std::string& s, double& lat, double& lon);
+int parse_hhmm(const std::string& s);
 
 struct Core {
     std::recursive_mutex mu;  // ponytail: one lock for everything; every screen and network task takes it briefly
@@ -113,6 +135,30 @@ struct Core {
     std::function<std::string()> board_status;
     std::function<void()> wifi_apply, web_apply, login_changed, reboot;
     std::function<long long()> now_ms;
+    std::function<void(const Fetch&)> fetch;  // gets url, then calls fetched()
+
+    // extra.cpp
+    std::atomic<int> screens{0};                        // SSH terminals attached
+    long long key_at = 0, moved_at = 0, gone_at = 0;    // the last key; the last sign of anyone; the last moment somebody was attached
+    std::string saver, last_saver;                      // the screensaver running, "" none
+    Saver web_saver;
+    std::vector<Cell> web_shown;
+    int web_w = 0, web_h = 0;
+    bool web_full = false, tw_moving = false;
+    float tint[3] = {1, 1, 1};                          // what every color is multiplied by now
+    unsigned tint_ver = 0;
+    long long tw_off = 0, tw_preview = 0, extra_at = 0;
+    long tw_hold = 0;
+    bool attached() const;
+    void poke(bool move = false);
+    bool saver_start(std::string kind);
+    double night(time_t t) const;
+    bool tinted() const;
+    Style shade(Style s, RGB under) const;              // s under the tint; under: what is behind a style without a background
+    std::string twilight_cmd(std::string args);
+    void preview(Buffer* b, Line& l);
+    void fetched(const Fetch& f);
+    void extras();
 
     void init(const Ini& c);
     std::string opt(const std::string& sec, const std::string& k) const;  // the setting, else its default
@@ -144,6 +190,7 @@ struct Core {
 
 private:
     int next_id = 1;
+    long long next_line = 1;
     time_t line_ts = 0;  // the server-time of the line being read
     std::string last_stat;
     void line(Server* s, const Msg& m);
@@ -164,12 +211,13 @@ extern const std::vector<Key> KEYS;  // every setting; sec "server": each [serve
 std::string net_label(const Server* s);
 
 // ---- tui.cpp: one SSH terminal ---------------------------------------------
-struct Cell { uint32_t ch = ' '; Style st; bool operator==(const Cell& o) const { return ch == o.ch && st == o.st; } };
 struct Tui {
     Core& c;
     int w = 80, h = 24;
     bool quit = false;
-    explicit Tui(Core& core) : c(core) {}
+    explicit Tui(Core& core) : c(core) { c.screens++; }
+    ~Tui() { c.screens--; }
+    Tui(const Tui&) = delete;
     void resize(int cols, int rows);
     void input(const char* d, size_t n);  // keys, as the terminal sends them
     std::string render();                 // the escapes that bring its screen up to date, "" if it is
@@ -183,7 +231,9 @@ private:
     bool paste = false, stale = true;
     long long bottom = -1;  // scrolled back: the line number at the bottom; -1: the newest
     int scr_buf = 0, page = 10;
-    unsigned seen = ~0u;
+    unsigned seen = ~0u, tint_seen = 0;
+    Saver saver;
+    long long saver_at = 0;
     std::string clock, comp_head, comp_tail;
     std::vector<std::string> comp;
     size_t comp_at = 0;
@@ -196,4 +246,5 @@ private:
     int put(int x, int y, int x1, const std::string& s, Style st);
     void fill(int x, int y, int x1, Style st);
     void chat(int x, int y0, int x1, int y1);
+    std::string flush(bool full);
 };

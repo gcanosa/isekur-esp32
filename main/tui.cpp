@@ -95,6 +95,11 @@ void Tui::chat(int x, int y0, int x1, int y1) {
             at = e;
             if (cells.empty()) break;
         }
+        for (size_t k = l.cards.size(); k-- > 0 && y > y0;) {  // a row for each preview
+            y--;
+            if (nw) put(tx - 2, y, x1, T.lay("separator", "│"), over(T.get("separator"), def));
+            put(tx, y, x1, "└ " + l.cards[k], over(T.get("info"), def));
+        }
         for (size_t r = rows.size(); r-- > 0 && y > y0;) {
             y--;
             for (size_t i = rows[r].first; i < rows[r].second && tx + (int)(i - rows[r].first) < x1; i++) g[y * w + tx + (i - rows[r].first)] = cells[i];
@@ -116,7 +121,37 @@ static std::string sgr(const Style& s) {
     return o + "m";
 }
 
+std::string Tui::flush(bool full) {  // the cells that changed
+    std::string o;
+    Style at{-2, -2, -1};
+    RGB under = c.theme.get("default").bg;
+    if (full) o += "\x1b[0m\x1b[2J";
+    if (full || tint_seen != c.tint_ver) shown.assign(g.size(), {0xffffffff, {}});
+    tint_seen = c.tint_ver;
+    for (int y = 0; y < h; y++) {
+        int pen = -1;
+        for (int x = 0; x < w; x++) {
+            size_t i = (size_t)y * w + x;
+            if (g[i] == shown[i] || !g[i].ch) continue;
+            if (pen != x) o += "\x1b[" + std::to_string(y + 1) + ";" + std::to_string(x + 1) + "H";
+            if (!(at == g[i].st)) at = g[i].st, o += sgr(c.shade(at, under));
+            utf8_put(o, g[i].ch);
+            pen = x + (x + 1 < w && !g[i + 1].ch ? 2 : 1);
+        }
+    }
+    shown.swap(g);
+    return o;
+}
+
 std::string Tui::render() {
+    if (!c.saver.empty()) {
+        long long ms = c.now_ms();
+        if (ms - saver_at < 90) return "";  // ponytail: ~10 frames a second, SSH encrypts each
+        bool full = stale || shown.size() != (size_t)w * h;
+        saver_at = ms, stale = false, clock.clear();
+        saver.frame(c.saver, w, h, ms, g);
+        return "\x1b[?25l" + flush(full);
+    }
     std::string now = fmt_time(time(nullptr), "%H:%M");
     if (!stale && seen == c.ver && clock == now) return "";
     bool full = stale || shown.size() != (size_t)w * h;
@@ -189,26 +224,14 @@ std::string Tui::render() {
     put(px, h - 1, w, line.substr(from), in);
     int cx = std::min(w - 1, px + width(from, cur));
 
-    std::string o;
-    Style at{-2, -2, -1};
-    if (full) o += "\x1b[0m\x1b[2J", shown.assign(g.size(), {0xffffffff, {}});
-    for (int y = 0; y < h; y++) {
-        int pen = -1;
-        for (int x = 0; x < w; x++) {
-            size_t i = (size_t)y * w + x;
-            if (g[i] == shown[i] || !g[i].ch) continue;
-            if (pen != x) o += "\x1b[" + std::to_string(y + 1) + ";" + std::to_string(x + 1) + "H";
-            if (!(at == g[i].st)) at = g[i].st, o += sgr(at);
-            utf8_put(o, g[i].ch);
-            pen = x + (x + 1 < w && !g[i + 1].ch ? 2 : 1);
-        }
-    }
-    shown.swap(g);
-    return "\x1b[?25l" + o + "\x1b[0m\x1b[" + std::to_string(h) + ";" + std::to_string(cx + 1) + "H\x1b[?25h";
+    return "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(h) + ";" + std::to_string(cx + 1) + "H\x1b[?25h";
 }
 
 // ---- keys ------------------------------------------------------------------------
 void Tui::input(const char* d, size_t n) {
+    bool asleep = !c.saver.empty();
+    c.poke();
+    if (asleep) return;  // that key only woke it
     for (size_t i = 0; i < n; i++) {
         char ch = d[i];
         if (!esc.empty()) {  // ESC [ ... letter, ESC O letter, or Alt+key

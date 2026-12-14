@@ -14,9 +14,9 @@ std::string Core::web_line(const Line& l) {
     localtime_r(&l.ts, &lt);
     lt.tm_hour = lt.tm_min = lt.tm_sec = 0, lt.tm_isdst = -1, lt.tm_mday++;  // its day ends at the next midnight
     std::string f = opt("general", "timestamp");
-    return "{\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
+    return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
            ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + "}";
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
@@ -45,8 +45,17 @@ std::string Core::web_order() {
 }
 std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":\"\",\"fsize\":" + json_str(theme.lay("font_size", "")) +
-                    ",\"tsa\":\"\",\"tsh\":\"\",\"tree\":\"\",\"treew\":\"\",\"ah\":\"\",\"ub\":\"on\",\"logs\":0,\"zen\":null,\"tint\":null,\"el\":{";
-    auto el = [&](const std::string& k, const Style& s) {
+                    ",\"tsa\":\"\",\"tsh\":\"\",\"tree\":\"\",\"treew\":\"\",\"ah\":\"\",\"ub\":\"on\",\"logs\":0,\"zen\":null,\"tint\":";
+    char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
+    if (tinted()) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,1]", tint[0], tint[1], tint[2]);
+    o += std::string(tj) + ",\"el\":{";
+    RGB dbg = theme.get("default").bg, tbg = theme.get("tabbar").bg;
+    if (dbg < 0) dbg = 0x0e0f17;  // the page's own
+    auto el = [&](const std::string& k, Style s) {
+        if (tinted() && k == "default") { if (s.bg < 0) s.bg = dbg; if (s.fg < 0) s.fg = 0xd6d8e6; }  // a theme that leaves them to the page: warmed too
+        RGB on_tabs = shade({s.fg, tbg < 0 ? dbg : tbg, 0}, dbg).fg;
+        s = shade(s, dbg);
+        if (k == "tab_data" || k == "tab_msg" || k == "tab_hilight") s.fg = on_tabs;  // the page draws these on the tab list, not on their own background
         o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":{\"fg\":" + json_str(rgb_hex(s.fg)) + ",\"bg\":" + json_str(rgb_hex(s.bg)) + ",\"a\":" + num(s.attr) + "}";
     };
     for (auto& [k, s] : theme.el) el(k, s);
@@ -55,8 +64,8 @@ std::string Core::web_theme() {
     o += "},\"lay\":{";
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
     o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":\":\"},\"nicks\":[";
-    for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(n));
-    o += "],\"self\":" + json_str(rgb_hex(theme.get("msg_self").fg)) + ",\"themes\":[";
+    for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg).fg));
+    o += "],\"self\":" + json_str(rgb_hex(shade(theme.get("msg_self"), dbg).fg)) + ",\"themes\":[";
     for (auto& n : theme_names()) o += std::string(o.back() == '[' ? "" : ",") + json_str(n);
     return o + "]}";
 }
@@ -72,7 +81,7 @@ std::string Core::web_stat() {
 
 // all of the session, for a browser that just came; "update" ends it
 std::vector<std::string> Core::web_snapshot() {
-    std::vector<std::string> v = {web_theme(), "{\"t\":\"ss\",\"on\":false}"};
+    std::vector<std::string> v = {web_theme(), std::string("{\"t\":\"ss\",\"on\":") + (saver.empty() ? "false}" : "true}")};
     for (auto& b : bufs) v.push_back(web_buf(b.get(), true));
     v.push_back(web_order());
     std::string cm = "{\"t\":\"cmds\",\"list\":[";
@@ -111,9 +120,11 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     auto m = json_flat(json);
     const std::string& t = m["t"];
     if (t == "ping") return {"{\"t\":\"pong\"}"};
+    if (t == "wake") { poke(!m["move"].empty()); return {}; }
+    if (t == "ssize") { web_w = std::clamp(atoi(m["w"].c_str()), 1, 250), web_h = std::clamp(atoi(m["h"].c_str()), 1, 80), web_full = true; return {}; }
     Buffer* b = by_id(atoi(m["buf"].c_str()));
     if (!b) return {};
-    if (t == "input") exec(b, m["text"]);
+    if (t == "input") poke(), exec(b, m["text"]);
     else if (t == "focus") { if (m["pick"] == "1" && b != active) select(b); }
     else if (t == "read" || t == "seen") { if (b->activity || b->unread) b->activity = b->unread = 0, changed(b); }
     else if (t == "readall") { for (auto& x : bufs) x->activity = x->unread = 0, changed(x.get()); }

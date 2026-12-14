@@ -249,6 +249,7 @@ extern "C" void app_main() {
     core.wifi_apply = [] { do_wifi = true; };
     core.web_apply = core.login_changed = [] { do_web = true; };
     core.reboot = [] { do_reboot = true; };
+    fetch_start();
     net_up();  // before the client: its tasks look at the network
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);

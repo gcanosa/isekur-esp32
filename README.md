@@ -5,7 +5,7 @@ A small iSekur IRC client that lives on the board and stays connected. You use i
 - **SSH**: `ssh <user>@<board>` opens the client in your terminal.
 - **Webchat**: `https://<board>` serves iSekur's own webchat page.
 
-All 46 iSekur themes are in the firmware. There are no plugins.
+All 46 iSekur themes are in the firmware. There is no plugin system, but four of iSekur's plugins are built in (below).
 
 ## The board
 
@@ -44,6 +44,19 @@ SSH and the webchat don't listen until there is a login. Then, from any of the t
     /theme dracula
 
 `/help` lists the commands, `/set` the settings. `/detach` leaves SSH; the client stays connected.
+
+## Built in, off until you turn them on
+
+| | Turn on | What it does |
+|---|---|---|
+| autoaway | `/set autoaway.enabled on` | Away when no terminal or webchat is open for `autoaway.grace` seconds (30), or after `autoaway.idle` minutes without a key. Back when you return. |
+| preview | `/set preview.enabled on` | A card under links: with pictures and players in the webchat, as a line of text in the terminal. |
+| screensaver | `/set screensaver.idle 10` | Matrix, particles or stars after 10 minutes without anyone. `/screensaver [name]` starts one now; any key ends it. |
+| twilight | `/set twilight.enabled on` | Warmer colors at night. `/set twilight.location 52.52,13.40` follows the sun where you are, worked out on the board; without it, `twilight.start` to `twilight.end` in `general.timezone`. `/twilight preview` shows it. |
+
+- `general.timezone` takes a POSIX one: `CET-1CEST,M3.5.0,M10.5.0/3` for most of Europe.
+- With preview on, the board asks each linked site for its page, so that site sees your address. It only uses https, and never asks anything inside your network. The pictures load in your browser from their own site.
+- Twilight can't warm colors a theme leaves to your terminal (the `default` theme's chat text).
 
 ## Good to know
 

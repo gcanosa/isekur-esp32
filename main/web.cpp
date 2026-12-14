@@ -80,7 +80,7 @@ static esp_err_t answer(httpd_req_t* r, const char* status, const char* type, co
     httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
     httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
-    httpd_resp_set_hdr(r, "Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
+    httpd_resp_set_hdr(r, "Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' https:; frame-ancestors 'none'");
     return httpd_resp_send(r, (const char*)d, n);
 }
 static esp_err_t answer(httpd_req_t* r, const char* status, const std::string& json) { return answer(r, status, "application/json", json.data(), json.size()); }

@@ -1,0 +1,4 @@
+# for the emulator only (sdkconfig.qemu): QEMU 9.2.2 hangs at the start with an otadata partition
+nvs,      data, nvs,     0x9000,  0x10000
+phy_init, data, phy,     0x1b000, 0x1000
+factory,  app,  factory, 0x20000, 4M
