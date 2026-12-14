@@ -118,6 +118,10 @@ std::string url_join(const std::string& base, const std::string& u);
 double sun_altitude(time_t t, double lat, double lon);
 bool parse_place(const std::string& s, double& lat, double& lon);
 int parse_hhmm(const std::string& s);
+std::string tz_rule(const std::string& zone);  // Europe/Berlin, Berlin or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3: the rule; "" if none
+struct Plugin { const char *name, *desc; };      // iSekur's plugins that are built in here: /plugin
+extern const std::vector<Plugin> PLUGINS;
+struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
 
 struct Core {
     std::recursive_mutex mu;  // ponytail: one lock for everything; every screen and network task takes it briefly
@@ -133,7 +137,8 @@ struct Core {
     std::function<void(std::shared_ptr<Server>)> start_net;
     std::function<std::string(const std::string&)> hash_pw;
     std::function<std::string()> board_status;
-    std::function<void()> wifi_apply, web_apply, login_changed, reboot;
+    std::function<void()> wifi_apply, web_apply, login_changed, reboot, ntp_apply;
+    std::function<std::string()> clock_status;  // where the time came from
     std::function<long long()> now_ms;
     std::function<void(const Fetch&)> fetch;  // gets url, then calls fetched()
 
@@ -159,6 +164,11 @@ struct Core {
     void preview(Buffer* b, Line& l);
     void fetched(const Fetch& f);
     void extras();
+    void plugin_cmd(Buffer* b, std::string args);
+    Panel panel(const std::string& plugin);
+    std::string plugins_json(Buffer* b);
+    bool clock_ok = false;      // the time came (NTP)
+    long long clock_base = 0;   // before that: time() - uptime
 
     void init(const Ini& c);
     std::string opt(const std::string& sec, const std::string& k) const;  // the setting, else its default
@@ -206,7 +216,7 @@ private:
     void drop_server(Server* s);
     void changed(Buffer* b, bool nicks = false) { b->web_dirty = true, b->web_nicks |= nicks, ver++; }
 };
-struct Key { const char *sec, *key, *def, *choices; bool secret; const char* group; };
+struct Key { const char *sec, *key, *def, *choices; bool secret; const char* group; const char* help = ""; };
 extern const std::vector<Key> KEYS;  // every setting; sec "server": each [server.<name>]
 std::string net_label(const Server* s);
 
@@ -247,4 +257,13 @@ private:
     void fill(int x, int y, int x1, Style st);
     void chat(int x, int y0, int x1, int y1);
     std::string flush(bool full);
+    // the /plugin window
+    int dlg = 0;                // 0 closed, 1 the list, 2 one plugin's settings
+    size_t sel = 0;
+    bool editing = false;
+    std::string of, edit, said;
+    std::vector<const Key*> keys() const;
+    void dialog(const std::string& k);
+    void run(const std::string& cmd);
+    void draw_dialog(int& cx, int& cy);
 };

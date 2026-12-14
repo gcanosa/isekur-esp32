@@ -222,9 +222,11 @@ std::string Tui::render() {
     size_t from = 0;
     while (from < cur && width(from, cur) >= w - px - 1) utf8_next(line, from);
     put(px, h - 1, w, line.substr(from), in);
-    int cx = std::min(w - 1, px + width(from, cur));
+    int cx = std::min(w - 1, px + width(from, cur)), cy = h - 1;
+    if (dlg) draw_dialog(cx, cy);
+    if (dlg && !editing) return "\x1b[?25l" + flush(full);
 
-    return "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(h) + ";" + std::to_string(cx + 1) + "H\x1b[?25h";
+    return "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(cy + 1) + ";" + std::to_string(cx + 1) + "H\x1b[?25h";
 }
 
 // ---- keys ------------------------------------------------------------------------
@@ -234,6 +236,8 @@ void Tui::input(const char* d, size_t n) {
     if (asleep) return;  // that key only woke it
     for (size_t i = 0; i < n; i++) {
         char ch = d[i];
+        if (dlg && esc.empty() && ch != 0x1b && saved.empty() && (unsigned char)ch < 0x80) { dialog(std::string(1, ch)); continue; }
+        if (dlg && !saved.empty() && saved.size() + 1 >= (size_t)((unsigned char)saved[0] < 0xe0 ? 2 : (unsigned char)saved[0] < 0xf0 ? 3 : 4)) { dialog(saved + ch); saved.clear(); continue; }
         if (!esc.empty()) {  // ESC [ ... letter, ESC O letter, or Alt+key
             if (ch == 0x1b) { esc = ch; continue; }
             esc += ch;
@@ -255,6 +259,7 @@ void Tui::input(const char* d, size_t n) {
             key(cp);
         }
     }
+    if (dlg && esc == "\x1b") esc.clear(), dialog("\x1b");  // ponytail: a lone Esc at the end of what came is the key, not the start of a sequence
     seen = ~c.ver;  // draw the input line again
 }
 
@@ -272,6 +277,7 @@ void Tui::scroll(int d) {
 void Tui::sequence(const std::string& s) {
     auto left = [&] { if (cur) do cur--; while (cur && ((unsigned char)line[cur] & 0xc0) == 0x80); };
     auto right = [&] { if (cur < line.size()) do cur++; while (cur < line.size() && ((unsigned char)line[cur] & 0xc0) == 0x80); };
+    if (dlg && s != "[200~" && s != "[201~") return dialog("\x1b" + s);
     if (s == "[200~") paste = true;
     else if (s == "[201~") paste = false;
     else if (paste) return;
@@ -333,6 +339,13 @@ void Tui::enter_key() {
     if (!secret && (hist.empty() || hist.back() != l)) hist.push_back(l);
     if (hist.size() > 100) hist.pop_front();
     if (t == "/detach" || t == "/exit") { quit = true; return; }
+    if (irc_lower(t).rfind("/plugin", 0) == 0) {  // its window; what was asked, done first
+        std::string a = t.substr(t.find(' ') == std::string::npos ? t.size() : t.find(' ')), w = word(a), n = word(a);
+        if (!trim(t.substr(1)).empty() && t.find(' ') != std::string::npos) run(t);
+        dlg = 1, sel = 0, editing = false;
+        for (size_t i = 0; i < PLUGINS.size(); i++) if (PLUGINS[i].name == w || PLUGINS[i].name == n) dlg = 2, of = PLUGINS[i].name, sel = 0;
+        return;
+    }
     c.exec(c.active, l);
 }
 
@@ -351,4 +364,110 @@ void Tui::complete() {
         if (comp.empty()) return;
     } else comp_at = (comp_at + 1) % comp.size();
     line = comp_head + clean(comp[comp_at]), cur = line.size(), line += comp_tail;
+}
+
+// ---- the /plugin window -----------------------------------------------------------------
+std::vector<const Key*> Tui::keys() const {
+    std::vector<const Key*> v;
+    for (auto& k : KEYS) if (of == k.sec) v.push_back(&k);
+    return v;
+}
+void Tui::run(const std::string& cmd) {  // as typed in the console tab; its answer under the window
+    Buffer* h = c.home;
+    long long from = h->added;
+    c.exec(h, cmd);
+    said = h->added > from ? (h->lines.back().kind == LK::ERROR ? "!" : "") + clean(h->lines.back().text) : "";
+}
+void Tui::dialog(const std::string& k) {  // a key: a character, or "\x1b" and its sequence
+    auto ks = keys();
+    size_t n = dlg == 1 ? PLUGINS.size() : ks.size();
+    bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", enter = k == "\r" || k == "\n";
+    bool back = k == "\x7f" || k == "\b", del = k == "\x1b[3~";
+    if (editing) {
+        if (enter) editing = false, run("/plugin set " + of + " " + ks[sel]->key + " " + (edit.empty() ? "\"\"" : edit));
+        else if (k == "\x1b" || k == "\x03") editing = false;
+        else if (back) { while (!edit.empty() && ((unsigned char)edit.back() & 0xc0) == 0x80) edit.pop_back(); if (!edit.empty()) edit.pop_back(); }
+        else if (k == "\x15") edit.clear();
+        else if ((unsigned char)k[0] >= 0x20 && k[0] != 0x7f && edit.size() < 200) edit += k;
+        return;
+    }
+    if (k == "\x03" || (dlg == 1 && (k == "\x1b" || k == "q" || k == "\x1b[D"))) { dlg = 0, said.clear(); return; }
+    if (dlg == 2 && (k == "\x1b" || k == "q" || k == "\x1b[D")) {
+        for (size_t i = 0; i < PLUGINS.size(); i++) if (PLUGINS[i].name == of) sel = i;
+        dlg = 1, said.clear();
+        return;
+    }
+    if (up && sel) sel--;
+    else if (down && sel + 1 < n) sel++;
+    else if (dlg == 1 && k == " ") run(std::string("/plugin ") + (c.on(PLUGINS[sel].name, "enabled") ? "disable " : "enable ") + PLUGINS[sel].name);
+    else if (dlg == 1 && (enter || k == "\x1b[C")) dlg = 2, of = PLUGINS[sel].name, sel = 0, said.clear();
+    else if (dlg == 2 && n && (enter || k == " ")) {
+        const Key* key = ks[sel];
+        if (key->choices) {  // the next one
+            auto ch = split(key->choices, ' ');
+            auto it = std::find(ch.begin(), ch.end(), c.opt(of, key->key));
+            run("/plugin set " + of + " " + key->key + " " + ch[it == ch.end() ? 0 : (it - ch.begin() + 1) % ch.size()]);
+        } else editing = true, edit = c.opt(of, key->key);
+    } else if (dlg == 2 && n && (del || back)) run("/plugin set " + of + " " + ks[sel]->key);
+    else if (dlg == 2 && k.size() == 1 && k[0] >= '1' && k[0] <= '9') {
+        auto a = c.panel(of).actions;
+        if ((size_t)(k[0] - '1') < a.size()) run(trim("/plugin " + of + " " + a[k[0] - '1'].second));
+    }
+}
+void Tui::draw_dialog(int& cx, int& cy) {
+    const Theme& T = c.theme;
+    Style def = T.get("default"), box = over(T.get("menu", "tabbar"), def), bd = over(T.get("menu_border", "separator"), box), hi = over(T.get("menu_sel", "tab_active"), box);
+    Style dim = box, err = over(T.get("error"), box);
+    dim.attr |= A_DIM;
+    auto ks = keys();
+    Panel pn = dlg == 2 ? c.panel(of) : Panel{};
+    std::vector<std::string> top = pn.lines;
+    if (!pn.actions.empty()) {
+        std::string a;
+        for (size_t i = 0; i < pn.actions.size(); i++) a += (i ? "   " : "") + std::to_string(i + 1) + " " + pn.actions[i].first;
+        top.push_back(a);
+    }
+    size_t n = dlg == 1 ? PLUGINS.size() : ks.size();
+    int W = std::min(w - 2, 78), x0 = (w - W) / 2, x1 = x0 + W;
+    if (h < 14) top.clear();  // a small terminal: the rows first
+    int fixed = 2 + (int)top.size() + (top.empty() ? 0 : 1) + 2, rows = std::max(1, std::min((int)n, h - 1 - fixed)), H = rows + fixed, y0 = std::max(0, (h - 1 - H) / 2);
+    int first = std::clamp((int)sel - rows / 2, 0, std::max(0, (int)n - rows));
+    for (int y = y0; y < y0 + H && y < h; y++) {
+        if (x0 > 0 && !g[y * w + x0].ch) g[y * w + x0 - 1] = {' ', def};  // never half a wide character beside it
+        if (x1 < w && !g[y * w + x1].ch) g[y * w + x1] = {' ', def};
+        fill(x0, y, x1, box);
+        put(x0, y, x1, "│", bd), put(x1 - 1, y, x1, "│", bd);
+    }
+    std::string bar;
+    for (int i = 0; i < W - 2; i++) bar += "─";
+    put(x0, y0, x1, "┌" + bar + "┐", bd), put(x0, y0 + H - 1, x1, "└" + bar + "┘", bd);
+    put(x0 + 2, y0, x1 - 2, dlg == 1 ? " Plugins " : " Plugins · " + of + " ", hi);
+    int y = y0 + 1;
+    for (auto& l : top) put(x0 + 2, y++, x1 - 2, l, box);
+    if (!top.empty()) y++;
+    for (int r = first; r < first + rows && r < (int)n; r++, y++) {
+        bool on_row = r == (int)sel;
+        Style st = on_row ? hi : box;
+        if (on_row) fill(x0 + 1, y, x1 - 1, st);
+        if (dlg == 1) {
+            bool en = c.on(PLUGINS[r].name, "enabled");
+            put(x0 + 2, y, x1 - 1, en ? "● on " : "○ off", st);
+            put(x0 + 8, y, x1 - 1, PLUGINS[r].name, st);
+            put(x0 + 21, y, x1 - 2, PLUGINS[r].desc, on_row ? st : dim);
+        } else {
+            const Key* k = ks[r];
+            auto s = c.cfg.find(of);
+            bool own = s != c.cfg.end() && s->second.count(k->key) && !s->second.at(k->key).empty();
+            put(x0 + 2, y, x1 - 1, k->key, st);
+            std::string v = on_row && editing ? edit : c.opt(of, k->key);
+            int vx = put(x0 + 13, y, x1 - 2, v.empty() ? "not set" : v, own || (on_row && editing) ? st : on_row ? st : dim);
+            if (on_row && editing) cx = std::min(vx, x1 - 2), cy = y;
+        }
+    }
+    y = y0 + H - 3;
+    std::string help = dlg == 1 ? "↑↓ choose · Space on/off · Enter settings · Esc close"
+                     : editing ? "type the value · Enter save · Esc cancel · empty: the default"
+                               : (ks.empty() || !*ks[sel]->help ? "" : std::string(ks[sel]->help) + " · ") + "Enter change · Del default · Esc back";
+    put(x0 + 2, y, x1 - 2, help, dim);
+    if (!said.empty()) put(x0 + 2, y + 1, x1 - 2, said[0] == '!' ? said.substr(1) : said, said[0] == '!' ? err : box);
 }

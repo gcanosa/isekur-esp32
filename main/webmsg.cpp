@@ -108,7 +108,7 @@ static std::string settings_json(Core& c) {
         o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(sec) + "," + json_str(k.key) + "," + json_str(v) + "," + json_str(k.def) + ",0," + (k.secret ? "1" : "0") + ",[";
         if (k.choices)
             for (auto& x : std::string(k.choices) == "theme" ? theme_names() : split(k.choices, ' ')) o += std::string(o.back() == '[' ? "" : ",") + json_str(x);
-        o += "]," + json_str(cat) + "," + json_str(head) + ",0,\"\",\"\",\"\"]";
+        o += "]," + json_str(cat) + "," + json_str(head) + ",0,\"\",\"\"," + json_str(k.help) + "]";
     };
     for (auto& k : KEYS) if (std::string(k.sec) != "server") row(k.sec, k, k.sec == std::string("general") ? std::string("general/") + k.group : k.sec, k.group);
     for (auto& s : c.servers)
@@ -141,7 +141,7 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     } else if (t == "settings") return {settings_json(*this) + "],\"poll\":" + (m.count("poll") ? "1" : "0") + ",\"err\":\"\"}"};
     else if (t == "about") return {"{\"t\":\"about\",\"lines\":[" + json_str("\2iSekur\2 " ISEKUR_VERSION) + "," + json_str("The small one, on an ESP32-S3") + "," + json_str("https://github.com/gcanosa/iSekur") + "],\"typed\":[]}"};
     else if (t == "emoji") return {"{\"t\":\"emoji\",\"list\":[]}"};
-    else if (t == "plugins") return {"{\"t\":\"plugins\",\"fetching\":0,\"have\":1,\"err\":\"No plugins in the ESP32 version\",\"age\":0,\"scopes\":[],\"added\":0,\"last\":\"\",\"lasterr\":0,\"installed\":[],\"catalog\":[]}"};
+    else if (t == "plugins") return {plugins_json(b)};
     else if (t == "menu") {
         std::string n = m["nick"], o;
         auto item = [&](const char* l, const std::string& cmd) { o += std::string(o.empty() ? "" : ",") + "[" + json_str(l) + "," + json_str(cmd) + "]"; };

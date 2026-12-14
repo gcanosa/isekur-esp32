@@ -27,7 +27,7 @@ static const char* TAG = "isekur";
 Core core;
 static esp_netif_t* netif;
 // asked for by a command (any task), done by the main loop: its stack is in internal RAM, so it may write flash
-static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false};
+static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false};
 static std::atomic<long long> wifi_retry{0};
 
 // ---- NVS -------------------------------------------------------------------------
@@ -190,6 +190,26 @@ static void net_up() {
 #endif
 }
 
+// ---- the time ---------------------------------------------------------------------------
+static std::string ntp_host;           // SNTP keeps the pointer
+static std::atomic<long long> ntp_at{0};
+static void ntp_start() {              // again with the server as it is set now
+    esp_netif_sntp_deinit();
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        ntp_host = core.opt("general", "ntp_server");
+    }
+    esp_sntp_config_t s = ESP_NETIF_SNTP_DEFAULT_CONFIG(ntp_host.c_str());
+    s.sync_cb = [](timeval*) { ntp_at = core.now_ms(); };
+    esp_netif_sntp_init(&s);
+}
+static std::string clock_status() {
+    time_t t = time(nullptr);
+    long long at = ntp_at;
+    if (!at) return "Time: not set yet, nothing from " + ntp_host + " (general.ntp_server). TLS to IRC and twilight wait for it";
+    return "Time: " + fmt_time(t, "%a %d %b %Y %H:%M %Z") + ", from " + ntp_host + " " + std::to_string((core.now_ms() - at) / 60000) + " min ago";
+}
+
 static std::string status() {
     std::string a = address(), o = "Address: " + (a.empty() ? "none, not on the network" : a);
     wifi_ap_record_t ap;
@@ -198,7 +218,7 @@ static std::string status() {
     o += "\nUp " + std::to_string(up / 1440) + "d " + std::to_string(up / 60 % 24) + "h " + std::to_string(up % 60) + "m";
     o += "\nFree memory: " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB internal (lowest " + std::to_string(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024) + "), " +
          std::to_string(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + " KB PSRAM";
-    return o + "\nSSH host key: " + ssh_fingerprint;
+    return o + "\n" + clock_status() + "\nSSH host key: " + ssh_fingerprint;
 }
 
 // ---- the USB console: the same commands as everywhere else -----------------------------------
@@ -249,18 +269,17 @@ extern "C" void app_main() {
     core.wifi_apply = [] { do_wifi = true; };
     core.web_apply = core.login_changed = [] { do_web = true; };
     core.reboot = [] { do_reboot = true; };
+    core.ntp_apply = [] { do_ntp = true; };
+    core.clock_status = clock_status;
     fetch_start();
     net_up();  // before the client: its tasks look at the network
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);
         core.init(ini_parse(kept("conf"), false));
-        setenv("TZ", core.opt("general", "timezone").c_str(), 1), tzset();
-        static std::string ntp = core.opt("general", "ntp_server");
-        esp_sntp_config_t s = ESP_NETIF_SNTP_DEFAULT_CONFIG(ntp.c_str());
-        esp_netif_sntp_init(&s);
+        setenv("TZ", tz_rule(core.opt("general", "timezone")).c_str(), 1), tzset();
     }
     console();
-    do_web = true;
+    do_web = do_ntp = true;
     bool ssh = false;
     for (;;) {
         std::string conf;
@@ -279,6 +298,7 @@ extern "C" void app_main() {
             else if (!ssh) ssh = true, ssh_start();
             web_start(login && web);
         }
+        if (do_ntp.exchange(false)) ntp_start();
         if (do_reboot) vTaskDelay(pdMS_TO_TICKS(500)), esp_restart();
         vTaskDelay(pdMS_TO_TICKS(100));
     }

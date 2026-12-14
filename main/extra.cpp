@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include "zones.inc"
 
 bool Core::attached() const { return screens || cast; }
 void Core::poke(bool move) {  // someone is here: a key (or only the mouse)
@@ -121,7 +122,7 @@ std::string Core::twilight_cmd(std::string a) {  // what to say, "!" first: an e
     std::string mode = opt("twilight", "mode");
     if (!on("twilight", "enabled")) return "Twilight is off: /set twilight.enabled on, and where you are: /set twilight.location 52.52,13.40";
     bool sun = mode == "sun" && parse_place(opt("twilight", "location"), lat, lon);
-    return "Twilight: " + std::to_string((int)lround(night(time(nullptr)) * 100)) + "% night, " + (mode == "always" ? "always" : sun ? "the sun at " + opt("twilight", "location") : "from " + opt("twilight", "start") + " to " + opt("twilight", "end"));
+    return "Twilight: " + std::to_string((int)lround(night(time(nullptr)) * 100)) + "% night, " + (mode == "always" ? "always" : sun ? "the sun at " + opt("twilight", "location") : "from " + opt("twilight", "start") + " to " + opt("twilight", "end") + (mode == "sun" ? " (set location to follow the sun)" : ""));
 }
 
 // ---- screensaver ------------------------------------------------------------------
@@ -353,7 +354,128 @@ void Core::extras() {
     if (now - extra_at < 1000) return;
     extra_at = now;
     autoaway(*this), twilight(*this);
-    long idle = atol(opt("screensaver", "idle").c_str()) * 60000;
+    if (time_t t = time(nullptr); !clock_ok && t > 1700000000) {  // the time came: lines from before it get theirs
+        long long shift = (long long)t - now / 1000 - clock_base;
+        clock_ok = true;
+        for (auto& b : bufs) {
+            for (auto& l : b->lines) if (l.ts < 1700000000) l.ts += shift;
+            if (cast) cast(web_lines(b.get(), "lines", 0, b->lines.size()));
+        }
+        ver++;
+    } else if (!clock_ok) clock_base = (long long)t - now / 1000;
+    long idle = on("screensaver", "enabled") ? atol(opt("screensaver", "idle").c_str()) * 60000 : 0;
     if (!attached()) moved_at = now, saver.clear();
     else if (idle && saver.empty() && now - moved_at >= idle) saver_start(opt("screensaver", "saver"));
+}
+
+// ---- the time zone ------------------------------------------------------------------
+std::string tz_rule(const std::string& zone) {
+    std::string z = trim(zone);
+    for (auto& c : z) if (c == ' ') c = '_';
+    if (z.empty() || z.size() > 60) return "";
+    auto low = [](std::string s) { for (auto& c : s) c = (char)tolower((unsigned char)c); return s; };
+    std::string want = low(z);
+    for (const char* p = ZONES; *p;) {  // "Name RULE\n"
+        const char *sp = strchr(p, ' '), *nl = strchr(sp, '\n');
+        std::string n = low(std::string(p, sp));
+        if (n == want || n.substr(n.rfind('/') + 1) == want) return std::string(sp + 1, nl);
+        p = nl + 1;
+    }
+    // a POSIX rule: a name (3+ letters or <...>), then an offset
+    size_t i = 0;
+    if (z[0] == '<') i = z.find('>') == std::string::npos ? 0 : z.find('>') + 1;
+    else while (i < z.size() && isalpha((unsigned char)z[i])) i++;
+    bool name = z[0] == '<' ? i > 2 : i >= 3;
+    return name && i < z.size() && (isdigit((unsigned char)z[i]) || ((z[i] == '-' || z[i] == '+') && i + 1 < z.size() && isdigit((unsigned char)z[i + 1]))) &&
+                   z.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789<>+-,./:") == std::string::npos ? z : "";
+}
+
+// ---- /plugin: the four, as iSekur's plugin window shows them ----------------------------------
+const std::vector<Plugin> PLUGINS = {
+    {"autoaway", "Away when nobody is attached (no terminal, no webchat) or after a while without a key; back when you return. A /away of yours is left alone."},
+    {"preview", "A card under links people post: title, description and picture in the webchat, a line of text in the terminal. The board fetches the pages (https only, never your network)."},
+    {"screensaver", "After a while without a key or the mouse, the terminal and the webchat show digital rain, floating particles or drifting stars until you touch something."},
+    {"twilight", "Warms the colors after dark, like Night Shift, in the terminal and the webchat. Night is sunset to sunrise where you are, worked out on the board, or the hours you pick."},
+};
+static const Plugin* plugin(const std::string& n) {
+    for (auto& p : PLUGINS) if (n == p.name) return &p;
+    return nullptr;
+}
+
+Panel Core::panel(const std::string& n) {
+    Panel p;
+    time_t t = time(nullptr);
+    if (n == "twilight") {
+        p.lines.push_back(!clock_ok ? "Waiting for the time (general.ntp_server)" : !on("twilight", "enabled") ? "Off" : twilight_cmd(""));
+        if (clock_ok) p.lines.push_back("Here it is " + fmt_time(t, "%H:%M") + " (" + opt("general", "timezone") + (opt("general", "timezone") == "UTC" ? ": /set timezone Europe/Berlin for yours)" : ")"));
+        p.sky = on("twilight", "enabled") ? std::round(night(t) * 100) / 100 : 0;
+        p.actions = {{"Preview", "preview"}, {"Off for an hour", "off"}, {"Auto", "auto"}};
+    } else if (n == "screensaver") p.actions = {{"Try it", ""}};
+    else if (n == "autoaway") {
+        std::string away;
+        for (auto& s : servers) if (s->auto_away) away += " " + net_label(s.get());
+        if (!away.empty()) p.lines.push_back("Away now on" + away);
+    }
+    return p;
+}
+
+void Core::plugin_cmd(Buffer* b, std::string args) {  // what it says goes to the console tab: the plugin window reads it there
+    b = home;
+    auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
+    std::string w = word(args), n = word(args);
+    if (w.empty() || w == "list") {
+        for (auto& p : PLUGINS) print(b, LK::INFO, std::string(on(p.name, "enabled") ? "\x02on \x02 " : "off ") + p.name + ": " + p.desc);
+        return print(b, LK::INFO, "/plugin enable|disable name, /plugin set name key value; in the terminal and the webchat /plugin opens their window");
+    }
+    if (plugin(w)) {  // /plugin twilight preview: its panel's buttons
+        std::string a = trim(n + " " + args);
+        if (w == "twilight") return command(b, "twilight", a);
+        if (w == "screensaver") return command(b, "screensaver", a);
+        return err("Nothing to run in " + w);
+    }
+    if (w == "enable" || w == "disable") {
+        if (!plugin(n)) return err("No plugin " + n + " here: there are autoaway, preview, screensaver and twilight");
+        return set(b, n + ".enabled " + (w == "enable" ? "on" : "off"));
+    }
+    if (w == "set") {
+        std::string k = word(args);
+        if (!plugin(n) || k.empty()) return err("Usage: /plugin set name key [value]");
+        return set(b, n + "." + k + " " + (trim(args).empty() ? "\"\"" : args));
+    }
+    if (w == "install" || w == "remove" || w == "update" || w == "reload" || w == "refresh" || w == "available") return err("These four are built in: nothing to " + w + " on the ESP32");
+    err("Usage: /plugin [name [args]] | enable|disable name | set name key [value]");
+}
+
+std::string Core::plugins_json(Buffer*) {
+    auto arr = [](const std::vector<std::string>& v) { std::string o = "["; for (auto& x : v) o += (o.size() > 1 ? "," : "") + json_str(x); return o + "]"; };
+    Buffer* con = home;
+    std::string o = "{\"t\":\"plugins\",\"fetching\":0,\"have\":1,\"err\":\"\",\"age\":-1,\"scopes\":[\"\"],\"added\":" + std::to_string(con->added) +
+                    ",\"last\":" + json_str(con->lines.empty() ? "" : con->lines.back().text) + ",\"lasterr\":" + (!con->lines.empty() && con->lines.back().kind == LK::ERROR ? "1" : "0") + ",\"installed\":[";
+    for (auto& p : PLUGINS) {
+        bool onn = on(p.name, "enabled");
+        o += std::string(o.back() == '[' ? "" : ",") + "{\"name\":\"" + p.name + "\",\"state\":\"" + (onn ? "on" : "off") + "\",\"version\":\"\",\"local\":\"\",\"desc\":" + json_str(p.desc) +
+             ",\"author\":\"Gerardo Canosa\",\"contact\":\"https://github.com/gcanosa/iSekur\",\"official\":1,\"cat\":1,\"update\":0,\"edited\":0,\"on\":" + (onn ? "[\"\"]" : "[]") + ",\"cmds\":" +
+             (p.name == std::string("twilight") || p.name == std::string("screensaver") ? "[\"" + std::string(p.name) + "\"]" : "[]") + ",\"sets\":[";
+        std::string cfgj;
+        for (auto& k : KEYS) {
+            if (p.name != std::string(k.sec)) continue;
+            auto s = cfg.find(k.sec);
+            if (s != cfg.end()) if (auto v = s->second.find(k.key); v != s->second.end() && !v->second.empty()) cfgj += std::string(cfgj.empty() ? "" : ",") + json_str(k.key) + ":" + json_str(v->second);
+            if (std::string(k.key) == "enabled") continue;  // the window has its own row
+            o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":\"" + k.key + "\",\"def\":" + json_str(k.def) + ",\"scope\":\"g\",\"flag\":0,\"help\":" + json_str(k.help) +
+                 ",\"choices\":" + arr(k.choices ? split(k.choices, ' ') : std::vector<std::string>{}) + ",\"secret\":0}";
+        }
+        Panel pn = panel(p.name);
+        o += "],\"panel\":";
+        if (pn.lines.empty() && pn.actions.empty()) o += "null";
+        else {
+            char sky[16];
+            snprintf(sky, sizeof sky, "%.2f", pn.sky);
+            o += "{\"lines\":" + arr(pn.lines) + ",\"sky\":" + sky + ",\"actions\":[";
+            for (auto& [l, a] : pn.actions) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(l) + "," + json_str(trim("/plugin " + std::string(p.name) + " " + a)) + "]";
+            o += "]}";
+        }
+        o += ",\"cfg\":{\"\":{" + cfgj + "}}}";
+    }
+    return o + "],\"catalog\":[]}";
 }

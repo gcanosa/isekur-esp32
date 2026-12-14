@@ -74,6 +74,8 @@ int main(int, char** argv) {
     for (const char* l : {"\r\n", ":\r\n", ":x\r\n", "MODE\r\n", ":a!b@c MODE #auto +oooo\r\n", ":x 353\r\n", ":x 005 me PREFIX=( PREFIX :x\r\n", "PRIVMSG\r\n", ":a!b@c PRIVMSG me_ :\1\r\n",
                           ":a!b@c PRIVMSG me_ :\1\1\r\n", ":a!b@c KICK\r\n", "@time=x;y :a!b@c NICK\r\n", "CAP\r\n", ":x 324\r\n", ":a!b@c PRIVMSG #auto :\x1b]0;pwn\7\x9b" "31m\x03" "4,\x03\x04zz\r\n"}) feed(l);
     feed(":x 005 me_ PREFIX=(qov)~@+ :x\r\n");
+    c.home->lines.front().ts = 5;  // printed before NTP; the first tick gives it its time
+    clock += 1000, c.tick(), assert(c.clock_ok && c.home->lines.front().ts > 1700000000);
     Tui t(c);
     for (auto [w, h] : {std::pair<int, int>{100, 30}, {20, 6}, {60, 10}, {0, 0}, {9999, 9999}}) {
         t.resize(w, h);
@@ -161,9 +163,44 @@ int main(int, char** argv) {
         for (int i = 0; i < 300; i++) { clock += 100, c.tick(); if (i % 97 == 0) t.resize(20 + i, 6 + i / 10); std::string o = t.render(); assert(!o.empty() || !*k); }
         t.input("x", 1), assert(c.saver.empty() && has(t.render(), "?25h"));
     }
-    c.exec(c.home, "/set screensaver.idle 1"), run(70), assert(!c.saver.empty());
+    c.exec(c.home, "/set screensaver.idle 1"), run(70), assert(c.saver.empty());  // not on yet
+    c.exec(c.home, "/plugin enable screensaver"), run(70), assert(!c.saver.empty());
     c.web_input("{\"t\":\"wake\",\"move\":1}"), assert(c.saver.empty());
     c.exec(c.home, "/set screensaver.idle 0");
+
+    // time zones by name, and /plugin with its window
+    assert(tz_rule("Europe/Berlin") == "CET-1CEST,M3.5.0,M10.5.0/3" && tz_rule("berlin") == tz_rule("Europe/Berlin") && tz_rule("buenos aires") == "<-03>3" && tz_rule("UTC") == "UTC0");
+    assert(tz_rule("CET-1CEST,M3.5.0,M10.5.0/3") != "" && tz_rule("<+0530>-5:30") != "" && tz_rule("Atlantis").empty() && tz_rule("").empty() && tz_rule("EST").empty() && tz_rule("x;rm").empty());
+    c.exec(c.home, "/set timezone Narnia"), assert(c.home->lines.back().kind == LK::ERROR);
+    c.exec(c.home, "/set timezone Berlin"), assert(c.opt("general", "timezone") == "Berlin");
+    c.exec(c.home, "/plugin set autoaway idle 5"), assert(c.opt("autoaway", "idle") == "5");
+    c.exec(c.home, "/plugin set autoaway idle x"), assert(c.home->lines.back().kind == LK::ERROR && c.opt("autoaway", "idle") == "5");
+    c.exec(c.home, "/plugin set autoaway idle"), assert(c.opt("autoaway", "idle") == "0");
+    for (const char* x : {"/plugin install foo", "/plugin enable foo", "/plugin set", "/plugin set foo k v", "/plugin autoaway x", "/plugin zzz"}) c.exec(c.home, x), assert(c.home->lines.back().kind == LK::ERROR);
+    c.exec(c.home, "/plugin twilight preview"), assert(c.tw_preview > 0);
+    std::string pj = all(c.web_input("{\"t\":\"plugins\",\"buf\":1}"));
+    assert(has(pj, "\"name\":\"twilight\"") && has(pj, "\"actions\":[[\"Preview\",\"/plugin twilight preview\"]") && has(pj, "\"state\":\"on\""));
+    js << pj << "\n";
+    {
+        Tui p(c);
+        p.resize(90, 30), p.render();
+        p.input("/plugin\r", 8);
+        std::string o = p.render();
+        assert(has(o, "Plugins") && has(o, "twilight") && !has(o, "?25h"));
+        p.input("\x1b[B ", 4), p.render(), assert(c.on("preview", "enabled"));  // Space on the second one
+        p.input(" ", 1), assert(!c.on("preview", "enabled"));
+        p.input("\x1b[B\x1b[B\r", 7), assert(has(p.render(), "Preview"));  // twilight's own page
+        p.input("\x1b[B\r", 4), assert(c.opt("twilight", "mode") == "sun");  // a list goes round: always, then sun
+        p.input("\x1b[B\r\x15", 5), p.input("48.85,2.35\r", 11), assert(c.opt("twilight", "location") == "48.85,2.35");
+        p.input("\r\x15", 2), p.input("nowhere\r", 8), assert(c.opt("twilight", "location") == "48.85,2.35" && has(p.render(), "latitude,longitude"));
+        p.input("\x1b[3~", 4), assert(c.opt("twilight", "location").empty());
+        p.input("\r\xc3", 2), p.input("\xa9\x1b", 2), p.render();  // an edit with é, then Esc cancels it
+        assert(c.opt("twilight", "location").empty());
+        for (auto [w, h] : {std::pair<int, int>{20, 6}, {300, 120}, {33, 9}}) p.resize(w, h), p.render();
+        p.input("\x1b", 1), p.input("\x1b", 1), assert(p.render().find("?25h") != std::string::npos);  // back, closed
+        p.input("/plugin enable autoaway\r", 24), assert(c.on("autoaway", "enabled") && has(p.render(), "autoaway"));
+        p.input("\x03", 1), p.render(), c.exec(c.home, "/plugin disable autoaway");
+    }
     for (auto& x : web) js << x << "\n";
     js << c.web_snapshot()[0] << "\n";
     js.close();

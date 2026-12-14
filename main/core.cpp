@@ -42,6 +42,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"clear", "", "Empty this tab", ""},
     {"screensaver", "[matrix|particles|stars]", "Start a screensaver; any key ends it", ""},
     {"twilight", "[preview | off [minutes] | auto | 1000..6500]", "Warmer colors at night", ""},
+    {"plugin", "[name [args]] | enable|disable name | set name key [value]", "Autoaway, previews, screensaver, twilight: on, off, their settings", "plugins"},
     {"web", "on|off", "Start or stop the webchat", ""},
     {"login", "user password", "The login for SSH and the webchat", "passwd"},
     {"wifi", "\"network\" \"password\"", "The Wi-Fi to join", ""},
@@ -61,24 +62,25 @@ const std::vector<Key> KEYS = {
     {"general", "quit_message", "iSekur IRC: v" ISEKUR_VERSION, nullptr, false, "You"},
     {"general", "theme", "default", "theme", false, "Look"},
     {"general", "timestamp", "", nullptr, false, "Look"},
-    {"general", "timezone", "UTC0", nullptr, false, "Look"},
+    {"general", "timezone", "UTC", nullptr, false, "Look", "a city as Europe/Berlin or Berlin, or a POSIX rule"},
     {"general", "scrollback", "300", nullptr, false, "Look"},
     {"general", "ntp_server", "pool.ntp.org", nullptr, false, "Board"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
     {"autoaway", "enabled", "off", ONOFF, false, "Away by itself when nobody is attached"},
-    {"autoaway", "idle", "0", nullptr, false, "Away by itself when nobody is attached"},
-    {"autoaway", "grace", "30", nullptr, false, "Away by itself when nobody is attached"},
-    {"autoaway", "message", "Not here right now", nullptr, false, "Away by itself when nobody is attached"},
+    {"autoaway", "idle", "0", nullptr, false, "Away by itself when nobody is attached", "minutes without a key; 0: only when nothing is attached"},
+    {"autoaway", "grace", "30", nullptr, false, "Away by itself when nobody is attached", "seconds with nothing attached before going away"},
+    {"autoaway", "message", "Not here right now", nullptr, false, "Away by itself when nobody is attached", "the away message"},
     {"preview", "enabled", "off", ONOFF, false, "A card under links"},
-    {"screensaver", "idle", "0", nullptr, false, "Minutes without anyone, 0: never"},
-    {"screensaver", "saver", "random", "random matrix particles stars", false, "Minutes without anyone, 0: never"},
+    {"screensaver", "enabled", "off", ONOFF, false, "After a while without anyone"},
+    {"screensaver", "idle", "10", nullptr, false, "After a while without anyone", "minutes without a key or the mouse; 0: only /screensaver"},
+    {"screensaver", "saver", "random", "random matrix particles stars", false, "After a while without anyone", "which one"},
     {"twilight", "enabled", "off", ONOFF, false, "Warmer colors at night"},
-    {"twilight", "mode", "sun", "sun schedule always", false, "Warmer colors at night"},
-    {"twilight", "location", "", nullptr, false, "Warmer colors at night"},
-    {"twilight", "start", "21:00", nullptr, false, "Warmer colors at night"},
-    {"twilight", "end", "07:00", nullptr, false, "Warmer colors at night"},
-    {"twilight", "night", "3400", nullptr, false, "Warmer colors at night"},
-    {"twilight", "dim", "0", nullptr, false, "Warmer colors at night"},
+    {"twilight", "mode", "sun", "sun schedule always", false, "Warmer colors at night", "sun: sunset to sunrise at location; schedule: start to end"},
+    {"twilight", "location", "", nullptr, false, "Warmer colors at night", "latitude,longitude as 52.52,13.40; worked out on the board"},
+    {"twilight", "start", "21:00", nullptr, false, "Warmer colors at night", "schedule: night starts (in general.timezone)"},
+    {"twilight", "end", "07:00", nullptr, false, "Warmer colors at night", "schedule: night ends"},
+    {"twilight", "night", "3400", nullptr, false, "Warmer colors at night", "kelvin at night: 1000 very warm .. 6500 none"},
+    {"twilight", "dim", "0", nullptr, false, "Warmer colors at night", "percent darker at night, 0..60"},
     {"server", "host", "", nullptr, false, "Connection"},
     {"server", "port", "6667", nullptr, false, "Connection"},
     {"server", "tls", "false", "true false", false, "Connection"},
@@ -644,7 +646,8 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         std::string k = word(args);
         if (!k.empty() && (" random " + std::string(ci->usage)).find(k) == std::string::npos) return usage();
         if (!saver_start(k.empty() ? opt("screensaver", "saver") : k)) err("No terminal or webchat attached to show it on");
-    } else if (cmd == "twilight") {
+    } else if (cmd == "plugin" || cmd == "plugins") plugin_cmd(b, args);
+    else if (cmd == "twilight") {
         std::string r = twilight_cmd(args);
         print(b, r[0] == '!' ? LK::ERROR : LK::INFO, r[0] == '!' ? r.substr(1) : r);
     }
@@ -752,10 +755,13 @@ void Core::set(Buffer* b, std::string args) {
     double la, lo;
     if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
     if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return err(k + " is an hour, as 21:00");
+    if (k == "timezone" && !v.empty() && tz_rule(v).empty()) return err("No timezone " + v + ": a city as Europe/Berlin or Berlin, or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3");
+    if (k == "ntp_server" && v.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) return err("That isn't a host name");
     if (clear) cfg[sec].erase(k);
     else cfg[sec][k] = v;
     save = true, ver++;
-    if (k == "timezone") setenv("TZ", opt(sec, k).c_str(), 1), tzset();
+    if (k == "timezone") setenv("TZ", tz_rule(opt(sec, k)).c_str(), 1), tzset();
+    if (k == "ntp_server" && ntp_apply) ntp_apply();
     if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback")) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));
