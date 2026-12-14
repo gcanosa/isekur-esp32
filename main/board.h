@@ -1,0 +1,18 @@
+// What the files that need the ESP32 share.
+#pragma once
+#include "irc.h"
+
+extern Core core;
+std::string kept(const char* key);                  // a text in NVS, "" if none
+bool keep(const char* key, const std::string& v);   // only from a task with its stack in internal RAM: it writes flash
+std::string random_bytes(size_t n);
+std::string hash_password(const std::string& pw);
+bool login_ok(const std::string& user, const std::string& pass, const std::string& ip, int* wait = nullptr);  // slow on purpose; not under core.mu
+std::string peer_ip(int fd);
+bool spawn(void (*f)(void*), const char* name, size_t stack, void* arg);  // a task with its stack in PSRAM; ends with finish()
+void finish();
+
+void net_start(std::shared_ptr<Server> s);  // net.cpp
+void ssh_start();                           // ssh.cpp
+extern std::string ssh_fingerprint;
+void web_start(bool on);                    // web.cpp

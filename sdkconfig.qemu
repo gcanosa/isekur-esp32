@@ -1,0 +1,8 @@
+# the emulator: its network card instead of Wi-Fi (tools/qemu.sh)
+CONFIG_ETH_USE_OPENETH=y
+CONFIG_ESP_TASK_WDT_EN=n
+# its USB-JTAG clock never reports ready: the start would wait for ever
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# its DMA can't read PSRAM: wrong hashes from the crypto hardware
+CONFIG_MBEDTLS_HARDWARE_SHA=n
+CONFIG_MBEDTLS_HARDWARE_AES=n

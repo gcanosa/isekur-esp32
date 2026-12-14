@@ -1,0 +1,252 @@
+// The webchat: iSekur's own page over HTTPS, its WebSocket messages from webmsg.cpp.
+#include "board.h"
+#include <algorithm>
+#include "esp_https_server.h"
+#include "esp_log.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/x509_crt.h"
+#include "psa/crypto.h"
+
+static const char* TAG = "web";
+static const time_t SESSION_TTL = 7 * 24 * 3600;
+static const size_t MAX_OUT = 2 << 20;
+extern const uint8_t page_start[] asm("_binary_index_html_gz_start"), page_end[] asm("_binary_index_html_gz_end");
+extern const uint8_t fav_start[] asm("_binary_favicon_32_png_start"), fav_end[] asm("_binary_favicon_32_png_end");
+extern const uint8_t icon_start[] asm("_binary_icon_192_png_start"), icon_end[] asm("_binary_icon_192_png_end");
+
+// everything here under core.mu
+static httpd_handle_t server;
+static std::map<std::string, long long> logins;  // cookie -> until (ms since boot). ponytail: in RAM, a reboot asks for the password again
+static std::map<int, uint64_t> clients;          // a WebSocket's fd -> the first message that is for it (what came before is in its snapshot)
+static std::deque<std::string> outbox;           // messages to every browser; only the server's task sends them
+static uint64_t out_first = 0;                   // the number of outbox[0]
+static bool queued = false;
+
+static esp_err_t ws_send(int fd, const std::string& s) {
+    httpd_ws_frame_t f = {};
+    f.final = true, f.type = HTTPD_WS_TYPE_TEXT, f.payload = (uint8_t*)s.data(), f.len = s.size();
+    return httpd_ws_send_frame_async(server, fd, &f);
+}
+
+static void flush(void*) {
+    std::deque<std::string> msgs;
+    std::map<int, uint64_t> to;
+    uint64_t first;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        msgs.swap(outbox), first = out_first, out_first += msgs.size(), to = clients, queued = false;
+    }
+    for (auto& [fd, from] : to)
+        for (size_t i = from > first ? from - first : 0; i < msgs.size(); i++)
+            if (ws_send(fd, msgs[i]) != ESP_OK) { httpd_sess_trigger_close(server, fd); break; }  // it reconnects and gets everything again
+}
+
+static void cast(const std::string& j) {  // Core::cast, under core.mu
+    static size_t bytes;
+    if (outbox.empty()) bytes = 0;
+    if ((bytes += j.size()) > MAX_OUT) {  // the browsers can't keep up: they start over
+        for (auto& c : clients) httpd_sess_trigger_close(server, c.first);
+        out_first += outbox.size(), outbox.clear(), bytes = 0;
+        return;
+    }
+    outbox.push_back(j);
+    if (!queued) queued = httpd_queue_work(server, flush, nullptr) == ESP_OK;
+}
+
+static std::string header(httpd_req_t* r, const char* k) {
+    size_t n = httpd_req_get_hdr_value_len(r, k);
+    std::string v(n + 1, '\0');
+    if (!n || n > 512 || httpd_req_get_hdr_value_str(r, k, &v[0], v.size()) != ESP_OK) return "";
+    v.resize(n);
+    return v;
+}
+static std::string cookie(httpd_req_t* r) {
+    char v[80];
+    size_t n = sizeof v;
+    return httpd_req_get_cookie_val(r, "isekur_sid", v, &n) == ESP_OK ? v : "";
+}
+static bool authed(httpd_req_t* r) {
+    std::lock_guard<std::recursive_mutex> l(core.mu);
+    auto it = logins.find(cookie(r));
+    return it != logins.end() && it->second > core.now_ms();
+}
+// browsers send Origin on WebSocket and POST: it must be this page (no other site may use the login)
+static bool same_origin(httpd_req_t* r) { std::string o = header(r, "Origin"); return !o.empty() && o == "https://" + header(r, "Host"); }
+
+static esp_err_t answer(httpd_req_t* r, const char* status, const char* type, const void* d, size_t n) {
+    httpd_resp_set_status(r, status);
+    httpd_resp_set_type(r, type);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(r, "Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
+    return httpd_resp_send(r, (const char*)d, n);
+}
+static esp_err_t answer(httpd_req_t* r, const char* status, const std::string& json) { return answer(r, status, "application/json", json.data(), json.size()); }
+
+static esp_err_t get_page(httpd_req_t* r) {
+    httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
+    return answer(r, "200 OK", "text/html; charset=utf-8", page_start, page_end - page_start);
+}
+static esp_err_t get_favicon(httpd_req_t* r) { return answer(r, "200 OK", "image/png", fav_start, fav_end - fav_start); }
+static esp_err_t get_icon(httpd_req_t* r) { return answer(r, "200 OK", "image/png", icon_start, icon_end - icon_start); }
+static esp_err_t get_manifest(httpd_req_t* r) {
+    static const std::string j = "{\"name\":\"iSekur Webchat\",\"short_name\":\"iSekur\",\"id\":\"/\",\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\",\"background_color\":\"#000000\","
+                                 "\"theme_color\":\"#0e0f17\",\"icons\":[{\"src\":\"/icon-192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\"}]}";
+    return answer(r, "200 OK", "application/manifest+json", j.data(), j.size());
+}
+static esp_err_t get_sw(httpd_req_t* r) {  // notifications only, as iSekur's
+    static const std::string j = "self.oninstall = () => self.skipWaiting();\nself.onactivate = e => e.waitUntil(clients.claim());\nself.onnotificationclick = e => {\n  e.notification.close();\n"
+                                 "  e.waitUntil(clients.matchAll({type: \"window\", includeUncontrolled: true}).then(cs => {\n    if (!cs.length) return clients.openWindow(\"/\");\n"
+                                 "    cs[0].postMessage(e.notification.data);\n    return cs[0].focus();\n  }));\n};\n";
+    return answer(r, "200 OK", "text/javascript", j.data(), j.size());
+}
+static esp_err_t get_session(httpd_req_t* r) {
+    httpd_resp_set_hdr(r, "X-Build", ISEKUR_VERSION " " __DATE__ " " __TIME__);
+    return authed(r) ? answer(r, "200 OK", "{\"user\":\"\"}") : answer(r, "401 Unauthorized", "{}");
+}
+static esp_err_t post_login(httpd_req_t* r) {
+    if (!same_origin(r)) return answer(r, "403 Forbidden", "{}");
+    if (r->content_len > 1024) return ESP_FAIL;
+    std::string body(r->content_len, '\0');
+    for (size_t at = 0; at < body.size();) {
+        int n = httpd_req_recv(r, &body[at], body.size() - at);
+        if (n <= 0) return ESP_FAIL;
+        at += n;
+    }
+    auto m = json_flat(body);
+    int wait = 0;
+    std::string ip = peer_ip(httpd_req_to_sockfd(r));
+    bool ok = login_ok(m["user"], m["pass"], ip, &wait);
+    ESP_LOGI(TAG, "login %s from %s", ok ? "accepted" : "refused", ip.c_str());
+    if (wait) return answer(r, "429 Too Many Requests", "{\"wait\":" + std::to_string(wait) + "}");
+    if (!ok) return answer(r, "401 Unauthorized", "{}");
+    static const char* H = "0123456789abcdef";
+    std::string sid;
+    for (unsigned char c : random_bytes(32)) sid += H[c >> 4], sid += H[c & 15];
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        while (logins.size() >= 16) logins.erase(std::min_element(logins.begin(), logins.end(), [](auto& a, auto& b) { return a.second < b.second; }));
+        logins[sid] = core.now_ms() + SESSION_TTL * 1000LL;
+    }
+    std::string c = "isekur_sid=" + sid + "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + std::to_string(SESSION_TTL);
+    httpd_resp_set_hdr(r, "Set-Cookie", c.c_str());
+    return answer(r, "200 OK", "{}");
+}
+static esp_err_t post_logout(httpd_req_t* r) {
+    if (same_origin(r)) {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        logins.erase(cookie(r));
+    }
+    httpd_resp_set_hdr(r, "Set-Cookie", "isekur_sid=; Path=/; Max-Age=0");
+    return answer(r, "200 OK", "{}");
+}
+
+static esp_err_t ws_before(httpd_req_t* r) {
+    if (authed(r) && same_origin(r)) return ESP_OK;
+    answer(r, "403 Forbidden", "{}");
+    return ESP_FAIL;
+}
+static esp_err_t ws_after(httpd_req_t* r) {
+    int fd = httpd_req_to_sockfd(r);
+    std::vector<std::string> snap;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        snap = core.web_snapshot();
+        clients[fd] = out_first + outbox.size();
+        core.cast = cast;
+    }
+    for (auto& s : snap) if (ws_send(fd, s) != ESP_OK) return ESP_FAIL;
+    return ESP_OK;
+}
+static esp_err_t ws_message(httpd_req_t* r) {
+    httpd_ws_frame_t f = {};
+    if (httpd_ws_recv_frame(r, &f, 0) != ESP_OK || f.len > 65536) return ESP_FAIL;
+    std::string p(f.len, '\0');
+    f.payload = (uint8_t*)&p[0];
+    if (f.len && httpd_ws_recv_frame(r, &f, f.len) != ESP_OK) return ESP_FAIL;
+    if (f.type != HTTPD_WS_TYPE_TEXT || !f.final) return ESP_OK;  // ponytail: browsers send these small messages whole
+    std::vector<std::string> back;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        back = core.web_input(p);
+    }
+    for (auto& s : back) if (ws_send(httpd_req_to_sockfd(r), s) != ESP_OK) return ESP_FAIL;
+    return ESP_OK;
+}
+static void on_close(httpd_handle_t, int fd) {
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        clients.erase(fd);
+        if (clients.empty()) core.cast = nullptr, out_first += outbox.size(), outbox.clear();
+    }
+    close(fd);
+}
+
+// this board's own certificate, made once. Self-signed: the browser asks the first time
+static bool certificate(std::string& crt, std::string& key) {
+    crt = kept("web_crt"), key = kept("web_key");
+    if (!crt.empty() && !key.empty()) return true;
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1)), psa_set_key_bits(&a, 256);
+    psa_set_key_usage_flags(&a, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT), psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
+    psa_key_id_t id = 0;
+    mbedtls_pk_context pk;
+    mbedtls_x509write_cert w;
+    mbedtls_pk_init(&pk), mbedtls_x509write_crt_init(&w);
+    std::string serial = random_bytes(16);
+    serial[0] = (serial[0] & 0x7f) | 1;
+    std::vector<unsigned char> b(4096);
+    bool ok = psa_generate_key(&a, &id) == PSA_SUCCESS && !mbedtls_pk_copy_from_psa(id, &pk);
+    if (ok) {
+        mbedtls_x509write_crt_set_subject_key(&w, &pk), mbedtls_x509write_crt_set_issuer_key(&w, &pk);
+        mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3), mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
+        ok = !mbedtls_x509write_crt_set_subject_name(&w, "CN=isekur") && !mbedtls_x509write_crt_set_issuer_name(&w, "CN=isekur") &&
+             !mbedtls_x509write_crt_set_serial_raw(&w, (unsigned char*)&serial[0], serial.size()) && !mbedtls_x509write_crt_set_validity(&w, "20260101000000", "20460101000000") &&
+             !mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) && !mbedtls_x509write_crt_pem(&w, b.data(), b.size());
+        if (ok) crt = (char*)b.data();
+        ok = ok && !mbedtls_pk_write_key_pem(&pk, b.data(), b.size());
+        if (ok) key = (char*)b.data();
+    }
+    mbedtls_x509write_crt_free(&w), mbedtls_pk_free(&pk), psa_destroy_key(id);
+    return ok && keep("web_crt", crt) && keep("web_key", key);
+}
+
+void web_start(bool on) {
+    if (!on) {
+        httpd_handle_t h;
+        {
+            std::lock_guard<std::recursive_mutex> l(core.mu);
+            h = server, core.cast = nullptr;
+        }
+        if (h) httpd_ssl_stop(h);
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        server = nullptr, clients.clear(), out_first += outbox.size(), outbox.clear(), queued = false;
+        if (h) ESP_LOGI(TAG, "stopped");
+        return;
+    }
+    if (server) return;
+    static std::string crt, key;
+    if (!certificate(crt, key)) { ESP_LOGE(TAG, "no certificate"); return; }
+    httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
+    c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
+    c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
+    c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 12, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
+    // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
+    c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;
+    httpd_handle_t h = nullptr;
+    if (esp_err_t e = httpd_ssl_start(&h, &c); e != ESP_OK) { ESP_LOGE(TAG, "can't start: %s", esp_err_to_name(e)); return; }
+    { std::lock_guard<std::recursive_mutex> l(core.mu); server = h; }
+    auto add = [&](const char* uri, httpd_method_t m, esp_err_t (*f)(httpd_req_t*)) {
+        httpd_uri_t u = {};
+        u.uri = uri, u.method = m, u.handler = f;
+        if (f == ws_message) u.is_websocket = true, u.ws_pre_handshake_cb = ws_before, u.ws_post_handshake_cb = ws_after;
+        ESP_ERROR_CHECK(httpd_register_uri_handler(h, &u));
+    };
+    add("/", HTTP_GET, get_page), add("/favicon.ico", HTTP_GET, get_favicon), add("/favicon-32.png", HTTP_GET, get_favicon);
+    add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_icon), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
+    add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message);
+    ESP_LOGI(TAG, "webchat on port 443");
+}

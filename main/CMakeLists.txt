@@ -1,0 +1,14 @@
+set(gen "${CMAKE_CURRENT_BINARY_DIR}")
+idf_component_register(SRCS "main.cpp" "net.cpp" "ssh.cpp" "web.cpp" "core.cpp" "text.cpp" "tui.cpp" "webmsg.cpp"
+                       INCLUDE_DIRS "."
+                       EMBED_FILES "../web/favicon-32.png" "../web/icon-192.png" "${gen}/index.html.gz" "${gen}/themes.txt"
+                       PRIV_REQUIRES console esp_wifi esp_netif esp_event esp_eth esp_timer nvs_flash mbedtls lwip esp-tls esp_https_server)
+
+# the webchat page gzipped, the themes in one file
+file(GLOB themes "${CMAKE_CURRENT_SOURCE_DIR}/../themes/*.theme")
+idf_build_get_property(python PYTHON)
+add_custom_command(OUTPUT "${gen}/index.html.gz" "${gen}/themes.txt"
+                   COMMAND ${python} "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack.py" "${CMAKE_CURRENT_SOURCE_DIR}/.." "${gen}"
+                   DEPENDS ../tools/pack.py ../web/index.html irc.h ${themes} VERBATIM)
+add_custom_target(isekur_assets DEPENDS "${gen}/index.html.gz" "${gen}/themes.txt")
+add_dependencies(${COMPONENT_LIB} isekur_assets)

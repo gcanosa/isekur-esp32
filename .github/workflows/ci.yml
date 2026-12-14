@@ -1,0 +1,22 @@
+name: ci
+on: [push, pull_request]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:  # the client's core on the runner, with the sanitizers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: make -C test
+
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v5
+      - run: . $IDF_PATH/export.sh && idf.py build && tools/release.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: isekur-esp32-n16r8, path: build/isekur-esp32-n16r8.zip }

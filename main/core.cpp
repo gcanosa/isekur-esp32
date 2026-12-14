@@ -1,0 +1,744 @@
+// The IRC client: networks, tabs and commands. Everything here runs under Core::mu.
+#include "irc.h"
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+static const size_t MAX_BUFS = 40;    // private messages can't open tabs (memory) without end
+static const size_t MAX_SERVERS = 4;  // each has a task and a TLS session
+static const size_t MAX_SENDQ = 200;
+
+const std::vector<CmdInfo> COMMANDS = {
+    {"join", "#channel [key]", "Join a channel", "j"},
+    {"part", "[#channel] [message]", "Leave a channel", "leave"},
+    {"close", "", "Close this tab (leaves the channel)", "wc"},
+    {"msg", "nick|#channel text", "Send a message", "m"},
+    {"query", "nick [text]", "Open a private chat", "q"},
+    {"me", "action", "Say what you do", ""},
+    {"notice", "nick|#channel text", "Send a notice", ""},
+    {"nick", "newnick", "Change your nick", ""},
+    {"topic", "[text]", "Show or set the topic", "t"},
+    {"names", "", "List who is here", ""},
+    {"kick", "nick [reason]", "Kick someone", "k"},
+    {"ban", "mask", "Ban a mask", ""},
+    {"unban", "mask", "Lift a ban", ""},
+    {"op", "nick", "Give operator status", ""},
+    {"deop", "nick", "Take operator status", ""},
+    {"voice", "nick", "Give voice", ""},
+    {"devoice", "nick", "Take voice", ""},
+    {"mode", "[target] modes", "Show or change modes", ""},
+    {"invite", "nick [#channel]", "Invite someone", ""},
+    {"whois", "nick", "Who someone is", "w"},
+    {"away", "[message]", "Mark yourself away; alone: back", ""},
+    {"back", "", "No longer away", ""},
+    {"raw", "line", "Send a line to the server as it is", "quote"},
+    {"server", "host [port] [-tls] [-noverify] [-name name] [-nick nick] [-noconnect] | del name | rename old new", "Add a network and connect", ""},
+    {"connect", "[name]", "Connect to a network", ""},
+    {"disconnect", "[name]", "Disconnect from a network", ""},
+    {"reconnect", "[name]", "Connect again", ""},
+    {"autojoin", "", "Join this network's open channels at every connect", ""},
+    {"set", "[section.key [value]]", "Show or change a setting (\"\" clears it)", ""},
+    {"theme", "[name]", "Show or change the theme", ""},
+    {"clear", "", "Empty this tab", ""},
+    {"web", "on|off", "Start or stop the webchat", ""},
+    {"login", "user password", "The login for SSH and the webchat", "passwd"},
+    {"wifi", "\"network\" \"password\"", "The Wi-Fi to join", ""},
+    {"status", "", "The board: address, memory, uptime", ""},
+    {"reboot", "", "Restart the board", ""},
+    {"detach", "", "Close this terminal; iSekur stays connected (Alt+D)", "exit"},
+    {"quit", "[message]", "Disconnect from every network", ""},
+    {"help", "[command]", "This list", "h"},
+};
+
+static const char ONOFF[] = "on off";
+const std::vector<Key> KEYS = {
+    {"general", "nick", "isekur", nullptr, false, "You"},
+    {"general", "altnick", "", nullptr, false, "You"},
+    {"general", "user", "", nullptr, false, "You"},
+    {"general", "realname", "iSekur user", nullptr, false, "You"},
+    {"general", "quit_message", "iSekur IRC: v" ISEKUR_VERSION, nullptr, false, "You"},
+    {"general", "theme", "default", "theme", false, "Look"},
+    {"general", "timestamp", "", nullptr, false, "Look"},
+    {"general", "timezone", "UTC0", nullptr, false, "Look"},
+    {"general", "scrollback", "300", nullptr, false, "Look"},
+    {"general", "ntp_server", "pool.ntp.org", nullptr, false, "Board"},
+    {"web", "enabled", "on", ONOFF, false, "Webchat"},
+    {"server", "host", "", nullptr, false, "Connection"},
+    {"server", "port", "6667", nullptr, false, "Connection"},
+    {"server", "tls", "false", "true false", false, "Connection"},
+    {"server", "tls_verify", "true", "true false", false, "Connection"},
+    {"server", "autoconnect", "true", "true false", false, "Connection"},
+    {"server", "nick", "", nullptr, false, "Identity"},
+    {"server", "sasl_user", "", nullptr, false, "Login"},
+    {"server", "sasl_pass", "", nullptr, true, "Login"},
+    {"server", "nickserv_pass", "", nullptr, true, "Login"},
+    {"server", "password", "", nullptr, true, "Login"},
+    {"server", "umodes", "", nullptr, false, "On connect"},
+    {"server", "perform", "", nullptr, false, "On connect"},
+    {"server", "autojoin", "", nullptr, false, "On connect"},
+};
+static const Key* key_info(const std::string& sec, const std::string& k) {
+    std::string s = sec.rfind("server.", 0) == 0 ? "server" : sec;
+    for (auto& i : KEYS) if (s == i.sec && k == i.key) return &i;
+    return nullptr;
+}
+static bool name_ok(const std::string& n) {
+    return !n.empty() && n.size() <= 32 && std::all_of(n.begin(), n.end(), [](unsigned char c) { return isalnum(c) || strchr("._-", c); });
+}
+static bool number(const std::string& v, long lo, long hi) {
+    return !v.empty() && v.size() < 7 && std::all_of(v.begin(), v.end(), [](unsigned char c) { return isdigit(c); }) && atol(v.c_str()) >= lo && atol(v.c_str()) <= hi;
+}
+
+std::string Core::opt(const std::string& sec, const std::string& k) const {
+    auto s = cfg.find(sec);
+    if (s != cfg.end())
+        if (auto v = s->second.find(k); v != s->second.end() && !v->second.empty()) return v->second;
+    const Key* i = key_info(sec, k);
+    return i ? i->def : "";
+}
+
+void Core::init(const Ini& c) {
+    cfg = c;
+    if (!load_theme(opt("general", "theme"), theme)) load_theme("default", theme);
+    active = home = open(nullptr, BT::STATUS, "cmd");
+    print(home, LK::INFO, "iSekur " ISEKUR_VERSION " on an ESP32-S3. /help lists the commands.");
+    for (auto& [sec, kv] : cfg)
+        if (sec.rfind("server.", 0) == 0)
+            if (Server* s = add_server(sec.substr(7))) s->want = on(sec, "autoconnect") && !opt(sec, "host").empty();
+    if (servers.empty()) print(home, LK::INFO, "No network yet: /server irc.example.org 6697 -tls -name example");
+}
+
+// ---- tabs --------------------------------------------------------------------
+Buffer* Core::open(Server* s, BT t, const std::string& name) {
+    if (t != BT::STATUS)
+        if (Buffer* b = find(s, name)) return b;
+    auto nb = std::make_unique<Buffer>();
+    Buffer* b = nb.get();
+    b->id = next_id++, b->type = t, b->name = name, b->srv = s;
+    size_t at = bufs.size();  // after its network's other tabs
+    for (size_t i = 0; i < bufs.size(); i++) if (s && bufs[i]->srv == s) at = i + 1;
+    bufs.insert(bufs.begin() + at, std::move(nb));
+    ver++;
+    if (cast) cast(web_buf(b, true)), cast(web_lines(b, "lines", 0, 0)), cast(web_order());
+    return b;
+}
+Buffer* Core::find(Server* s, const std::string& name) {
+    std::string n = irc_lower(name);
+    for (auto& b : bufs) if (b->srv == s && b->type != BT::STATUS && irc_lower(b->name) == n) return b.get();
+    return nullptr;
+}
+Buffer* Core::by_id(int id) {
+    for (auto& b : bufs) if (b->id == id) return b.get();
+    return nullptr;
+}
+void Core::close(Buffer* b) {
+    if (b == home) return;
+    size_t i = 0;
+    while (bufs[i].get() != b) i++;
+    if (active == b) select(bufs[i - 1].get());  // home is always first
+    int id = b->id;
+    bufs.erase(bufs.begin() + i);
+    ver++;
+    if (cast) cast("{\"t\":\"close\",\"buf\":" + std::to_string(id) + "}"), cast(web_order());
+}
+void Core::select(Buffer* b) {
+    active = b, b->activity = b->unread = 0;
+    changed(b);
+    if (cast) cast(web_buf(b, false)), cast("{\"t\":\"active\",\"buf\":" + std::to_string(b->id) + "}");
+}
+
+void Core::print(Buffer* b, LK k, const std::string& text, const std::string& nick, bool self) {
+    Line l{line_ts ? line_ts : time(nullptr), k, nick, text, self};
+    bool talk = k == LK::MSG || k == LK::ACTION || k == LK::NOTICE;
+    if (talk && !self && b->srv && !b->srv->nick.empty()) {  // our nick, as a word of its own
+        std::string t = irc_lower(text), n = irc_lower(b->srv->nick);
+        auto part = [&](size_t i) { return i < t.size() && (isalnum((unsigned char)t[i]) || strchr("_-[]{}|^", t[i])); };
+        for (size_t at = t.find(n); at != std::string::npos && !l.hilight; at = t.find(n, at + 1))
+            l.hilight = !(at && part(at - 1)) && !part(at + n.size());
+    }
+    if (b != active && !self) {
+        int a = l.hilight || (talk && b->type == BT::QUERY) ? 3 : talk ? 2 : 1;
+        if (talk) b->unread++;
+        if (a > b->activity) b->activity = a;
+        b->web_dirty = true;
+    }
+    b->lines.push_back(std::move(l)), b->added++;
+    size_t max = std::clamp(atoi(opt("general", "scrollback").c_str()), 50, 1000);
+    while (b->lines.size() > max) b->lines.pop_front();
+    ver++;
+    if (cast) {
+        cast("{\"t\":\"line\",\"buf\":" + std::to_string(b->id) + ",\"u\":" + std::to_string(b->unread) + ",\"line\":" + web_line(b->lines.back()) + "}");
+        if (b->lines.back().hilight || (b->type == BT::QUERY && talk && !self)) cast("{\"t\":\"bell\"}");
+    }
+}
+
+// ---- networks ------------------------------------------------------------------
+Server* Core::by_name(const std::string& name) {
+    for (auto& s : servers) if (irc_lower(s->name) == irc_lower(name)) return s.get();
+    return nullptr;
+}
+Server* Core::add_server(const std::string& name) {
+    if (servers.size() >= MAX_SERVERS) { print(active, LK::ERROR, "At most " + std::to_string(MAX_SERVERS) + " networks fit on this board"); return nullptr; }
+    auto s = std::make_shared<Server>();
+    s->name = name, s->nick = opt("server." + name, "nick");
+    if (s->nick.empty()) s->nick = opt("general", "nick");
+    s->status = open(s.get(), BT::STATUS, name);
+    servers.push_back(s);
+    if (start_net) start_net(s);
+    return s.get();
+}
+void Core::drop_server(Server* s) {
+    s->dead = true, s->want = false;
+    for (size_t i = bufs.size(); i-- > 1;) if (bufs[i]->srv == s) close(bufs[i].get());
+    servers.erase(std::find_if(servers.begin(), servers.end(), [&](auto& p) { return p.get() == s; }));  // its task holds the last reference
+}
+
+void Core::send(Server* s, std::string l) {
+    l.erase(std::remove_if(l.begin(), l.end(), [](char c) { return c == '\r' || c == '\n' || c == '\0'; }), l.end());
+    if (s->state < SS::REGISTERING || s->sendq.size() >= MAX_SENDQ) return;
+    s->sendq.push_back(l.substr(0, 510) + "\r\n");
+}
+std::vector<std::string> Core::take(Server* s) {
+    long long now = now_ms();
+    s->tokens = std::min(5.0, s->tokens + (now - s->tokens_at) / 2000.0), s->tokens_at = now;
+    std::vector<std::string> out;
+    while (!s->sendq.empty()) {
+        bool pong = s->sendq.front().rfind("PONG", 0) == 0;
+        if (s->state == SS::CONNECTED && s->tokens < 1 && !pong) break;
+        if (s->state == SS::CONNECTED && !pong) s->tokens -= 1;
+        out.push_back(std::move(s->sendq.front())), s->sendq.pop_front();
+    }
+    return out;
+}
+void Core::connected(Server* s) {
+    std::string sec = "server." + s->name, user = opt("general", "user"), pass = opt(sec, "password");
+    s->state = SS::REGISTERING, s->inbuf.clear(), s->sendq.clear(), s->caps.clear(), s->caps_ls.clear(), s->nick_tries = 0;
+    s->nick = opt(sec, "nick").empty() ? opt("general", "nick") : opt(sec, "nick");
+    s->umodes.clear(), s->away = false, s->lag_ms = 0, s->ping_at = 0, s->rx_at = now_ms(), s->tokens = 5, s->tokens_at = now_ms();
+    s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
+    send(s, "CAP LS 302");
+    if (!pass.empty()) send(s, "PASS :" + pass);
+    send(s, "NICK " + s->nick);
+    send(s, "USER " + (user.empty() ? s->nick : user) + " 0 * :" + opt("general", "realname"));
+    changed(s->status);
+}
+void Core::disconnected(Server* s, const std::string& why) {
+    if (s->state == SS::CONNECTED && now_ms() - s->up_at > 60000) s->fails = 0;
+    s->state = SS::DISCONNECTED, s->sendq.clear(), s->inbuf.clear();
+    long wait = std::min(300, 5 << std::min(s->fails++, 6));
+    s->retry_at = now_ms() + wait * 1000;
+    if (s->dead) return;
+    std::string t = "Disconnected: " + why + (s->want ? ". Trying again in " + std::to_string(wait) + " s" : "");
+    print(s->status, LK::ERROR, t);
+    for (auto& b : bufs) {
+        if (b->srv != s) continue;
+        if (b->joined) print(b.get(), LK::ERROR, t);
+        b->joined = false, b->nicks.clear(), changed(b.get(), true);
+    }
+}
+void Core::feed(Server* s, const char* d, size_t n) {
+    s->rx_at = now_ms();
+    s->inbuf.append(d, n);
+    size_t at = 0, nl;
+    while ((nl = s->inbuf.find('\n', at)) != std::string::npos) {
+        std::string l = s->inbuf.substr(at, nl - at);
+        at = nl + 1;
+        while (!l.empty() && l.back() == '\r') l.pop_back();
+        Msg m;
+        if (!irc_parse(l, m)) continue;
+        line_ts = m.tags.count("time") ? parse_server_time(m.tags["time"]) : 0;
+        line(s, m);
+        line_ts = 0;
+    }
+    s->inbuf.erase(0, at);
+    if (s->inbuf.size() > 16384) s->inbuf.clear();  // no line is that long
+}
+
+static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-prefix", "away-notify"};
+
+void Core::line(Server* s, const Msg& m) {
+    const std::string &c = m.cmd, sec = "server." + s->name;
+    bool me = irc_lower(m.nick) == irc_lower(s->nick);
+    std::string host = m.prefix.find('!') == std::string::npos ? "" : " (" + m.prefix.substr(m.prefix.find('!') + 1) + ")";
+    auto because = [&](size_t i) { return m.p(i).empty() ? "" : " (" + m.p(i) + ")"; };
+    if (c.size() == 3 && isdigit((unsigned char)c[0])) { numeric(s, m); return; }
+    if (c == "PING") send(s, "PONG :" + m.last());
+    else if (c == "PONG") { if (s->ping_at) s->lag_ms = (int)(now_ms() - s->ping_at), s->ping_at = 0; }
+    else if (c == "CAP") {
+        if (m.p(1) == "LS") {
+            for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps_ls.insert(w.substr(0, w.find('=')));
+            if (m.p(2) == "*" && m.params.size() > 3) return;  // more to come
+            std::string req;
+            for (auto& w : WANT_CAPS)
+                if (s->caps_ls.count(w) && (w != "sasl" || !opt(sec, "sasl_pass").empty())) req += (req.empty() ? "" : " ") + w;
+            send(s, req.empty() ? "CAP END" : "CAP REQ :" + req);
+        } else if (m.p(1) == "ACK") {
+            for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps.insert(w);
+            send(s, s->caps.count("sasl") ? "AUTHENTICATE PLAIN" : "CAP END");
+        } else if (m.p(1) == "NAK") send(s, "CAP END");
+    } else if (c == "AUTHENTICATE" && m.p(0) == "+") {
+        std::string u = opt(sec, "sasl_user").empty() ? s->nick : opt(sec, "sasl_user"), a = b64(u + '\0' + u + '\0' + opt(sec, "sasl_pass"));
+        for (size_t i = 0; i <= a.size(); i += 400) send(s, "AUTHENTICATE " + (i == a.size() ? "+" : a.substr(i, 400)));
+    } else if (c == "PRIVMSG" || c == "NOTICE") message(s, m);
+    else if (c == "JOIN") {
+        Buffer* b = find(s, m.p(0));
+        if (me) {
+            if (!b) select(b = open(s, BT::CHANNEL, m.p(0)));
+            b->joined = b->want = true, b->nicks.clear();
+            print(b, LK::JOIN, "You have joined " + b->name, m.nick, true);
+            send(s, "MODE " + b->name);
+        } else if (b) print(b, LK::JOIN, m.nick + host + " has joined " + b->name, m.nick);
+        if (b) b->nicks[irc_lower(m.nick)] = {m.nick, ""}, changed(b, true);
+    } else if (c == "PART" || c == "KICK") {
+        Buffer* b = find(s, m.p(0));
+        if (!b) return;
+        bool kick = c == "KICK";
+        std::string who = kick ? m.p(1) : m.nick;
+        bool mine = irc_lower(who) == irc_lower(s->nick);
+        print(b, LK::PART, kick ? who + " was kicked by " + m.nick + because(2) : mine ? "You have left " + b->name : who + host + " has left " + b->name + because(1), who, mine);
+        b->nicks.erase(irc_lower(who));
+        if (mine) b->joined = b->want = false, b->nicks.clear();
+        changed(b, true);
+    } else if (c == "QUIT" || c == "NICK") {
+        std::string to = m.p(0);
+        bool nick = c == "NICK";
+        if (nick && me) s->nick = to, print(s->status, LK::NICK, "You are now known as " + to, to, true);
+        for (auto& bp : bufs) {
+            Buffer* b = bp.get();
+            if (b->srv != s) continue;
+            auto it = b->nicks.find(irc_lower(m.nick));
+            bool pm = b->type == BT::QUERY && irc_lower(b->name) == irc_lower(m.nick);
+            if (it != b->nicks.end() || pm) print(b, nick ? LK::NICK : LK::QUIT, m.nick + (nick ? " is now known as " + to : host + " has quit" + because(0)), m.nick, me);
+            if (it != b->nicks.end()) {
+                Nick e = it->second;
+                b->nicks.erase(it), e.nick = to;
+                if (nick) b->nicks[irc_lower(to)] = e;
+            }
+            if (nick && pm && !find(s, to)) b->name = to;
+            changed(b, true);
+        }
+    } else if (c == "MODE") {
+        Buffer* b = find(s, m.p(0));
+        if (b) mode(s, b, m);
+        else {
+            bool add = true;
+            for (char ch : m.p(1))
+                if (ch == '+' || ch == '-') add = ch == '+';
+                else if (add ? s->umodes.find(ch) == std::string::npos : true) {
+                    if (add) s->umodes += ch;
+                    else s->umodes.erase(std::remove(s->umodes.begin(), s->umodes.end(), ch), s->umodes.end());
+                }
+            print(s->status, LK::MODE, "Your modes: " + m.p(1), m.nick, true);
+        }
+    } else if (c == "TOPIC") {
+        if (Buffer* b = find(s, m.p(0))) {
+            b->topic = m.p(1);
+            print(b, LK::TOPIC, m.nick + (b->topic.empty() ? " removed the topic" : " changed the topic to: " + b->topic), m.nick, me), changed(b);
+        }
+    } else if (c == "AWAY") {
+        for (auto& b : bufs)
+            if (b->srv == s)
+                if (auto it = b->nicks.find(irc_lower(m.nick)); it != b->nicks.end()) it->second.away = !m.params.empty(), changed(b.get(), true);
+    } else if (c == "INVITE") print(active->srv == s ? active : s->status, LK::INFO, m.nick + " invites you to " + m.last() + ": /join " + m.last(), m.nick);
+    else if (c == "ERROR") print(s->status, LK::ERROR, m.last());
+}
+
+void Core::mode(Server* s, Buffer* b, const Msg& m) {
+    auto kinds = split(s->chanmodes + ",,,", ',');
+    bool add = true;
+    size_t arg = 2;
+    std::string all = m.p(1);
+    for (size_t i = 2; i < m.params.size(); i++) all += " " + m.p(i);
+    for (char ch : m.p(1)) {
+        if (ch == '+' || ch == '-') { add = ch == '+'; continue; }
+        if (size_t i = s->prefix_modes.find(ch); i != std::string::npos) {
+            auto it = b->nicks.find(irc_lower(m.p(arg++)));
+            if (it == b->nicks.end() || i >= s->prefix_chars.size()) continue;
+            std::string& p = it->second.prefix;
+            char pc = s->prefix_chars[i];
+            p.erase(std::remove(p.begin(), p.end(), pc), p.end());
+            if (add) p += pc;
+            std::sort(p.begin(), p.end(), [&](char x, char y) { return s->prefix_chars.find(x) < s->prefix_chars.find(y); });
+            continue;
+        }
+        if (kinds[0].find(ch) != std::string::npos) { arg++; continue; }  // a list: bans and such
+        if (kinds[1].find(ch) != std::string::npos || (add && kinds[2].find(ch) != std::string::npos)) {
+            if (ch == 'k') b->key = add ? m.p(arg) : "";
+            arg++;
+        }
+        b->modes.erase(std::remove(b->modes.begin(), b->modes.end(), ch), b->modes.end());
+        if (add) b->modes += ch;
+    }
+    print(b, LK::MODE, "mode/" + b->name + " [" + all + "] by " + m.nick, m.nick, irc_lower(m.nick) == irc_lower(s->nick)), changed(b, true);
+}
+
+void Core::message(Server* s, const Msg& m) {
+    std::string to = m.p(0), text = m.p(1);
+    while (!to.empty() && s->prefix_chars.find(to[0]) != std::string::npos) to.erase(0, 1);  // @#channel: to its operators
+    bool notice = m.cmd == "NOTICE", chan = !to.empty() && s->chantypes.find(to[0]) != std::string::npos;
+    bool server = m.prefix.find('!') == std::string::npos && (m.prefix.find('.') != std::string::npos || m.prefix.empty());
+    LK k = notice ? LK::NOTICE : LK::MSG;
+    if (text.size() > 1 && text[0] == 1) {  // CTCP
+        text = text.substr(1, text.find(1, 1) == std::string::npos ? std::string::npos : text.find(1, 1) - 1);
+        std::string cmd = text.substr(0, text.find(' ')), arg = text.size() > cmd.size() ? text.substr(cmd.size() + 1) : "";
+        if (cmd == "ACTION" && !notice) k = LK::ACTION, text = arg;
+        else {
+            print(s->status, LK::INFO, "CTCP " + std::string(notice ? "reply" : "request") + " from " + m.nick + ": " + text, m.nick);
+            std::string r = cmd == "VERSION" ? "iSekur " ISEKUR_VERSION " :: ESP32-S3" : cmd == "PING" ? arg : cmd == "TIME" ? fmt_time(time(nullptr), "%a %d %b %Y %H:%M:%S") : "";
+            if (!notice && !r.empty() && now_ms() - s->ctcp_at > 2000) s->ctcp_at = now_ms(), send(s, "NOTICE " + m.nick + " :\1" + cmd + " " + r + "\1");
+            return;
+        }
+    }
+    Buffer* b = server ? s->status : find(s, chan ? to : m.nick);
+    if (!b && !chan && !notice && bufs.size() < MAX_BUFS) b = open(s, BT::QUERY, m.nick);
+    if (!b) b = s->status, text = chan ? to + ": " + text : text;
+    print(b, k, text, m.nick.empty() ? s->name : m.nick);
+}
+
+void Core::numeric(Server* s, const Msg& m) {
+    int n = atoi(m.cmd.c_str());
+    std::string sec = "server." + s->name;
+    Buffer* b = find(s, m.p(1));
+    std::string rest;
+    for (size_t i = 1; i < m.params.size(); i++) rest += (i > 1 ? " " : "") + m.params[i];
+    switch (n) {
+    case 1: {
+        s->nick = m.p(0), s->state = SS::CONNECTED, s->up_at = now_ms(), s->tokens = 5;
+        print(s->status, LK::INFO, m.last());
+        if (auto p = opt(sec, "nickserv_pass"); !p.empty()) send(s, "PRIVMSG NickServ :IDENTIFY " + p);
+        if (auto u = opt(sec, "umodes"); !u.empty()) send(s, "MODE " + s->nick + " " + u);
+        for (std::string p = opt(sec, "perform"); !p.empty();) {  // "/msg x login && /mode y"
+            size_t e = p.find("&&");
+            std::string c = trim(p.substr(0, e));
+            p = e == std::string::npos ? "" : p.substr(e + 2);
+            if (!c.empty()) exec(s->status, c[0] == '/' ? c : "/" + c);
+        }
+        std::set<std::string> done;
+        for (auto& x : bufs)
+            if (x->srv == s && x->type == BT::CHANNEL && x->want) done.insert(irc_lower(x->name)), send(s, "JOIN " + x->name + (x->key.empty() ? "" : " " + x->key));
+        for (auto& x : split(opt(sec, "autojoin"), ',')) {
+            std::string r = x, ch = word(r);
+            if (!ch.empty() && done.insert(irc_lower(ch)).second) send(s, "JOIN " + ch + (r.empty() ? "" : " " + r));
+        }
+        changed(s->status);
+        return;
+    }
+    case 5:
+        for (size_t i = 1; i + 1 < m.params.size(); i++) {
+            size_t eq = m.params[i].find('=');
+            std::string k = m.params[i].substr(0, eq), v = eq == std::string::npos ? "" : m.params[i].substr(eq + 1);
+            size_t par = v.find(')');
+            if (k == "NETWORK") s->network = v;
+            else if (k == "CHANTYPES" && !v.empty()) s->chantypes = v;
+            else if (k == "CHANMODES") s->chanmodes = v;
+            else if (k == "PREFIX" && v[0] == '(' && par != std::string::npos) s->prefix_modes = v.substr(1, par - 1), s->prefix_chars = v.substr(par + 1);
+        }
+        for (auto& x : bufs) if (x->srv == s) x->web_dirty = true;
+        return;
+    case 305: s->away = false; break;
+    case 306: s->away = true; break;
+    case 324:
+        if (b) { std::string md = m.p(2); md.erase(std::remove(md.begin(), md.end(), '+'), md.end()); b->modes = md, changed(b); return; }
+        break;
+    case 329: case 333: case 366: case 376:
+        if (n == 366 && b) b->naming = false;
+        if (n != 329 && n != 333 && !(n == 366 && b)) break;
+        return;
+    case 331: if (b) { print(b, LK::TOPIC, "No topic is set"); return; } break;
+    case 332: if (b) { b->topic = m.p(2), print(b, LK::TOPIC, "Topic: " + b->topic), changed(b); return; } break;
+    case 353:
+        if ((b = find(s, m.p(2)))) {
+            if (!b->naming) b->naming = true, b->nicks.clear();
+            for (std::string w = m.last(), x = word(w); !x.empty(); x = word(w)) {
+                size_t i = std::min(x.find_first_not_of(s->prefix_chars), x.size());
+                if (std::string nk = x.substr(i); !nk.empty()) b->nicks[irc_lower(nk)] = {nk, x.substr(0, i)};
+            }
+            changed(b, true);
+            return;
+        }
+        break;
+    case 432: case 433: case 436: case 437:
+        if (s->state == SS::REGISTERING && s->nick_tries < 8) {
+            std::string alt = opt("general", "altnick");
+            s->nick = !s->nick_tries++ && !alt.empty() ? alt : s->nick.substr(0, 20) + "_";
+            send(s, "NICK " + s->nick);
+            return;
+        }
+        break;
+    case 902: case 904: case 905: case 906: case 908: if (n != 908) send(s, "CAP END"); break;
+    case 903: send(s, "CAP END"); break;
+    }
+    // what's left is text: an error or a whois goes where you're looking, the rest to the network's tab
+    bool here = n >= 400 || (n >= 301 && n <= 319) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
+    print(b ? b : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
+}
+
+// ---- commands ------------------------------------------------------------------
+void Core::say(Buffer* b, const std::string& text, LK k) {
+    Server* s = b->srv;
+    if (!s || b->type == BT::STATUS) { print(b, LK::ERROR, "This isn't a chat: /join #channel or /query nick"); return; }
+    if (s->state != SS::CONNECTED) { print(b, LK::ERROR, "Not connected to " + s->name + ": that wasn't sent"); return; }
+    if (b->type == BT::CHANNEL && !b->joined) { print(b, LK::ERROR, "You're not on " + b->name + ": /join " + b->name); return; }
+    for (size_t at = 0; at < text.size();) {
+        size_t e = std::min(text.size(), at + 400 - std::min<size_t>(b->name.size(), 64));
+        if (e < text.size()) {  // a long one goes in parts, cut at a space or at least between characters
+            size_t sp = text.rfind(' ', e);
+            if (sp != std::string::npos && sp > at + 100) e = sp + 1;
+            else while (e > at + 1 && ((unsigned char)text[e] & 0xc0) == 0x80) e--;
+        }
+        std::string p = text.substr(at, e - at);
+        at = e;
+        send(s, (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + (k == LK::ACTION ? "\1ACTION " + p + "\1" : p));
+        print(b, k, p, s->nick, true);
+    }
+}
+
+void Core::exec(Buffer* b, const std::string& text) {
+    int id = b->id;
+    for (auto& l : split(text, '\n')) {
+        std::string t = l;
+        while (!t.empty() && t.back() == '\r') t.pop_back();
+        if (t.empty() || !(b = by_id(id))) continue;
+        if (t[0] != '/' || t.rfind("//", 0) == 0) { say(b, t[0] == '/' ? t.substr(1) : t, LK::MSG); continue; }
+        std::string args = t.substr(1), cmd;
+        size_t sp = args.find(' ');
+        cmd = args.substr(0, sp), args = sp == std::string::npos ? "" : args.substr(sp + 1);
+        for (auto& ch : cmd) ch = (char)tolower((unsigned char)ch);
+        command(b, cmd, args);
+    }
+}
+
+void Core::command(Buffer* b, const std::string& given, std::string args) {
+    const CmdInfo* ci = nullptr;
+    for (auto& c : COMMANDS) {
+        std::string al = std::string(" ") + c.aliases + " ";
+        if (given == c.name || al.find(" " + given + " ") != std::string::npos) ci = &c;
+    }
+    Server* s = b->srv;
+    auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
+    if (given == "save") return print(b, LK::INFO, "Settings are saved as you change them");
+    if (!ci) return err("No /" + given + " in this small iSekur: /help lists what there is");
+    std::string cmd = ci->name;
+    auto usage = [&] { err("Usage: /" + cmd + " " + ci->usage); };
+    auto is = [&](std::initializer_list<const char*> l) { return std::any_of(l.begin(), l.end(), [&](const char* x) { return cmd == x; }); };
+    auto chan = [&](const std::string& t) { return s && !t.empty() && s->chantypes.find(t[0]) != std::string::npos; };
+
+    // ---- these need a live network
+    if (is({"join", "part", "msg", "notice", "nick", "topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice", "mode", "invite", "whois", "away", "back", "raw"})) {
+        if (!s) return err("Go to a network's tab first");
+        if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
+    }
+    if (cmd == "join") {
+        std::string ch = word(args);
+        if (ch.empty()) return usage();
+        if (ch.find(',') == std::string::npos && !chan(ch)) ch = "#" + ch;
+        Buffer* o = find(s, ch);
+        if (o && o->joined) return select(o);
+        if (bufs.size() >= MAX_BUFS) return err("Too many tabs: /close some");
+        if (o) o->key = args;
+        send(s, "JOIN " + ch + (args.empty() ? "" : " " + args));
+    } else if (cmd == "part") {
+        std::string ch = chan(trim(args)) ? word(args) : b->name;
+        if (!chan(ch)) return usage();
+        send(s, "PART " + ch + (args.empty() ? "" : " :" + args));
+    } else if (cmd == "close") {
+        if (b == home) return err("The home tab stays");
+        if (b->type == BT::STATUS) return err("/disconnect leaves this network, /server del " + s->name + " removes it");
+        if (b->joined) send(s, "PART " + b->name);
+        close(b);
+    } else if (is({"msg", "notice", "query"})) {
+        std::string to = word(args);
+        if (to.empty() || (args.empty() && cmd != "query")) return usage();
+        if (!s) return err("Go to a network's tab first");
+        Buffer* o = find(s, to);
+        if (cmd == "query") {
+            if (chan(to)) return err("/join " + to);
+            if (!o && bufs.size() >= MAX_BUFS) return err("Too many tabs: /close some");
+            select(o = open(s, BT::QUERY, to));
+            if (!args.empty()) say(o, args, LK::MSG);
+        } else if (o && (o->joined || o->type == BT::QUERY)) say(o, args, cmd == "notice" ? LK::NOTICE : LK::MSG);
+        else {
+            send(s, (cmd == "notice" ? "NOTICE " : "PRIVMSG ") + to + " :" + args);
+            std::string low = irc_lower(to);  // a password for services isn't shown back
+            print(b, LK::INFO, "→ " + to + ": " + (low == "nickserv" || low == "chanserv" ? word(args) + " …" : args));
+        }
+    } else if (cmd == "me") { if (args.empty()) usage(); else say(b, args, LK::ACTION); }
+    else if (cmd == "nick") { if (args.empty()) usage(); else send(s, "NICK " + word(args)); }
+    else if (cmd == "raw") { if (args.empty()) usage(); else send(s, args); }
+    else if (cmd == "whois") { std::string n = word(args); if (n.empty()) n = b->name; send(s, "WHOIS " + n + " " + n); }
+    else if (is({"away", "back"})) send(s, cmd == "back" || args.empty() ? "AWAY" : "AWAY :" + args);
+    else if (is({"topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice"})) {
+        if (b->type != BT::CHANNEL) return err("Only in a channel's tab");
+        if (cmd == "topic") {
+            if (args.empty()) print(b, LK::TOPIC, b->topic.empty() ? "No topic is set" : "Topic: " + b->topic);
+            else send(s, "TOPIC " + b->name + " :" + args);
+        } else if (cmd == "names") {
+            std::string o;
+            for (auto& [k, e] : b->nicks) o += " " + e.prefix.substr(0, 1) + e.nick;
+            print(b, LK::INFO, std::to_string(b->nicks.size()) + " here:" + o);
+        } else {
+            std::string n = word(args);
+            if (n.empty()) return usage();
+            if (cmd == "kick") return send(s, "KICK " + b->name + " " + n + (args.empty() ? "" : " :" + args));
+            if (is({"ban", "unban"}) && n.find_first_of("!@*") == std::string::npos) n += "!*@*";
+            send(s, "MODE " + b->name + (cmd[0] == 'd' || cmd[0] == 'u' ? " -" : " +") + (is({"ban", "unban"}) ? "b " : is({"op", "deop"}) ? "o " : "v ") + n);
+        }
+    } else if (cmd == "mode") {
+        if (args.empty() || args[0] == '+' || args[0] == '-') args = (b->type == BT::CHANNEL ? b->name : s->nick) + " " + args;
+        send(s, "MODE " + args);
+    } else if (cmd == "invite") {
+        std::string n = word(args), ch = args.empty() ? b->name : word(args);
+        if (n.empty() || !chan(ch)) return usage();
+        send(s, "INVITE " + n + " " + ch);
+    }
+    // ---- networks and settings
+    else if (cmd == "server") server_cmd(b, args);
+    else if (is({"connect", "disconnect", "reconnect"})) {
+        if (std::string n = word(args); !n.empty()) s = by_name(n);
+        if (!s) return err("Which network? /" + cmd + " name");
+        if (cmd != "connect" || s->state == SS::DISCONNECTED) s->gen++;
+        if (cmd != "connect" && s->state >= SS::REGISTERING) send(s, "QUIT :" + opt("general", "quit_message"));
+        s->want = cmd != "disconnect", s->fails = 0, s->retry_at = 0;
+        if (cmd == "disconnect") for (auto& x : bufs) if (x->srv == s) x->want = false;
+    } else if (cmd == "quit") {
+        for (auto& x : servers) {
+            send(x.get(), "QUIT :" + (args.empty() ? opt("general", "quit_message") : args));
+            x->want = false, x->gen++;
+        }
+        print(b, LK::INFO, "Disconnecting from every network. /connect name goes back; /detach closes the terminal");
+    } else if (cmd == "autojoin") {
+        if (!s) return err("Go to a network's tab first");
+        std::string l;
+        for (auto& x : bufs) if (x->srv == s && x->joined) l += (l.empty() ? "" : ",") + x->name + (x->key.empty() ? "" : " " + x->key);
+        cfg["server." + s->name]["autojoin"] = l, save = true;
+        print(b, LK::INFO, l.empty() ? "Autojoin is empty now" : "Joined at every connect from now on: " + l);
+    } else if (cmd == "set") set(b, args);
+    else if (cmd == "theme") {
+        if (!args.empty()) return set(b, "general.theme " + args);
+        std::string l;
+        for (auto& n : theme_names()) l += " " + n;
+        print(b, LK::INFO, "Theme: " + theme.name + ". There are:" + l);
+    } else if (cmd == "clear") {
+        b->lines.clear(), ver++;
+        if (cast) cast(web_lines(b, "lines", 0, 0));
+    }
+    // ---- the board
+    else if (cmd == "web") {
+        if (args != "on" && args != "off") return print(b, LK::INFO, "The webchat is " + std::string(on("web", "enabled") ? "on" : "off") + ": /web on, /web off");
+        set(b, "web.enabled " + args);
+    } else if (cmd == "login") {
+        std::string u = word(args), p = word(args);
+        if (!name_ok(u) || p.empty()) return usage();
+        if (p.size() < 10) return err("The password needs at least 10 characters");
+        if (!hash_pw) return;
+        cfg["login"]["user"] = u, cfg["login"]["hash"] = hash_pw(p), save = true;
+        print(b, LK::INFO, "Saved: SSH and the webchat take " + u + " and that password now");
+        if (login_changed) login_changed();
+    } else if (cmd == "wifi") {
+        std::string n = word(args), p = word(args);
+        if (n.empty() || n.size() > 32 || (!p.empty() && (p.size() < 8 || p.size() > 63))) return usage();
+        cfg["wifi"]["ssid"] = n, cfg["wifi"]["password"] = p, save = true;
+        print(b, LK::INFO, "Saved: joining " + n);
+        if (wifi_apply) wifi_apply();
+    } else if (cmd == "status") {
+        for (auto& l : split(board_status ? board_status() : "", '\n')) if (!l.empty()) print(b, LK::INFO, l);
+        for (auto& x : servers) print(b, LK::INFO, x->name + ": " + (x->state == SS::CONNECTED ? "connected as " + x->nick + ", lag " + std::to_string(x->lag_ms) + " ms" : x->want ? "connecting" : "disconnected"));
+    } else if (cmd == "reboot") { if (reboot) reboot(); }
+    else if (cmd == "detach") err("That is for the SSH terminal");
+    else if (cmd == "help") {
+        std::string n = word(args);
+        for (auto& c : COMMANDS)
+            if (n.empty() || n == c.name) print(b, LK::INFO, "\2/" + std::string(c.name) + "\2 " + c.usage + (*c.usage ? "  " : " ") + "· " + c.summary);
+    }
+}
+
+void Core::server_cmd(Buffer* b, std::string args) {
+    auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
+    std::vector<std::string> pos;
+    std::string name, nick;
+    bool tls = false, verify = true, connect = true;
+    for (std::string w = word(args); !w.empty(); w = word(args)) {
+        if (w == "-tls" || w == "-ssl") tls = true;
+        else if (w == "-noverify") verify = false;
+        else if (w == "-noconnect") connect = false;
+        else if (w == "-save") {}
+        else if (w == "-name") name = word(args);
+        else if (w == "-nick") nick = word(args);
+        else if (w[0] == '-') return err(w + " isn't in this small iSekur");
+        else pos.push_back(w);
+    }
+    if (pos.empty()) return err("Usage: /server host [port] [-tls] [-noverify] [-name name] [-nick nick]");
+    if (pos[0] == "del" || pos[0] == "rename") {
+        Server* s = pos.size() > 1 ? by_name(pos[1]) : nullptr;
+        if (!s) return err("No such network");
+        std::string old = "server." + s->name, to = pos.size() > 2 ? pos[2] : "";
+        if (pos[0] == "rename") {
+            if (!name_ok(to) || by_name(to)) return err("That name can't be used");
+            cfg["server." + to] = cfg[old], s->name = s->status->name = to;
+            changed(s->status);
+        } else {
+            int id = b->id;
+            drop_server(s);
+            if (!(b = by_id(id))) b = active;
+            print(b, LK::INFO, "Removed " + pos[1]);
+        }
+        cfg.erase(old), save = true;
+        return;
+    }
+    std::string host = pos[0];
+    if (host.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-:_") != std::string::npos) return err("That isn't a host name");
+    if (name.empty()) { name = host.substr(0, 32); for (auto& c : name) if (c == ':') c = '-'; }
+    if (!name_ok(name)) return err("A name has letters, digits, . _ and -");
+    if (pos.size() > 1 && !number(pos[1], 1, 65535)) return err("The port is 1 to 65535");
+    Server* s = by_name(name);
+    if (!s && !(s = add_server(name))) return;
+    auto& kv = cfg["server." + s->name];
+    kv["host"] = host, kv["port"] = pos.size() > 1 ? pos[1] : tls ? "6697" : "6667", kv["tls"] = tls ? "true" : "false", kv["tls_verify"] = verify ? "true" : "false";
+    if (!nick.empty()) kv["nick"] = nick;
+    save = true;
+    if (connect) s->want = true, s->gen++, s->fails = 0, s->retry_at = 0, select(s->status);
+}
+
+void Core::set(Buffer* b, std::string args) {
+    auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
+    std::string k = word(args);
+    bool clear = args == "\"\"";
+    std::string v = clear ? "" : args, sec = "general";
+    if (size_t dot = k.rfind('.'); dot != std::string::npos) sec = k.substr(0, dot), k = k.substr(dot + 1);
+    if (k.empty()) {
+        for (auto& i : KEYS)
+            if (std::string(i.sec) != "server") print(b, LK::INFO, std::string(i.sec) + "." + i.key + " = " + opt(i.sec, i.key));
+        for (auto& s : servers)
+            for (auto& i : KEYS)
+                if (std::string(i.sec) == "server")
+                    if (auto x = opt("server." + s->name, i.key); !x.empty()) print(b, LK::INFO, "server." + s->name + "." + i.key + " = " + (i.secret ? "********" : x));
+        return;
+    }
+    const Key* i = key_info(sec, k);
+    if (!i || (sec.rfind("server.", 0) == 0 && !name_ok(sec.substr(7)))) return err("No setting " + sec + "." + k + " here: /set lists them");
+    if (args.empty()) return print(b, LK::INFO, sec + "." + k + " = " + (i->secret && !opt(sec, k).empty() ? "********" : opt(sec, k)));
+    if (k == "theme" && !load_theme(v.empty() ? "default" : v, theme)) return err("No theme " + v + ": /theme lists them");
+    if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return err(k + " is one of: " + i->choices);
+    if (k == "port" && !v.empty() && !number(v, 1, 65535)) return err("The port is 1 to 65535");
+    if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return err("scrollback is 50 to 1000 lines");
+    if (clear) cfg[sec].erase(k);
+    else cfg[sec][k] = v;
+    save = true, ver++;
+    if (k == "timezone") setenv("TZ", opt(sec, k).c_str(), 1), tzset();
+    if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback")) {
+        cast(web_theme());
+        if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));
+    }
+    print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? "********" : v));
+    if (sec == "web" && web_apply) web_apply();
+}
+
+void Core::tick() {
+    long long now = now_ms();
+    for (auto& s : servers) {
+        if (s->state < SS::REGISTERING) continue;
+        if (now - s->rx_at > 180000) { if (s->rx_at) print(s->status, LK::ERROR, "No answer for 3 minutes"), s->gen++, s->rx_at = now; }
+        else if (s->state == SS::CONNECTED && !s->ping_at && now - s->rx_at > 60000) s->ping_at = now, send(s.get(), "PING :lag");
+    }
+    web_flush();
+}

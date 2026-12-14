@@ -1,0 +1,409 @@
+// Text helpers, lifted from iSekur (src/config.cpp, src/irc.cpp, src/web.cpp).
+#include "irc.h"
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+std::vector<std::string> split(const std::string& s, char sep) {
+    std::vector<std::string> o;
+    for (size_t at = 0;;) {
+        size_t e = s.find(sep, at);
+        o.push_back(s.substr(at, e == std::string::npos ? e : e - at));
+        if (e == std::string::npos) return o;
+        at = e + 1;
+    }
+}
+std::string word(std::string& rest) {
+    rest = trim(rest);
+    bool q = !rest.empty() && rest[0] == '"' && rest.find('"', 1) != std::string::npos;
+    size_t e = q ? rest.find('"', 1) : std::min(rest.find(' '), rest.size());
+    std::string w = q ? rest.substr(1, e - 1) : rest.substr(0, e);
+    rest = trim(rest.substr(std::min(e + q, rest.size())));
+    return w;
+}
+
+Ini ini_parse(std::string_view text, bool comments) {
+    Ini ini;
+    std::string sec;
+    while (!text.empty()) {
+        size_t nl = std::min(text.find('\n'), text.size());
+        std::string line = trim(std::string(text.substr(0, nl)));
+        text.remove_prefix(std::min(nl + 1, text.size()));
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        if (line[0] == '[' && line.back() == ']') { ini[sec = line.substr(1, line.size() - 2)]; continue; }
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string v = line.substr(eq + 1);
+        if (comments) v.erase(std::min({v.find(" ;"), v.find("\t;"), v.size()}));
+        ini[sec][trim(line.substr(0, eq))] = trim(v);
+    }
+    return ini;
+}
+std::string ini_write(const Ini& ini) {
+    std::string o;
+    for (auto& [sec, kv] : ini) {
+        o += "[" + sec + "]\n";
+        for (auto& [k, v] : kv) o += k + " = " + v + "\n";
+    }
+    return o;
+}
+
+// ---- themes ----------------------------------------------------------------
+static RGB xterm256_rgb(int i) {
+    static const RGB base[16] = {0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080,
+                                 0x008080, 0xc0c0c0, 0x808080, 0xff0000, 0x00ff00, 0xffff00,
+                                 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff};
+    if (i < 16) return base[i];
+    if (i < 232) {
+        i -= 16;
+        auto v = [](int x) { return x ? 55 + x * 40 : 0; };
+        return v(i / 36) << 16 | v(i / 6 % 6) << 8 | v(i % 6);
+    }
+    int g = 8 + (i - 232) * 10;
+    return g << 16 | g << 8 | g;
+}
+
+RGB parse_color(const std::string& s) {
+    static const std::map<std::string, RGB> names = {
+        {"black", 0x000000},   {"red", 0xcd3131},     {"green", 0x0dbc79},
+        {"yellow", 0xe5e510},  {"blue", 0x2472c8},    {"magenta", 0xbc3fbc},
+        {"cyan", 0x11a8cd},    {"white", 0xe5e5e5},   {"grey", 0x808080},
+        {"gray", 0x808080},    {"orange", 0xff8700},  {"pink", 0xff5fd7},
+        {"purple", 0x8700ff},  {"brightwhite", 0xffffff}};
+    if (s.empty() || s == "default") return -1;
+    if (s[0] == '#' && s.size() == 7) return (RGB)strtol(s.c_str() + 1, nullptr, 16);
+    if (isdigit((unsigned char)s[0])) return xterm256_rgb(atoi(s.c_str()) & 255);
+    auto it = names.find(s);
+    return it == names.end() ? -1 : it->second;
+}
+
+std::string rgb_hex(RGB c) {
+    if (c < 0) return "";
+    char b[8];
+    snprintf(b, sizeof b, "#%06x", (unsigned)c & 0xffffff);
+    return b;
+}
+
+Style Theme::get(const std::string& k, const char* other) const {
+    auto it = el.find(k);
+    if (it == el.end()) it = el.find(other);
+    if (it == el.end()) it = el.find("default");
+    return it == el.end() ? Style{} : it->second;
+}
+std::string Theme::lay(const std::string& k, const std::string& def) const {
+    auto it = layout.find(k);
+    return it == layout.end() ? def : it->second;
+}
+static Style parse_style(std::string v) {
+    Style st;
+    int n = 0;
+    for (std::string t = word(v); !t.empty(); t = word(v)) {
+        if (t == "bold") st.attr |= A_BOLD;
+        else if (t == "italic") st.attr |= A_ITALIC;
+        else if (t == "underline") st.attr |= A_UNDER;
+        else if (t == "reverse") st.attr |= A_REV;
+        else if (t == "dim") st.attr |= A_DIM;
+        else if (n == 0) st.fg = parse_color(t), n++;
+        else if (n == 1) st.bg = parse_color(t), n++;
+    }
+    return st;
+}
+std::string_view themes_blob;
+static bool mirc_colors = true;
+static void each_theme(const std::function<void(std::string, std::string_view)>& f) {
+    for (size_t at = themes_blob.find("%%"); at != std::string_view::npos;) {
+        size_t nl = themes_blob.find('\n', at);
+        if (nl == std::string_view::npos) return;
+        size_t next = themes_blob.find("\n%%", nl);
+        f(trim(std::string(themes_blob.substr(at + 2, nl - at - 2))), themes_blob.substr(nl, next == std::string_view::npos ? next : next - nl));
+        at = next == std::string_view::npos ? next : next + 1;
+    }
+}
+std::vector<std::string> theme_names() {
+    std::vector<std::string> v;
+    each_theme([&](std::string n, std::string_view) { v.push_back(n); });
+    std::sort(v.begin(), v.end());
+    return v;
+}
+bool load_theme(const std::string& name, Theme& out) {
+    bool ok = false;
+    each_theme([&](std::string n, std::string_view text) {
+        if (n != name) return;
+        Ini ini = ini_parse(text, true);
+        Theme t;
+        t.name = n;
+        for (auto& [k, v] : ini["colors"]) t.el[k] = parse_style(v);
+        std::string pal = ini["nicks"]["palette"];
+        for (std::string c = word(pal); !c.empty(); c = word(pal)) t.nicks.push_back(parse_color(c));
+        t.layout = ini["layout"];
+        mirc_colors = t.lay("mirc_colors", "on") != "off";
+        out = t, ok = true;
+    });
+    return ok;
+}
+RGB nick_rgb(const Theme& t, const std::string& nick) {
+    if (t.nicks.empty()) return -1;
+    unsigned h = 5381;
+    for (char ch : irc_lower(nick)) h = h * 33 + (unsigned char)ch;
+    return t.nicks[h % t.nicks.size()];
+}
+
+// ---- UTF-8 -----------------------------------------------------------------
+uint32_t utf8_next(const std::string& s, size_t& i) {
+    unsigned char c = (unsigned char)s[i];
+    int n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+    if (n > 0 && i + n < s.size()) {
+        static const uint32_t minv[4] = {0, 0x80, 0x800, 0x10000};  // reject overlongs
+        uint32_t cp = c & (0x3f >> n);
+        int k = 1;
+        for (; k <= n && ((unsigned char)s[i + k] & 0xc0) == 0x80; k++)
+            cp = cp << 6 | ((unsigned char)s[i + k] & 0x3f);
+        if (k > n && cp >= minv[n] && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+            i += n + 1;
+            return cp;
+        }
+    }
+    i++;
+    return c;  // ASCII, or an invalid byte read as Latin-1
+}
+
+void utf8_put(std::string& o, uint32_t cp) {
+    if (cp < 0x80) o += (char)cp;
+    else if (cp < 0x800) o += (char)(0xc0 | cp >> 6), o += (char)(0x80 | (cp & 0x3f));
+    else if (cp < 0x10000)
+        o += (char)(0xe0 | cp >> 12), o += (char)(0x80 | (cp >> 6 & 0x3f)),
+            o += (char)(0x80 | (cp & 0x3f));
+    else
+        o += (char)(0xf0 | cp >> 18), o += (char)(0x80 | (cp >> 12 & 0x3f)),
+            o += (char)(0x80 | (cp >> 6 & 0x3f)), o += (char)(0x80 | (cp & 0x3f));
+}
+
+// ponytail: the common wide and zero-width ranges, not the whole Unicode table
+int cp_width(uint32_t c) {
+    if (c < 0x300) return 1;
+    if (c <= 0x36f || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || (c >= 0x20d0 && c <= 0x20ff) ||
+        (c >= 0xfe00 && c <= 0xfe0f) || c == 0xfeff || (c >= 0xe0000 && c <= 0xe01ef)) return 0;
+    return (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf && c != 0x303f) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+                   (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1f64f) ||
+                   (c >= 0x1f680 && c <= 0x1f6ff) || (c >= 0x1f900 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd) ? 2 : 1;
+}
+
+// ---- mIRC formatting -------------------------------------------------------
+static const RGB mirc_pal[99] = {
+    0xffffff, 0x000000, 0x00007f, 0x009300, 0xff0000, 0x7f0000, 0x9c009c, 0xfc7f00, 0xffff00,
+    0x00fc00, 0x009393, 0x00ffff, 0x0000fc, 0xff00ff, 0x7f7f7f, 0xd2d2d2, 0x470000, 0x472100,
+    0x474700, 0x324700, 0x004700, 0x00472c, 0x004747, 0x002747, 0x000047, 0x2e0047, 0x470047,
+    0x47002a, 0x740000, 0x743a00, 0x747400, 0x517400, 0x007400, 0x007449, 0x007474, 0x004074,
+    0x000074, 0x4b0074, 0x740074, 0x740045, 0xb50000, 0xb56300, 0xb5b500, 0x7db500, 0x00b500,
+    0x00b571, 0x00b5b5, 0x0063b5, 0x0000b5, 0x7500b5, 0xb500b5, 0xb5006b, 0xff0000, 0xff8c00,
+    0xffff00, 0xb2ff00, 0x00ff00, 0x00ffa0, 0x00ffff, 0x008cff, 0x0000ff, 0xa500ff, 0xff00ff,
+    0xff0098, 0xff5959, 0xffb459, 0xffff71, 0xcfff60, 0x6fff6f, 0x65ffc9, 0x6dffff, 0x59b4ff,
+    0x5959ff, 0xc459ff, 0xff66ff, 0xff59bc, 0xff9c9c, 0xffd39c, 0xffff9c, 0xe2ff9c, 0x9cff9c,
+    0x9cffdb, 0x9cffff, 0x9cd3ff, 0x9c9cff, 0xdc9cff, 0xff9cff, 0xff94d3, 0x000000, 0x131313,
+    0x282828, 0x363636, 0x4d4d4d, 0x656565, 0x818181, 0x9f9f9f, 0xbcbcbc, 0xe2e2e2, 0xffffff};
+
+void mirc_walk(const std::string& s, Style base,
+               const std::function<void(uint32_t, const Style&)>& f) {
+    Style st = base;
+    size_t i = 0;
+    auto num = [&](int& out) {  // up to 2 digits
+        if (i < s.size() && isdigit((unsigned char)s[i])) {
+            out = s[i++] - '0';
+            if (i < s.size() && isdigit((unsigned char)s[i])) out = out * 10 + s[i++] - '0';
+            return true;
+        }
+        return false;
+    };
+    auto hex = [&](RGB& out) {
+        if (i + 6 > s.size()) return false;
+        for (int k = 0; k < 6; k++)
+            if (!isxdigit((unsigned char)s[i + k])) return false;
+        out = (RGB)strtol(s.substr(i, 6).c_str(), nullptr, 16);
+        i += 6;
+        return true;
+    };
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case 0x02: st.attr ^= A_BOLD; i++; continue;
+        case 0x1d: st.attr ^= A_ITALIC; i++; continue;
+        case 0x1f: st.attr ^= A_UNDER; i++; continue;
+        case 0x16: st.attr ^= A_REV; i++; continue;
+        case 0x1e: case 0x11: i++; continue;  // strikethrough, monospace: ignored
+        case 0x0f: st = base; i++; continue;
+        case 0x03: {
+            i++;
+            int fg, bg;
+            if (!num(fg)) { st.fg = base.fg, st.bg = base.bg; continue; }
+            if (fg < 99) st.fg = mirc_pal[fg];
+            else st.fg = base.fg;
+            if (i + 1 < s.size() && s[i] == ',' && isdigit((unsigned char)s[i + 1])) {
+                i++;
+                num(bg);
+                st.bg = bg < 99 ? mirc_pal[bg] : base.bg;
+            }
+            if (!mirc_colors) st.fg = base.fg, st.bg = base.bg;
+            continue;
+        }
+        case 0x04: {
+            i++;
+            RGB fg, bg;
+            if (!hex(fg)) { st.fg = base.fg, st.bg = base.bg; continue; }
+            st.fg = fg;
+            if (i < s.size() && s[i] == ',') {
+                i++;
+                if (hex(bg)) st.bg = bg;
+            }
+            if (!mirc_colors) st.fg = base.fg, st.bg = base.bg;
+            continue;
+        }
+        }
+        uint32_t cp = utf8_next(s, i);
+        if (cp < 0x20) continue;
+        f(cp, st);
+    }
+}
+
+// ---- JSON ------------------------------------------------------------------
+std::string json_str(const std::string& s) {
+    std::string o = "\"";
+    for (size_t i = 0; i < s.size();) {
+        uint32_t cp = utf8_next(s, i);  // invalid bytes become Latin-1: always valid UTF-8 out
+        if (cp == '"') o += "\\\"";
+        else if (cp == '\\') o += "\\\\";
+        else if (cp < 0x20) {
+            char b[8];
+            snprintf(b, sizeof b, "\\u%04x", (unsigned)cp);
+            o += b;
+        } else utf8_put(o, cp);
+    }
+    return o + "\"";
+}
+std::map<std::string, std::string> json_flat(const std::string& s) {
+    std::map<std::string, std::string> m;
+    size_t i = 0;
+    auto ws = [&]() { while (i < s.size() && isspace((unsigned char)s[i])) i++; };
+    auto str = [&](std::string& out) {
+        if (i >= s.size() || s[i] != '"') return false;
+        i++;
+        while (i < s.size() && s[i] != '"') {
+            char ch = s[i++];
+            if (ch != '\\') { out += ch; continue; }
+            if (i >= s.size()) return false;
+            char e = s[i++];
+            if (e == 'n') out += '\n';
+            else if (e == 't') out += '\t';
+            else if (e == 'r') out += '\r';
+            else if (e == 'b' || e == 'f') {}
+            else if (e == 'u') {
+                if (i + 4 > s.size()) return false;
+                uint32_t cp = (uint32_t)strtoul(s.substr(i, 4).c_str(), nullptr, 16);
+                i += 4;
+                if (cp >= 0xd800 && cp < 0xdc00 && i + 6 <= s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                    uint32_t lo = (uint32_t)strtoul(s.substr(i + 2, 4).c_str(), nullptr, 16);
+                    if (lo >= 0xdc00 && lo < 0xe000) cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00), i += 6;
+                }
+                utf8_put(out, cp);
+            } else out += e;
+        }
+        return i++ < s.size();
+    };
+    ws();
+    if (i >= s.size() || s[i++] != '{') return m;
+    for (;;) {
+        ws();
+        std::string k, v;
+        if (!str(k)) return m;
+        ws();
+        if (i >= s.size() || s[i++] != ':') return m;
+        ws();
+        if (i < s.size() && s[i] == '"') { if (!str(v)) return m; }
+        else while (i < s.size() && s[i] != ',' && s[i] != '}' && !isspace((unsigned char)s[i])) v += s[i++];
+        m[k] = v;
+        ws();
+        if (i >= s.size() || s[i] != ',') break;
+        i++;
+    }
+    return m;
+}
+
+// ---- IRC -------------------------------------------------------------------
+const std::string& Msg::p(size_t i) const {
+    static const std::string empty;
+    return i < params.size() ? params[i] : empty;
+}
+static std::string unescape_tag(const std::string& v) {
+    std::string o;
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i] != '\\') { o += v[i]; continue; }
+        if (++i >= v.size()) break;
+        char c = v[i];
+        o += c == ':' ? ';' : c == 's' ? ' ' : c == 'r' ? '\r' : c == 'n' ? '\n' : c;
+    }
+    return o;
+}
+bool irc_parse(const std::string& line, Msg& m) {
+    m = Msg{};
+    size_t i = 0, n = line.size();
+    auto word = [&]() {
+        size_t sp = line.find(' ', i);
+        if (sp == std::string::npos) sp = n;
+        std::string w = line.substr(i, sp - i);
+        i = sp;
+        while (i < n && line[i] == ' ') i++;
+        return w;
+    };
+    if (i < n && line[i] == '@') {
+        i++;
+        for (auto& t : split(word(), ';')) {
+            size_t eq = t.find('=');
+            if (eq == std::string::npos) m.tags[t] = "";
+            else m.tags[t.substr(0, eq)] = unescape_tag(t.substr(eq + 1));
+        }
+    }
+    if (i < n && line[i] == ':') {
+        i++;
+        m.prefix = word();
+        m.nick = m.prefix.substr(0, m.prefix.find('!'));
+    }
+    m.cmd = word();
+    for (auto& c : m.cmd) c = (char)toupper((unsigned char)c);
+    while (i < n) {
+        if (line[i] == ':') { m.params.push_back(line.substr(i + 1)); break; }
+        m.params.push_back(word());
+    }
+    return !m.cmd.empty();
+}
+std::string irc_lower(const std::string& s) {  // rfc1459
+    std::string o = s;
+    for (auto& c : o)
+        if (c >= 'A' && c <= ']') c = (char)(c + 32);
+        else if (c == '~') c = '^';
+    return o;
+}
+std::string b64(const std::string& s) {
+    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    for (size_t i = 0; i < s.size(); i += 3) {
+        uint32_t v = (uint8_t)s[i] << 16 | (i + 1 < s.size() ? (uint8_t)s[i + 1] << 8 : 0) | (i + 2 < s.size() ? (uint8_t)s[i + 2] : 0);
+        o += T[v >> 18], o += T[v >> 12 & 63], o += i + 1 < s.size() ? T[v >> 6 & 63] : '=', o += i + 2 < s.size() ? T[v & 63] : '=';
+    }
+    return o;
+}
+std::string fmt_time(time_t t, const std::string& fmt) {
+    char buf[64];
+    tm lt;
+    localtime_r(&t, &lt);
+    return strftime(buf, sizeof buf, fmt.c_str(), &lt) ? buf : "";
+}
+time_t parse_server_time(const std::string& s) {  // 2026-12-14T20:38:22.000Z
+    int y, mo, d, h, mi, se;
+    if (sscanf(s.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6 || y < 2000 || y > 2100 || mo < 1 || mo > 12) return 0;
+    y -= mo <= 2;  // days from civil: newlib has no timegm
+    int era = y / 400, yoe = y - era * 400, doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (time_t)(era * 146097LL + doe - 719468) * 86400 + h * 3600 + mi * 60 + se;
+}

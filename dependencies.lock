@@ -1,0 +1,35 @@
+dependencies:
+  david-cermak/libssh:
+    component_hash: ae8918caecfceb8c9ffb49ceb888bbfb0502a14748450e6e77f797970720d7ce
+    dependencies:
+    - name: espressif/sock_utils
+      registry_url: https://components.espressif.com
+      require: private
+      version: '*'
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.12.2
+  espressif/sock_utils:
+    component_hash: 9d7aa3e9422fb334d66bf4332e9ae331dc9e2d0db54109a04cc325548a9b363c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 0.3.1
+  idf:
+    source:
+      type: idf
+    version: 6.1.1
+direct_dependencies:
+- david-cermak/libssh
+- idf
+manifest_hash: 1f1230802ebe567d5e7595322e1009e77b654f6802a19e0ab5bca92af676af0d
+target: esp32s3
+version: 3.0.0

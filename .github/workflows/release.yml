@@ -1,0 +1,17 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    permissions: { contents: write }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v5
+      - run: make -C test
+      - run: . $IDF_PATH/export.sh && idf.py build && tools/release.sh
+      - uses: softprops/action-gh-release@v2
+        with: { files: build/isekur-esp32-n16r8.zip, generate_release_notes: true }

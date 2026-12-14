@@ -1,0 +1,284 @@
+// The board: settings in NVS, the USB console, Wi-Fi, the clock; then the client, SSH and the webchat.
+#include "board.h"
+#include <atomic>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include "esp_console.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "psa/crypto.h"
+#if CONFIG_ETH_USE_OPENETH
+#include "esp_eth.h"
+#include "esp_eth_mac_openeth.h"
+#endif
+
+static const char* TAG = "isekur";
+Core core;
+static esp_netif_t* netif;
+// asked for by a command (any task), done by the main loop: its stack is in internal RAM, so it may write flash
+static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false};
+static std::atomic<long long> wifi_retry{0};
+
+// ---- NVS -------------------------------------------------------------------------
+std::string kept(const char* key) {
+    nvs_handle_t h;
+    size_t n = 0;
+    std::string v;
+    if (nvs_open(TAG, NVS_READONLY, &h) != ESP_OK) return v;
+    if (nvs_get_blob(h, key, nullptr, &n) == ESP_OK && n) {
+        v.resize(n);
+        if (nvs_get_blob(h, key, &v[0], &n) != ESP_OK) v.clear();
+    }
+    nvs_close(h);
+    return v;
+}
+bool keep(const char* key, const std::string& v) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(TAG, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, key, v.data(), v.size());
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (e != ESP_OK) ESP_LOGE(TAG, "%s not saved: %s", key, esp_err_to_name(e));
+    return e == ESP_OK;
+}
+
+// ---- tasks -----------------------------------------------------------------------
+bool spawn(void (*f)(void*), const char* name, size_t stack, void* arg) {
+    if (xTaskCreateWithCaps(f, name, stack, arg, 5, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return true;
+    ESP_LOGE(TAG, "no memory for the task %s", name);
+    return false;
+}
+void finish() { vTaskDeleteWithCaps(nullptr); }
+
+// ---- the login ---------------------------------------------------------------------
+std::string random_bytes(size_t n) {
+    std::string s(n, '\0');
+    esp_fill_random(&s[0], n);
+    return s;
+}
+static const int ROUNDS = 10000;  // ponytail: ~a second here; a PC would take 200000. The lockout below is what stops guessing over the network
+
+static std::string pbkdf2(const std::string& pw, const std::string& salt, int rounds) {  // HMAC-SHA256, one 32-byte block; "" if it failed
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, PSA_KEY_TYPE_HMAC), psa_set_key_usage_flags(&a, PSA_KEY_USAGE_SIGN_MESSAGE), psa_set_key_algorithm(&a, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+    psa_key_id_t id = 0;
+    if (pw.empty() || psa_import_key(&a, (const uint8_t*)pw.data(), pw.size(), &id) != PSA_SUCCESS) return "";
+    std::string in = salt + std::string("\0\0\0\1", 4), out(32, '\0');
+    uint8_t u[32];
+    size_t n;
+    bool ok = true;
+    for (int i = 0; i < rounds && ok; i++) {
+        ok = psa_mac_compute(id, PSA_ALG_HMAC(PSA_ALG_SHA_256), (const uint8_t*)in.data(), in.size(), u, sizeof u, &n) == PSA_SUCCESS;
+        in.assign((char*)u, 32);
+        for (int k = 0; k < 32; k++) out[k] ^= u[k];
+        if (i % 1000 == 999) vTaskDelay(1);
+    }
+    psa_destroy_key(id);
+    return ok ? out : "";
+}
+static std::string hex(const std::string& s) {
+    std::string o;
+    char b[3];
+    for (unsigned char c : s) snprintf(b, sizeof b, "%02x", c), o += b;
+    return o;
+}
+std::string hash_password(const std::string& pw) {
+    std::string salt = hex(random_bytes(16));
+    return "pbkdf2$sha256$" + std::to_string(ROUNDS) + "$" + salt + "$" + hex(pbkdf2(pw, salt, ROUNDS));
+}
+
+bool login_ok(const std::string& user, const std::string& pass, const std::string& ip, int* wait) {
+    static std::mutex one;  // a guess at a time, whoever asks
+    static std::map<std::string, std::pair<int, long long>> fails;  // ip -> (how many, locked until)
+    std::lock_guard<std::mutex> g(one);
+    long long now = core.now_ms();
+    if (auto it = fails.find(ip); it != fails.end() && it->second.second > now) {
+        if (wait) *wait = (int)((it->second.second - now) / 1000) + 1;
+        return false;
+    }
+    std::string u, h;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        u = core.cfg["login"]["user"], h = core.cfg["login"]["hash"];
+    }
+    auto p = split(h, '$');
+    if (p.size() != 5 || p[4].size() != 64 || pass.size() > 256) return false;
+    std::string got = hex(pbkdf2(pass, p[3], atoi(p[2].c_str())));
+    unsigned char diff = (user != u) | (got.size() != 64);
+    for (size_t i = 0; i < got.size() && i < 64; i++) diff |= got[i] ^ p[4][i];
+    if (!diff) { fails.erase(ip); return true; }
+    if (fails.size() > 100) fails.clear();
+    auto& f = fails[ip];
+    if (++f.first >= 5) f.second = now + std::min(3600, 60 << std::min(f.first - 5, 6)) * 1000LL;  // as iSekur: 5 tries, then 1, 2, 4... minutes
+    return false;
+}
+std::string peer_ip(int fd) {
+    sockaddr_storage a;
+    socklen_t n = sizeof a;
+    char b[64] = "?";
+    if (!getpeername(fd, (sockaddr*)&a, &n)) {
+        if (a.ss_family == AF_INET) inet_ntop(AF_INET, &((sockaddr_in*)&a)->sin_addr, b, sizeof b);
+        else inet_ntop(AF_INET6, &((sockaddr_in6*)&a)->sin6_addr, b, sizeof b);
+    }
+    return b;
+}
+
+// ---- the network ---------------------------------------------------------------------
+static std::string address() {
+    esp_netif_ip_info_t i = {};
+    char b[16];
+    if (!netif || esp_netif_get_ip_info(netif, &i) != ESP_OK || !i.ip.addr) return "";
+    return esp_ip4addr_ntoa(&i.ip, b, sizeof b);
+}
+static void on_net(void*, esp_event_base_t base, int32_t id, void*) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) wifi_retry = core.now_ms() + 3000;
+    if (base == IP_EVENT && (id == IP_EVENT_STA_GOT_IP || id == IP_EVENT_ETH_GOT_IP)) ESP_LOGI(TAG, "address %s: ssh <user>@%s or https://%s", address().c_str(), address().c_str(), address().c_str());
+}
+static void wifi_join() {  // with the settings as they are now
+    std::string n, p;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        n = core.cfg["wifi"]["ssid"], p = core.cfg["wifi"]["password"];
+    }
+    if (n.empty()) { ESP_LOGW(TAG, "no Wi-Fi yet. Type: wifi \"network\" \"password\""); return; }
+    wifi_config_t c = {};
+    memcpy(c.sta.ssid, n.data(), std::min(n.size(), sizeof c.sta.ssid));
+    memcpy(c.sta.password, p.data(), std::min(p.size(), sizeof c.sta.password));
+    esp_wifi_disconnect();
+    esp_wifi_set_config(WIFI_IF_STA, &c);
+    wifi_retry = core.now_ms();
+}
+static void net_up() {
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_net, nullptr));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, on_net, nullptr));
+#if CONFIG_ETH_USE_OPENETH  // QEMU's network card (sdkconfig.qemu)
+    esp_netif_config_t nc = ESP_NETIF_DEFAULT_ETH();
+    netif = esp_netif_new(&nc);
+    eth_mac_config_t mc = ETH_MAC_DEFAULT_CONFIG();
+    eth_phy_config_t pc = ETH_PHY_DEFAULT_CONFIG();
+    pc.autonego_timeout_ms = 100;
+    esp_eth_config_t ec = ETH_DEFAULT_CONFIG(esp_eth_mac_new_openeth(&mc), esp_eth_phy_new_generic(&pc));
+    esp_eth_handle_t eth;
+    ESP_ERROR_CHECK(esp_eth_driver_install(&ec, &eth));
+    ESP_ERROR_CHECK(esp_netif_attach(netif, esp_eth_new_netif_glue(eth)));
+    ESP_ERROR_CHECK(esp_eth_start(eth));
+#else
+    netif = esp_netif_create_default_wifi_sta();
+    esp_netif_set_hostname(netif, "isekur");
+    wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&ic));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));  // our settings are the only copy
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    esp_wifi_set_ps(WIFI_PS_NONE);  // a server answers at once
+    do_wifi = true;
+#endif
+}
+
+static std::string status() {
+    std::string a = address(), o = "Address: " + (a.empty() ? "none, not on the network" : a);
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) o += " on " + std::string((char*)ap.ssid) + ", " + std::to_string(ap.rssi) + " dBm";
+    long up = (long)(core.now_ms() / 60000);
+    o += "\nUp " + std::to_string(up / 1440) + "d " + std::to_string(up / 60 % 24) + "h " + std::to_string(up % 60) + "m";
+    o += "\nFree memory: " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB internal (lowest " + std::to_string(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024) + "), " +
+         std::to_string(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + " KB PSRAM";
+    return o + "\nSSH host key: " + ssh_fingerprint;
+}
+
+// ---- the USB console: the same commands as everywhere else -----------------------------------
+static int on_command(int argc, char** argv) {
+    std::string l = "/" + std::string(argv[0]);
+    for (int i = 1; i < argc; i++) l += strchr(argv[i], ' ') || !*argv[i] ? " \"" + std::string(argv[i]) + "\"" : " " + std::string(argv[i]);
+    std::lock_guard<std::recursive_mutex> g(core.mu);
+    Buffer* h = core.home;
+    long long from = h->added;
+    core.exec(h, l);
+    long long first = h->added - (long long)h->lines.size();
+    for (long long n = std::max(from, first); n < h->added; n++) {
+        std::string t;
+        mirc_walk(h->lines[n - first].text, {}, [&](uint32_t c, const Style&) { if (c < 0x7f || c > 0x9f) utf8_put(t, c); });
+        printf("%s\n", t.c_str());
+    }
+    return 0;
+}
+static void console() {
+    esp_console_repl_t* r = nullptr;
+    esp_console_repl_config_t c = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    c.prompt = "isekur>", c.max_cmdline_length = 512, c.task_stack_size = 12288;
+    ESP_ERROR_CHECK(esp_console_new_repl_stdio(&c, &r));
+    for (auto& k : COMMANDS) {
+        if (std::string(k.name) == "help" || std::string(k.name) == "detach") continue;  // the console has its own help
+        esp_console_cmd_t e = {};
+        e.command = k.name, e.help = k.summary, e.hint = *k.usage ? k.usage : nullptr, e.func = on_command;
+        ESP_ERROR_CHECK(esp_console_cmd_register(&e));
+    }
+    ESP_ERROR_CHECK(esp_console_start_repl(r));
+}
+
+extern "C" void app_main() {
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        e = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(e);
+    ESP_ERROR_CHECK(psa_crypto_init() == PSA_SUCCESS ? ESP_OK : ESP_FAIL);
+    extern const char themes_start[] asm("_binary_themes_txt_start"), themes_end[] asm("_binary_themes_txt_end");
+    themes_blob = std::string_view(themes_start, themes_end - themes_start);
+
+    core.now_ms = [] { return (long long)(esp_timer_get_time() / 1000); };
+    core.hash_pw = hash_password;
+    core.board_status = status;
+    core.start_net = net_start;
+    core.wifi_apply = [] { do_wifi = true; };
+    core.web_apply = core.login_changed = [] { do_web = true; };
+    core.reboot = [] { do_reboot = true; };
+    net_up();  // before the client: its tasks look at the network
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        core.init(ini_parse(kept("conf"), false));
+        setenv("TZ", core.opt("general", "timezone").c_str(), 1), tzset();
+        static std::string ntp = core.opt("general", "ntp_server");
+        esp_sntp_config_t s = ESP_NETIF_SNTP_DEFAULT_CONFIG(ntp.c_str());
+        esp_netif_sntp_init(&s);
+    }
+    console();
+    do_web = true;
+    bool ssh = false;
+    for (;;) {
+        std::string conf;
+        bool login, web;
+        {
+            std::lock_guard<std::recursive_mutex> l(core.mu);
+            core.tick();
+            if (core.save) conf = ini_write(core.cfg), core.save = false;
+            login = !core.cfg["login"]["hash"].empty(), web = core.on("web", "enabled");
+        }
+        if (!conf.empty()) keep("conf", conf);
+        if (do_wifi.exchange(false)) wifi_join();
+        if (long long at = wifi_retry; at && core.now_ms() >= at) wifi_retry = 0, esp_wifi_connect();
+        if (do_web.exchange(false)) {  // nothing listens before there is a login
+            if (!login) ESP_LOGW(TAG, "no login yet: SSH and the webchat wait for one. Type: login <user> <password>");
+            else if (!ssh) ssh = true, ssh_start();
+            web_start(login && web);
+        }
+        if (do_reboot) vTaskDelay(pdMS_TO_TICKS(500)), esp_restart();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}

@@ -1,0 +1,161 @@
+// The SSH server: each login gets the terminal screen (tui.cpp) of the running client.
+#include "board.h"
+#include <atomic>
+#include <sys/socket.h>
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <libssh/callbacks.h>
+#include <libssh/libssh.h>
+#include <libssh/server.h>
+
+static const char* TAG = "ssh";
+static const int MAX_SESSIONS = 3;
+static std::atomic<int> sessions{0};
+std::string ssh_fingerprint;
+
+struct Term {
+    std::string ip, in;  // in: keys not handled yet
+    int cols = 80, rows = 24, tries = 0;
+    bool authed = false, shell = false, resized = false;
+    ssh_channel ch = nullptr;
+    ssh_channel_callbacks_struct ccb = {};
+};
+
+static int on_password(ssh_session, const char* user, const char* pass, void* u) {
+    Term* t = (Term*)u;
+    if (++t->tries > 3) return SSH_AUTH_DENIED;
+    t->authed = login_ok(user, pass, t->ip);
+    ESP_LOGI(TAG, "login %s from %s", t->authed ? "accepted" : "refused", t->ip.c_str());
+    return t->authed ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;
+}
+static int on_data(ssh_session, ssh_channel, void* d, uint32_t n, int, void* u) {
+    Term* t = (Term*)u;
+    if (t->in.size() < 65536) t->in.append((char*)d, n);
+    return n;
+}
+static int on_pty(ssh_session, ssh_channel, const char*, int w, int h, int, int, void* u) {
+    Term* t = (Term*)u;
+    t->cols = w, t->rows = h, t->resized = true;
+    return 0;
+}
+static int on_resize(ssh_session s, ssh_channel c, int w, int h, int x, int y, void* u) { return on_pty(s, c, "", w, h, x, y, u); }
+static int on_shell(ssh_session, ssh_channel, void* u) { ((Term*)u)->shell = true; return 0; }
+static ssh_channel on_open(ssh_session s, void* u) {
+    Term* t = (Term*)u;
+    if (!t->authed || t->ch) return nullptr;  // one terminal a connection; no forwarding, no exec, no sftp
+    if (!(t->ch = ssh_channel_new(s))) return nullptr;
+    t->ccb.userdata = t;
+    t->ccb.channel_data_function = on_data;
+    t->ccb.channel_pty_request_function = on_pty;
+    t->ccb.channel_pty_window_change_function = on_resize;
+    t->ccb.channel_shell_request_function = on_shell;
+    ssh_callbacks_init(&t->ccb);
+    ssh_set_channel_callbacks(t->ch, &t->ccb);
+    return t->ch;
+}
+
+static bool put(ssh_channel ch, const std::string& s) {
+    for (size_t at = 0; at < s.size();) {
+        int n = ssh_channel_write(ch, s.data() + at, std::min<size_t>(s.size() - at, 8192));
+        if (n <= 0) return false;
+        at += n;
+    }
+    return true;
+}
+
+static void serve(ssh_session s) {
+    Term t;
+    t.ip = peer_ip(ssh_get_fd(s));
+    long to = 15;
+    ssh_options_set(s, SSH_OPTIONS_TIMEOUT, &to);
+    int on = 1, idle = 60, every = 15, count = 4;  // a client that vanished gives its place back
+    setsockopt(ssh_get_fd(s), SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+    setsockopt(ssh_get_fd(s), IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+    setsockopt(ssh_get_fd(s), IPPROTO_TCP, TCP_KEEPINTVL, &every, sizeof every);
+    setsockopt(ssh_get_fd(s), IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof count);
+    setsockopt(ssh_get_fd(s), IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    ssh_server_callbacks_struct scb = {};
+    scb.userdata = &t;
+    scb.auth_password_function = on_password;
+    scb.channel_open_request_session_function = on_open;
+    ssh_callbacks_init(&scb);
+    ssh_set_server_callbacks(s, &scb);
+    ssh_set_auth_methods(s, SSH_AUTH_METHOD_PASSWORD);
+    if (ssh_handle_key_exchange(s) != SSH_OK) { ESP_LOGW(TAG, "%s: %s", t.ip.c_str(), ssh_get_error(s)); return; }
+    ssh_event ev = ssh_event_new();
+    if (!ev) return;
+    ssh_event_add_session(ev, s);
+    bool ok = true;
+    for (long long until = core.now_ms() + 60000; ok && !t.shell;)
+        ok = ssh_event_dopoll(ev, 500) != SSH_ERROR && t.tries <= 3 && core.now_ms() < until;
+    if (ok) {
+        Tui tui(core);
+        ok = put(t.ch, Tui::enter());
+        t.resized = true;
+        while (ok && !tui.quit) {
+            std::string out;
+            {
+                std::lock_guard<std::recursive_mutex> l(core.mu);
+                if (t.resized) tui.resize(t.cols, t.rows), t.resized = false;
+                if (!t.in.empty()) tui.input(t.in.data(), t.in.size()), t.in.clear();
+                out = tui.render();
+            }
+            ok = (out.empty() || put(t.ch, out)) && ssh_channel_is_open(t.ch) && !ssh_channel_is_eof(t.ch) && ssh_event_dopoll(ev, 50) != SSH_ERROR;
+        }
+        if (ok) put(t.ch, Tui::leave() + "Detached: iSekur stays connected.\r\n"), ssh_channel_request_send_exit_status(t.ch, 0), ssh_channel_send_eof(t.ch), ssh_channel_close(t.ch);
+    }
+    ssh_event_remove_session(ev, s);
+    ssh_event_free(ev);
+    if (t.ch) ssh_remove_channel_callbacks(t.ch, &t.ccb);  // t goes before the session does
+    ssh_set_server_callbacks(s, nullptr);
+}
+
+static void session_task(void* arg) {
+    ssh_session s = (ssh_session)arg;
+    serve(s);
+    ssh_disconnect(s), ssh_free(s);
+    sessions--;
+    finish();
+}
+
+static void listen_task(void* arg) {
+    ssh_bind b = (ssh_bind)arg;
+    for (;;) {
+        ssh_session s = ssh_new();
+        if (!s) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
+        if (ssh_bind_accept(b, s) != SSH_OK) { ssh_free(s), vTaskDelay(pdMS_TO_TICKS(200)); continue; }
+        if (sessions >= MAX_SESSIONS) { ssh_disconnect(s), ssh_free(s); continue; }
+        sessions++;
+        if (!spawn(session_task, "ssh", 32768, s)) sessions--, ssh_disconnect(s), ssh_free(s);
+    }
+}
+
+void ssh_start() {
+    ssh_init();
+    std::string key = kept("ssh_key");
+    ssh_key k = nullptr;
+    if (key.empty()) {  // the first start: this board's own key
+        char* pem = nullptr;
+        if (ssh_pki_generate_key(SSH_KEYTYPE_ED25519, nullptr, &k) != SSH_OK || ssh_pki_export_privkey_base64(k, nullptr, nullptr, nullptr, &pem) != SSH_OK) { ESP_LOGE(TAG, "no host key"); return; }
+        key = pem;
+        ssh_string_free_char(pem);
+        keep("ssh_key", key);
+    } else if (ssh_pki_import_privkey_base64(key.c_str(), nullptr, nullptr, nullptr, &k) != SSH_OK) { ESP_LOGE(TAG, "the host key can't be read"); return; }
+    unsigned char* h = nullptr;
+    size_t n = 0;
+    if (ssh_get_publickey_hash(k, SSH_PUBLICKEY_HASH_SHA256, &h, &n) == SSH_OK) {
+        char* f = ssh_get_fingerprint_hash(SSH_PUBLICKEY_HASH_SHA256, h, n);
+        if (f) ssh_fingerprint = f, ssh_string_free_char(f);
+        ssh_clean_pubkey_hash(&h);
+    }
+    ssh_key_free(k);
+    ssh_bind b = ssh_bind_new();
+    bool no = false;
+    ssh_bind_options_set(b, SSH_BIND_OPTIONS_PROCESS_CONFIG, &no);
+    ssh_bind_options_set(b, SSH_BIND_OPTIONS_BINDADDR, "0.0.0.0");
+    ssh_bind_options_set(b, SSH_BIND_OPTIONS_BINDPORT_STR, "22");
+    if (ssh_bind_options_set(b, SSH_BIND_OPTIONS_IMPORT_KEY_STR, key.c_str()) != SSH_OK || ssh_bind_listen(b) != SSH_OK) { ESP_LOGE(TAG, "%s", ssh_get_error(b)); return; }
+    ESP_LOGI(TAG, "listening on port 22, host key %s", ssh_fingerprint.c_str());
+    spawn(listen_task, "sshd", 16384, b);
+}

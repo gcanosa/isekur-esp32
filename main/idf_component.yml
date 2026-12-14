@@ -1,0 +1,4 @@
+# Exact versions are pinned in dependencies.lock (commit it).
+dependencies:
+  idf: ">=6.1"
+  david-cermak/libssh: "^0.12.2"      # LGPL-2.1

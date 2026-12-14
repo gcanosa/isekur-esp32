@@ -1,0 +1,331 @@
+// The terminal screen over SSH: topic, tabs, chat, nick list, status and input line, in the theme's colors.
+// It draws into a grid of cells and sends only what changed.
+#include "irc.h"
+#include <algorithm>
+#include <cstring>
+
+static std::string clean(const std::string& s) {  // one line without control characters: nothing typed or received reaches the terminal as an escape
+    std::string o;
+    for (size_t i = 0; i < s.size();)
+        if (uint32_t c = utf8_next(s, i); c >= 0x20 && (c < 0x7f || c > 0x9f)) utf8_put(o, c);
+    return o;
+}
+static Style over(Style a, const Style& under) { if (a.fg < 0) a.fg = under.fg; if (a.bg < 0) a.bg = under.bg; return a; }
+
+// alternate screen, bracketed paste; and all of it undone
+std::string Tui::enter() { return "\x1b[?1049h\x1b[?2004h\x1b[2J"; }
+std::string Tui::leave() { return "\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l"; }
+
+void Tui::resize(int cols, int rows) {
+    w = std::clamp(cols, 20, 300), h = std::clamp(rows, 6, 120);  // whatever the client says
+    stale = true;
+}
+
+// ---- drawing -------------------------------------------------------------------
+int Tui::put(int x, int y, int x1, const std::string& s, Style st) {
+    mirc_walk(s, st, [&](uint32_t cp, const Style& a) {
+        int cw = cp_width(cp);
+        if ((cp >= 0x7f && cp <= 0x9f) || !cw || x + cw > x1) return;  // C1 controls: never to the terminal. ponytail: combining marks are dropped
+        g[y * w + x] = {cp, a};
+        if (cw == 2) g[y * w + x + 1] = {0, a};  // the other half
+        x += cw;
+    });
+    return x;
+}
+void Tui::fill(int x, int y, int x1, Style st) { for (; x < x1; x++) g[y * w + x] = {' ', st}; }
+
+void Tui::chat(int x, int y0, int x1, int y1) {
+    Buffer* b = c.active;
+    const Theme& T = c.theme;
+    Style def = T.get("default");
+    if (scr_buf != b->id) scr_buf = b->id, bottom = -1;
+    long long first = b->added - (long long)b->lines.size();
+    if (bottom >= 0 && (bottom < first || bottom >= b->added - 1)) bottom = bottom < first && !b->lines.empty() ? first : -1;
+    std::string tf = c.opt("general", "timestamp");
+    if (tf.empty()) tf = T.lay("timestamp", "%H:%M");
+    int nw = x1 - x < 60 ? 0 : std::clamp(atoi(T.lay("nick_width", "12").c_str()), 0, 20);
+    int y = y1, drawn = 0;
+    for (long long n = bottom < 0 ? b->added - 1 : bottom; n >= first && y > y0; n--, drawn++) {
+        const Line& l = b->lines[n - first];
+        std::string ts = fmt_time(l.ts, tf), nick = l.nick, text = l.text;
+        Style ns = def, st = def;
+        static const char* EL[] = {"default", "action", "notice", "join", "part", "quit", "event", "event", "event", "info", "error"};
+        static const char* MARK[] = {"", "*", "", "-->", "<--", "<--", "--", "--", "--", "--", "!!"};
+        if (l.kind == LK::MSG) {
+            ns = over(l.self ? T.get("msg_self") : l.hilight ? T.get("hilight") : Style{nick_rgb(T, l.nick), -1, 0}, def);
+            if (l.hilight) st = over(T.get("hilight_text"), def);
+            if (auto it = b->nicks.find(irc_lower(l.nick)); it != b->nicks.end()) nick = it->second.prefix.substr(0, 1) + nick;
+        } else {
+            st = ns = over(T.get(EL[(int)l.kind], l.kind == LK::NICK || l.kind == LK::MODE || l.kind == LK::TOPIC ? "info" : "default"), def);
+            if (l.kind == LK::NOTICE) nick = "-" + nick + "-", st = def;
+            else nick = MARK[(int)l.kind];
+            if (l.kind == LK::ACTION) text = l.nick + " " + text;
+        }
+        // the text as cells, then cut into rows at spaces
+        std::vector<Cell> cells;
+        mirc_walk(text, st, [&](uint32_t cp, const Style& a) {
+            int cw = cp_width(cp);
+            if ((cp >= 0x7f && cp <= 0x9f) || !cw) return;
+            cells.push_back({cp, a});
+            if (cw == 2) cells.push_back({0, a});
+        });
+        int tx = x + (int)ts.size() + 1;
+        int nx = tx;
+        if (nw) tx += nw + 3;
+        size_t room = std::max(8, x1 - tx);
+        std::string nk;  // cut to its column
+        int nwid = 0;
+        for (size_t i = 0; i < nick.size();) { uint32_t cp = utf8_next(nick, i); int cw = cp_width(cp); if (nw && nwid + cw > nw) break; utf8_put(nk, cp), nwid += cw; }
+        if (!nw) {  // narrow: the nick goes in front of the text
+            std::vector<Cell> pre;
+            for (size_t i = 0; i < nk.size();) if (uint32_t cp = utf8_next(nk, i); cp >= 0x20 && (cp < 0x7f || cp > 0x9f)) pre.push_back({cp, ns});
+            pre.push_back({' ', def});
+            cells.insert(cells.begin(), pre.begin(), pre.end());
+        }
+        std::vector<std::pair<size_t, size_t>> rows;
+        for (size_t at = 0; at < cells.size() || rows.empty();) {
+            size_t e = std::min(cells.size(), at + room);
+            if (e < cells.size()) {
+                size_t sp = e;
+                while (sp > at + room / 2 && cells[sp].ch != ' ') sp--;
+                if (cells[sp].ch == ' ' && sp > at) e = sp + 1;
+                else if (cells[e].ch == 0) e--;
+            }
+            rows.push_back({at, e});
+            at = e;
+            if (cells.empty()) break;
+        }
+        for (size_t r = rows.size(); r-- > 0 && y > y0;) {
+            y--;
+            for (size_t i = rows[r].first; i < rows[r].second && tx + (int)(i - rows[r].first) < x1; i++) g[y * w + tx + (i - rows[r].first)] = cells[i];
+            if (nw) put(tx - 2, y, x1, T.lay("separator", "│"), over(T.get("separator"), def));
+            if (r) continue;
+            put(x, y, x1, ts, over(T.get("timestamp"), def));
+            if (nw) put(nx + nw - nwid, y, tx - 2, nk, ns);
+        }
+    }
+    page = std::max(1, drawn - 1);
+}
+
+static std::string sgr(const Style& s) {
+    std::string o = "\x1b[0";
+    const char* A[] = {";1", ";3", ";4", ";7", ";2"};
+    for (int i = 0; i < 5; i++) if (s.attr >> i & 1) o += A[i];
+    auto col = [&](const char* k, RGB v) { if (v >= 0) o += std::string(k) + std::to_string(v >> 16 & 255) + ";" + std::to_string(v >> 8 & 255) + ";" + std::to_string(v & 255); };
+    col(";38;2;", s.fg), col(";48;2;", s.bg);
+    return o + "m";
+}
+
+std::string Tui::render() {
+    std::string now = fmt_time(time(nullptr), "%H:%M");
+    if (!stale && seen == c.ver && clock == now) return "";
+    bool full = stale || shown.size() != (size_t)w * h;
+    stale = false, seen = c.ver, clock = now;
+    const Theme& T = c.theme;
+    Buffer* b = c.active;
+    Server* s = b->srv;
+    Style def = T.get("default"), tab = T.get("tabbar"), top = T.get("topic"), stat = T.get("status");
+    g.assign((size_t)w * h, {' ', def});
+    int left = w >= 60 ? std::clamp(atoi(T.lay("tab_bar_width", "20").c_str()), 10, 30) : 0;
+    int right = w >= 80 && b->type == BT::CHANNEL && T.lay("nicklist", "on") != "off" ? std::clamp(atoi(T.lay("nicklist_width", "18").c_str()), 8, 30) : 0;
+
+    fill(0, 0, w, top);
+    put(1, 0, w, b->srv ? b->name + (b->topic.empty() ? "" : "  " + b->topic) : "iSekur " ISEKUR_VERSION, top);
+
+    if (left) {
+        for (int y = 1; y < h - 2; y++) fill(0, y, left, tab);
+        int at = 0, rows = h - 3;
+        for (size_t i = 0; i < c.bufs.size(); i++) if (c.bufs[i].get() == b) at = (int)i;
+        int from = std::max(0, std::min(at - rows / 2, (int)c.bufs.size() - rows));
+        for (int i = from; i < (int)c.bufs.size() && i - from < rows; i++) {
+            Buffer* t = c.bufs[i].get();
+            static const char* ACT[] = {"tabbar", "tab_data", "tab_msg", "tab_hilight"};
+            Style st = over(T.get(t == b ? "tab_active" : t->activity ? ACT[t->activity] : !t->srv ? "tab_home" : t->type == BT::STATUS ? "tab_server" : "tabbar"), tab);
+            std::string un = t->unread ? " " + std::to_string(t->unread) : "";
+            fill(0, 1 + i - from, left, st);
+            put(0, 1 + i - from, left - (int)un.size(), std::to_string(i + 1) + (t->srv && t->type != BT::STATUS ? "   " : " ") + (t->srv ? t->name : "iSekur"), st);
+            put(left - (int)un.size(), 1 + i - from, left, un, st);
+        }
+    }
+    if (right) {
+        Style nl = T.get("nicklist"), bd = over(T.get("nicklist_border"), def);
+        std::vector<const Nick*> v;
+        for (auto& [k, e] : b->nicks) v.push_back(&e);
+        auto rank = [&](const Nick* n) { return n->prefix.empty() ? 99 : (int)s->prefix_chars.find(n->prefix[0]); };
+        std::stable_sort(v.begin(), v.end(), [&](auto x, auto y) { return rank(x) < rank(y); });
+        for (int y = 1; y < h - 2; y++) {
+            fill(w - right, y, w, nl);
+            put(w - right, y, w, "│", bd);
+            size_t i = y - 2;
+            bool more = y == h - 3 && v.size() > i + 1;
+            if (y == 1) put(w - right + 1, y, w, std::to_string(v.size()) + " users", over(T.get("nicklist_title"), nl));
+            else if (more) put(w - right + 1, y, w, "+" + std::to_string(v.size() - i) + " more", over(T.get("nicklist_title"), nl));
+            else if (i < v.size()) {
+                Style st = over(!v[i]->prefix.empty() && v[i]->prefix[0] != '+' ? T.get("nicklist_op") : !v[i]->prefix.empty() ? T.get("nicklist_voice") : nl, nl);
+                if (v[i]->away) st.attr |= A_DIM;
+                put(w - right + 1, y, w, v[i]->prefix.substr(0, 1) + v[i]->nick, st);
+            }
+        }
+    }
+    chat(left ? left + 1 : 0, 1, w - (right ? right + 1 : 0), h - 2);
+
+    fill(0, h - 2, w, stat);
+    static const char* STATE[] = {" disconnected", " connecting", " registering", ""};
+    std::string l = now + "  " + (s ? s->nick + (s->umodes.empty() ? "" : " (+" + s->umodes + ")") + " on " + net_label(s) + STATE[(int)s->state] + (s->away ? "  [away]" : "") : "/help");
+    if (b->type == BT::CHANNEL) l += "  " + b->name + (b->modes.empty() ? "" : " (+" + b->modes + ")");
+    if (s && s->lag_ms > 1000) l += "  lag " + std::to_string(s->lag_ms / 1000) + "s";
+    int sx = put(1, h - 2, w, l, stat);
+    for (size_t i = 0; i < c.bufs.size(); i++)
+        if (c.bufs[i]->activity > 1) sx = put(sx + 2, h - 2, w, std::to_string(i + 1) + ":" + c.bufs[i]->name, over(T.get(c.bufs[i]->activity == 3 ? "tab_hilight" : "status_hi"), stat));
+    if (bottom >= 0) put(std::max(sx + 2, w - 24), h - 2, w, "scrolled back · PgDn", over(T.get("status_hi"), stat));
+
+    // the input line, scrolled sideways so the cursor shows
+    Style in = T.get("input");
+    fill(0, h - 1, w, in);
+    int px = put(0, h - 1, w, "> ", over(T.get("input_prompt"), in));
+    auto width = [&](size_t a, size_t z) { int n = 0; while (a < z) n += cp_width(utf8_next(line, a)); return n; };
+    size_t from = 0;
+    while (from < cur && width(from, cur) >= w - px - 1) utf8_next(line, from);
+    put(px, h - 1, w, line.substr(from), in);
+    int cx = std::min(w - 1, px + width(from, cur));
+
+    std::string o;
+    Style at{-2, -2, -1};
+    if (full) o += "\x1b[0m\x1b[2J", shown.assign(g.size(), {0xffffffff, {}});
+    for (int y = 0; y < h; y++) {
+        int pen = -1;
+        for (int x = 0; x < w; x++) {
+            size_t i = (size_t)y * w + x;
+            if (g[i] == shown[i] || !g[i].ch) continue;
+            if (pen != x) o += "\x1b[" + std::to_string(y + 1) + ";" + std::to_string(x + 1) + "H";
+            if (!(at == g[i].st)) at = g[i].st, o += sgr(at);
+            utf8_put(o, g[i].ch);
+            pen = x + (x + 1 < w && !g[i + 1].ch ? 2 : 1);
+        }
+    }
+    shown.swap(g);
+    return "\x1b[?25l" + o + "\x1b[0m\x1b[" + std::to_string(h) + ";" + std::to_string(cx + 1) + "H\x1b[?25h";
+}
+
+// ---- keys ------------------------------------------------------------------------
+void Tui::input(const char* d, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char ch = d[i];
+        if (!esc.empty()) {  // ESC [ ... letter, ESC O letter, or Alt+key
+            if (ch == 0x1b) { esc = ch; continue; }
+            esc += ch;
+            bool csi = esc.size() > 1 && esc[1] == '[';
+            if (esc.size() == 2 && (ch == '[' || ch == 'O')) continue;
+            if (csi && (unsigned char)ch < 0x40 && esc.size() < 16) continue;
+            std::string e;
+            e.swap(esc);
+            sequence(e.substr(1));
+        } else if (ch == 0x1b) esc = ch;
+        else {  // UTF-8 comes a byte at a time
+            saved += ch;
+            unsigned char b0 = saved[0];
+            size_t need = b0 < 0xc0 ? 1 : b0 < 0xe0 ? 2 : b0 < 0xf0 ? 3 : 4;
+            if (saved.size() < need) continue;
+            size_t k = 0;
+            uint32_t cp = utf8_next(saved, k);
+            saved.clear();
+            key(cp);
+        }
+    }
+    seen = ~c.ver;  // draw the input line again
+}
+
+void Tui::step(int d) {
+    int n = (int)c.bufs.size(), i = 0;
+    while (c.bufs[i].get() != c.active) i++;
+    c.select(c.bufs[((i + d) % n + n) % n].get());
+}
+void Tui::scroll(int d) {
+    Buffer* b = c.active;
+    long long first = b->added - (long long)b->lines.size(), at = (bottom < 0 ? b->added - 1 : bottom) + (long long)d * page;
+    bottom = at >= b->added - 1 ? -1 : std::max(at, first);
+}
+
+void Tui::sequence(const std::string& s) {
+    auto left = [&] { if (cur) do cur--; while (cur && ((unsigned char)line[cur] & 0xc0) == 0x80); };
+    auto right = [&] { if (cur < line.size()) do cur++; while (cur < line.size() && ((unsigned char)line[cur] & 0xc0) == 0x80); };
+    if (s == "[200~") paste = true;
+    else if (s == "[201~") paste = false;
+    else if (paste) return;
+    else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // history
+        size_t to = s[1] == 'A' ? std::min(hist_at + 1, hist.size()) : hist_at ? hist_at - 1 : 0;
+        if (to == hist_at) return;
+        if (!hist_at) ret = line;
+        hist_at = to, line = to ? hist[hist.size() - to] : ret, cur = line.size();
+    } else if (s == "[C" || s == "OC") right();
+    else if (s == "[D" || s == "OD") left();
+    else if (s == "[H" || s == "OH" || s == "[1~") cur = 0;
+    else if (s == "[F" || s == "OF" || s == "[4~") cur = line.size();
+    else if (s == "[3~") { size_t a = cur; right(); line.erase(a, cur - a), cur = a; }
+    else if (s == "[5~") scroll(-1);
+    else if (s == "[6~") scroll(1);
+    else if (s == "[1;3C" || s == "[1;5C" || s == "n") step(1);   // Alt or Ctrl + arrow
+    else if (s == "[1;3D" || s == "[1;5D" || s == "p") step(-1);
+    else if (s == "d") quit = true;
+    else if (s == "a") {  // the next tab with something for you
+        Buffer* to = nullptr;
+        for (auto& b : c.bufs) if (b->activity && (!to || b->activity > to->activity)) to = b.get();
+        if (to) c.select(to);
+    } else if (s.size() == 1 && s[0] >= '1' && s[0] <= '9' && (size_t)(s[0] - '1') < c.bufs.size()) c.select(c.bufs[s[0] - '1'].get());
+}
+
+void Tui::key(uint32_t k) {
+    if (k != 9) comp.clear();
+    if (paste && (k == '\r' || k == '\n' || k == 9)) k = ' ';  // a paste never sends itself
+    if (k >= 0x20 && k != 0x7f && !(k >= 0x80 && k <= 0x9f)) {
+        std::string s;
+        utf8_put(s, k);
+        if (line.size() < 2000) line.insert(cur, s), cur += s.size();
+        return;
+    }
+    if (paste) return;
+    switch (k) {
+    case '\r': case '\n': enter_key(); break;
+    case 9: complete(); break;
+    case 8: case 0x7f: { size_t e = cur; sequence("[D"); line.erase(cur, e - cur); break; }
+    case 1: cur = 0; break;             // Ctrl+A
+    case 5: cur = line.size(); break;   // Ctrl+E
+    case 11: line.erase(cur); break;    // Ctrl+K
+    case 21: line.erase(0, cur), cur = 0; break;  // Ctrl+U
+    case 23: { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); break; }  // Ctrl+W
+    case 14: step(1); break;            // Ctrl+N
+    case 16: step(-1); break;           // Ctrl+P
+    case 3: line.clear(), cur = 0; break;  // Ctrl+C
+    case 12: stale = true; break;       // Ctrl+L
+    }
+}
+
+void Tui::enter_key() {
+    std::string l;
+    l.swap(line);
+    cur = hist_at = 0, bottom = -1;
+    if (trim(l).empty()) return;
+    std::string t = trim(l);
+    bool secret = t.rfind("/login", 0) == 0 || t.rfind("/passwd", 0) == 0 || t.rfind("/wifi", 0) == 0 || t.find("pass") != std::string::npos || irc_lower(t).find("identify") != std::string::npos;
+    if (!secret && (hist.empty() || hist.back() != l)) hist.push_back(l);
+    if (hist.size() > 100) hist.pop_front();
+    if (t == "/detach" || t == "/exit") { quit = true; return; }
+    c.exec(c.active, l);
+}
+
+void Tui::complete() {
+    if (comp.empty()) {
+        size_t a = line.rfind(' ', cur ? cur - 1 : 0);
+        a = a == std::string::npos || a >= cur ? 0 : a + 1;
+        std::string w = irc_lower(line.substr(a, cur - a));
+        if (w.empty()) return;
+        comp_head = line.substr(0, a), comp_tail = line.substr(cur), comp_at = 0;
+        auto add = [&](const std::string& n, const std::string& end) { if (irc_lower(n).rfind(w, 0) == 0) comp.push_back(n + end); };
+        if (!a && w[0] == '/') for (auto& k : COMMANDS) add("/" + std::string(k.name), " ");
+        for (auto& [k, e] : c.active->nicks) if (!c.active->srv || e.nick != c.active->srv->nick) add(e.nick, a ? " " : ": ");
+        for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv) add(b->name, " ");
+        if (line.rfind("/theme ", 0) == 0) for (auto& n : theme_names()) add(n, "");
+        if (comp.empty()) return;
+    } else comp_at = (comp_at + 1) % comp.size();
+    line = comp_head + clean(comp[comp_at]), cur = line.size(), line += comp_tail;
+}

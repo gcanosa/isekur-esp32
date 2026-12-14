@@ -1,0 +1,156 @@
+// The messages iSekur's own webchat page (web/index.html, unchanged) speaks over /ws. See iSekur's src/web.cpp.
+#include "irc.h"
+#include <algorithm>
+#include <cstdlib>
+
+static std::string num(long long n) { return std::to_string(n); }
+static const size_t PAGE = 100;
+
+std::string net_label(const Server* s) { return s->network.empty() ? s->name : s->network; }
+
+std::string Core::web_line(const Line& l) {
+    static const char* KIND[] = {"msg", "action", "notice", "join", "part", "quit", "nick", "mode", "topic", "info", "error"};
+    tm lt;
+    localtime_r(&l.ts, &lt);
+    lt.tm_hour = lt.tm_min = lt.tm_sec = 0, lt.tm_isdst = -1, lt.tm_mday++;  // its day ends at the next midnight
+    std::string f = opt("general", "timestamp");
+    return "{\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
+           ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + "}";
+}
+std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
+    std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
+    for (size_t i = from; i < to; i++) o += (i > from ? "," : "") + web_line(b->lines[i]);
+    return o + "]}";
+}
+std::string Core::web_buf(Buffer* b, bool nicks) {
+    static const char* TYPE[] = {"status", "channel", "query"};
+    static const char* STATE[] = {"disconnected", "connecting", "registering", "connected"};
+    Server* s = b->srv;
+    std::string o = "{\"t\":\"buf\",\"id\":" + num(b->id) + ",\"name\":" + json_str(b->name) + ",\"type\":\"" + TYPE[(int)b->type] + "\",\"srv\":" + json_str(s ? net_label(s) : "cmd") +
+                    ",\"net\":" + json_str(s ? s->name : "") + ",\"topic\":" + json_str(b->topic) + ",\"modes\":" + json_str(b->modes) + ",\"home\":" + (s ? "0" : "1") +
+                    ",\"fold\":0,\"q\":0,\"mute\":0,\"e2e\":0,\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
+                    ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5,\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
+    if (nicks) {
+        o += ",\"nicks\":[";
+        for (auto& [k, e] : b->nicks) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + ",0]";
+        o += "]";
+    }
+    return o + "}";
+}
+std::string Core::web_order() {
+    std::string o = "{\"t\":\"order\",\"ids\":[";
+    for (auto& b : bufs) o += (o.back() == '[' ? "" : ",") + num(b->id);
+    return o + "]}";
+}
+std::string Core::web_theme() {
+    std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":\"\",\"fsize\":" + json_str(theme.lay("font_size", "")) +
+                    ",\"tsa\":\"\",\"tsh\":\"\",\"tree\":\"\",\"treew\":\"\",\"ah\":\"\",\"ub\":\"on\",\"logs\":0,\"zen\":null,\"tint\":null,\"el\":{";
+    auto el = [&](const std::string& k, const Style& s) {
+        o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":{\"fg\":" + json_str(rgb_hex(s.fg)) + ",\"bg\":" + json_str(rgb_hex(s.bg)) + ",\"a\":" + num(s.attr) + "}";
+    };
+    for (auto& [k, s] : theme.el) el(k, s);
+    for (auto [k, from] : {std::pair<const char*, const char*>{"note", "hilight"}, {"plugin", "tab_active"}, {"fold", "info"}, {"link", "info"}})
+        if (!theme.el.count(k)) el(k, theme.get(from));
+    o += "},\"lay\":{";
+    for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
+    o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":\":\"},\"nicks\":[";
+    for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(n));
+    o += "],\"self\":" + json_str(rgb_hex(theme.get("msg_self").fg)) + ",\"themes\":[";
+    for (auto& n : theme_names()) o += std::string(o.back() == '[' ? "" : ",") + json_str(n);
+    return o + "]}";
+}
+std::string Core::web_stat() {
+    std::string o = "{\"t\":\"stat\",\"srv\":{";
+    for (auto& s : servers) {
+        char lag[16];
+        snprintf(lag, sizeof lag, "%.1f", s->lag_ms / 1000.0);
+        o += std::string(o.back() == '{' ? "" : ",") + json_str(net_label(s.get())) + ":[" + json_str(s->umodes) + "," + lag + "," + (s->away ? "1" : "0") + "]";
+    }
+    return o + "},\"lag\":0,\"info\":[]}";
+}
+
+// all of the session, for a browser that just came; "update" ends it
+std::vector<std::string> Core::web_snapshot() {
+    std::vector<std::string> v = {web_theme(), "{\"t\":\"ss\",\"on\":false}"};
+    for (auto& b : bufs) v.push_back(web_buf(b.get(), true));
+    v.push_back(web_order());
+    std::string cm = "{\"t\":\"cmds\",\"list\":[";
+    for (auto& c : COMMANDS)
+        if (std::string(c.name) != "detach") cm += std::string(cm.back() == '[' ? "" : ",") + "[" + json_str(c.name) + "," + json_str(c.usage) + "," + json_str(c.summary) + "," + json_str(c.aliases) + "]";
+    v.push_back(cm + "]}");
+    v.push_back("{\"t\":\"keys\",\"map\":{},\"off\":[]}");
+    v.push_back(web_stat());
+    v.push_back("{\"t\":\"active\",\"buf\":" + num(active->id) + "}");
+    auto lines = [&](Buffer* b) { v.push_back(web_lines(b, "lines", b->lines.size() - std::min(b->lines.size(), PAGE), b->lines.size())); };
+    lines(active);
+    for (auto& b : bufs) if (b.get() != active) lines(b.get());
+    v.push_back("{\"t\":\"update\",\"ver\":\"\"}");
+    return v;
+}
+
+static std::string settings_json(Core& c) {
+    std::string o = "{\"t\":\"settings\",\"list\":[";
+    auto row = [&](const std::string& sec, const Key& k, const std::string& cat, const std::string& head) {
+        auto s = c.cfg.find(sec);
+        std::string v;
+        if (s != c.cfg.end()) if (auto i = s->second.find(k.key); i != s->second.end()) v = i->second;
+        if (k.secret && !v.empty()) v = "\x01";  // only that it's set
+        o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(sec) + "," + json_str(k.key) + "," + json_str(v) + "," + json_str(k.def) + ",0," + (k.secret ? "1" : "0") + ",[";
+        if (k.choices)
+            for (auto& x : std::string(k.choices) == "theme" ? theme_names() : split(k.choices, ' ')) o += std::string(o.back() == '[' ? "" : ",") + json_str(x);
+        o += "]," + json_str(cat) + "," + json_str(head) + ",0,\"\",\"\",\"\"]";
+    };
+    for (auto& k : KEYS) if (std::string(k.sec) != "server") row(k.sec, k, k.sec == std::string("general") ? std::string("general/") + k.group : k.sec, k.group);
+    for (auto& s : c.servers)
+        for (auto& k : KEYS) if (std::string(k.sec) == "server") row("server." + s->name, k, "server." + s->name + "/" + k.group, "⇢ " + s->name + " · " + k.group);
+    return o;
+}
+
+std::vector<std::string> Core::web_input(const std::string& json) {
+    auto m = json_flat(json);
+    const std::string& t = m["t"];
+    if (t == "ping") return {"{\"t\":\"pong\"}"};
+    Buffer* b = by_id(atoi(m["buf"].c_str()));
+    if (!b) return {};
+    if (t == "input") exec(b, m["text"]);
+    else if (t == "focus") { if (m["pick"] == "1" && b != active) select(b); }
+    else if (t == "read" || t == "seen") { if (b->activity || b->unread) b->activity = b->unread = 0, changed(b); }
+    else if (t == "readall") { for (auto& x : bufs) x->activity = x->unread = 0, changed(x.get()); }
+    else if (t == "theme") {  // the picker's live preview: not saved
+        if (load_theme(m["name"], theme)) { ver++; if (cast) cast(web_theme()); }
+    } else if (t == "theme_cat") {
+        std::string o = "{\"t\":\"themecat\",\"themes\":[";
+        for (auto& n : theme_names()) o += std::string(o.back() == '[' ? "" : ",") + json_str(n);
+        return {o + "],\"mine\":[],\"rm\":{},\"avail\":[],\"info\":{},\"cat\":[],\"upd\":[],\"newer\":[],\"shots\":\"\",\"st\":\"ok\"}"};
+    } else if (t == "more") {  // scrolled to the top
+        long long end = atoll(m["before"].c_str()) - (b->added - (long long)b->lines.size());
+        size_t to = (size_t)std::clamp(end, 0LL, (long long)b->lines.size());
+        return {web_lines(b, "older", to > PAGE ? to - PAGE : 0, to)};
+    } else if (t == "settings") return {settings_json(*this) + "],\"poll\":" + (m.count("poll") ? "1" : "0") + ",\"err\":\"\"}"};
+    else if (t == "about") return {"{\"t\":\"about\",\"lines\":[" + json_str("\2iSekur\2 " ISEKUR_VERSION) + "," + json_str("The small one, on an ESP32-S3") + "," + json_str("https://github.com/gcanosa/iSekur") + "],\"typed\":[]}"};
+    else if (t == "emoji") return {"{\"t\":\"emoji\",\"list\":[]}"};
+    else if (t == "plugins") return {"{\"t\":\"plugins\",\"fetching\":0,\"have\":1,\"err\":\"No plugins in the ESP32 version\",\"age\":0,\"scopes\":[],\"added\":0,\"last\":\"\",\"lasterr\":0,\"installed\":[],\"catalog\":[]}"};
+    else if (t == "menu") {
+        std::string n = m["nick"], o;
+        auto item = [&](const char* l, const std::string& cmd) { o += std::string(o.empty() ? "" : ",") + "[" + json_str(l) + "," + json_str(cmd) + "]"; };
+        if (!n.empty()) {
+            for (auto [l, c] : {std::pair<const char*, const char*>{"Private chat", "/query "}, {"Whois", "/whois "}}) item(l, c + n);
+            if (b->type == BT::CHANNEL)
+                for (auto [l, c] : {std::pair<const char*, const char*>{"Give op", "/op "}, {"Take op", "/deop "}, {"Give voice", "/voice "}, {"Take voice", "/devoice "}, {"Kick", "/kick "}, {"Ban", "/ban "}}) item(l, c + n);
+        } else if (b->type == BT::STATUS) { if (b->srv) item("Connect", "/connect"), item("Disconnect", "/disconnect"), item("Reconnect", "/reconnect"); }
+        else item("Clear", "/clear"), item("Close", "/close");
+        return {"{\"t\":\"menu\",\"nick\":" + json_str(n.empty() ? b->name : n) + ",\"items\":[" + o + "]}"};
+    }
+    return {};
+}
+
+// tabs that changed (nick lists, activity), once each however much happened
+void Core::web_flush() {
+    for (auto& b : bufs) {
+        if (b->web_dirty && cast) cast(web_buf(b.get(), b->web_nicks));
+        b->web_dirty = b->web_nicks = false;
+    }
+    if (!cast) { last_stat.clear(); return; }
+    if (std::string s = web_stat(); s != last_stat) cast(s), last_stat = s;
+}
