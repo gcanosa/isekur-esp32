@@ -396,6 +396,8 @@ const std::vector<Plugin> PLUGINS = {
     {"preview", "A card under links people post: title, description and picture in the webchat, a line of text in the terminal. The board fetches the pages (https only, never your network)."},
     {"screensaver", "After a while without a key or the mouse, the terminal and the webchat show digital rain, floating particles or drifting stars until you touch something."},
     {"twilight", "Warms the colors after dark, like Night Shift, in the terminal and the webchat. Night is sunset to sunrise where you are, worked out on the board, or the hours you pick."},
+    {"eventshidemgr", "Runs of joins, parts, quits and other events folded into one row, \"3 joined, 2 left\", in the terminal (Alt+E opens them) and the webchat (a click). Logs keep every line."},
+    {"dropzone", "Drop a file on the webchat (or paste a screenshot) and it goes to a file host: litterbox (the link lasts `expire`), else uguu. The link shows in your tab to copy, or is said there (action send). Up to 5 MB; whoever has the link can open the file."},
 };
 static const Plugin* plugin(const std::string& n) {
     for (auto& p : PLUGINS) if (n == p.name) return &p;
@@ -478,4 +480,59 @@ std::string Core::plugins_json(Buffer*) {
         o += ",\"cfg\":{\"\":{" + cfgj + "}}}";
     }
     return o + "],\"catalog\":[]}";
+}
+
+// ---- eventshidemgr --------------------------------------------------------------------
+int fold_kind(const Line& l) {
+    if (l.self) return -1;  // yours end a run
+    const std::string& t = l.text;
+    switch (l.kind) {
+    case LK::JOIN: return 0;
+    case LK::QUIT: return 1;
+    case LK::PART: return t.find(" was kicked by ") != std::string::npos ? 5 : 1;
+    case LK::NICK: return 2;
+    case LK::MODE: return t.rfind("mode/", 0) == 0 ? 4 : -1;
+    case LK::TOPIC: return t.find(" changed the topic to: ") != std::string::npos || t.find(" removed the topic") != std::string::npos ? 6 : -1;
+    default: return -1;
+    }
+}
+int Core::fold_flags() const {
+    if (!on("eventshidemgr", "enabled")) return 0;
+    int f = 1 | (on("eventshidemgr", "names") ? 2 : 0);
+    static const std::pair<const char*, int> KIND[] = {{"joins", 0}, {"leaves", 1}, {"nicks", 2}, {"modes", 4}, {"kicks", 5}, {"topics", 6}};
+    for (auto [k, n] : KIND) if (on("eventshidemgr", k)) f |= 16 << n;
+    return f;
+}
+
+// ---- dropzone -------------------------------------------------------------------------
+static const size_t DROP_MAX = 5 << 20;  // ponytail: the file waits in PSRAM; streaming it on would allow more
+std::string Core::drop_check(int buf, size_t size) {
+    Buffer* b = by_id(buf);
+    if (!on("dropzone", "enabled")) return "dropzone is off: /plugin enable dropzone";
+    if (!b || !b->srv || b->type == BT::STATUS) return "Drop it on a channel or a private chat";
+    if (!upload) return "No uploads here";
+    if (uploading) return "One file at a time: the last one is still going";
+    if (!size) return "The file is empty";
+    if (size > DROP_MAX) return "Up to 5 MB on the ESP32";
+    return "";
+}
+void Core::drop_take(int buf, const std::string& name, std::string&& data) {
+    Buffer* b = by_id(buf);
+    if (!b || !drop_check(buf, data.size()).empty()) return;
+    std::string n;
+    for (unsigned char c : name) if (c >= 0x20 && c != '"' && c != '\\' && c != 0x7f && n.size() < 100) n += (char)c;  // it goes in a form header
+    if (n.empty()) n = "pasted";
+    uploading = true;
+    char kb[32];
+    snprintf(kb, sizeof kb, "%.1f KB", data.size() / 1024.0);
+    print(b, LK::INFO, "Sending " + n + " (" + kb + ") to " + split(opt("dropzone", "service"), ' ')[0] + "...");
+    upload({buf, n, std::move(data), opt("dropzone", "service"), opt("dropzone", "expire")});
+}
+void Core::uploaded(const Upload& u) {
+    uploading = false;
+    Buffer* b = by_id(u.buf);
+    if (!b) return;
+    if (u.url.empty()) return print(b, LK::ERROR, u.name + " didn't go: " + u.err);
+    if (opt("dropzone", "action") == "send" && b->srv && b->srv->state == SS::CONNECTED) return say(b, u.url, LK::MSG);
+    print(b, LK::INFO, u.name + ": " + u.url + " (" + u.host + (u.host == "litterbox" ? ", for " + opt("dropzone", "expire") : "") + "). Only you see this line: copy the link to share it");
 }

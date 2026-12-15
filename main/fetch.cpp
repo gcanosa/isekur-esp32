@@ -2,11 +2,13 @@
 #include "board.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <lwip/netdb.h>
 
 static std::deque<Fetch> jobs;  // under core.mu
+static std::deque<Upload> ups;
 static const size_t CAP = 256 << 10;
 
 struct Head { std::string type, to; };
@@ -63,6 +65,43 @@ static void get(Fetch& f) {
     }
 }
 
+// dropzone: a form post with the file to each host in turn until one takes it
+static bool post(Upload& u, const std::string& host) {
+    struct Svc { const char *name, *url, *field; } const S[] = {{"litterbox", "https://litterbox.catbox.moe/resources/internals/api.php", "fileToUpload"},
+                                                              {"catbox", "https://catbox.moe/user/api.php", "fileToUpload"}, {"uguu", "https://uguu.se/upload", "files[]"}};
+    const Svc* s = nullptr;
+    for (auto& x : S) if (host == x.name) s = &x;
+    if (!s) return false;
+    std::string bd = "----isekur" + std::to_string(esp_random()), head, tail = "\r\n--" + bd + "--\r\n";
+    auto field = [&](const char* k, const std::string& v) { head += "--" + bd + "\r\nContent-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" + v + "\r\n"; };
+    if (host != "uguu") field("reqtype", "fileupload");
+    if (host == "litterbox") field("time", u.expire);
+    head += "--" + bd + "\r\nContent-Disposition: form-data; name=\"" + s->field + "\"; filename=\"" + u.name + "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+    esp_http_client_config_t c = {};
+    c.url = s->url, c.method = HTTP_METHOD_POST, c.crt_bundle_attach = esp_crt_bundle_attach, c.timeout_ms = 30000, c.user_agent = "iSekur";
+    esp_http_client_handle_t cl = esp_http_client_init(&c);
+    if (!cl) return u.err = "no memory", false;
+    std::string type = "multipart/form-data; boundary=" + bd, resp;
+    esp_http_client_set_header(cl, "Content-Type", type.c_str());
+    bool ok = esp_http_client_open(cl, head.size() + u.data.size() + tail.size()) == ESP_OK;
+    auto put = [&](const std::string& d) { for (size_t at = 0; ok && at < d.size();) { int n = esp_http_client_write(cl, d.data() + at, std::min<size_t>(d.size() - at, 8192)); ok = n > 0, at += n > 0 ? n : 0; } };
+    put(head), put(u.data), put(tail);
+    int code = ok && esp_http_client_fetch_headers(cl) >= 0 ? esp_http_client_get_status_code(cl) : 0;
+    char b[512];
+    for (int n; ok && resp.size() < 4096 && (n = esp_http_client_read(cl, b, sizeof b)) > 0;) resp.append(b, n);
+    esp_http_client_close(cl), esp_http_client_cleanup(cl);
+    std::string url = trim(resp);
+    if (host == "uguu") {  // {"success":true,"files":[{... "url":"https:\/\/..."}]}
+        size_t at = resp.find("\"url\":\"");
+        url.clear();
+        for (size_t i = at == std::string::npos ? resp.size() : at + 7; i < resp.size() && resp[i] != '"'; i++) if (resp[i] != '\\') url += resp[i];
+    }
+    bool good = code == 200 && url.rfind("https://", 0) == 0 && url.size() < 300 && url.find_first_of(" \t\r\n\"<>") == std::string::npos;
+    if (!good) u.err = host + (code ? " said " + std::to_string(code) + (resp.size() < 120 ? ": " + trim(resp) : "") : " couldn't be reached");
+    else u.url = url, u.host = host;
+    return good;
+}
+
 static void task(void*) {
     for (;;) {
         Fetch f;
@@ -71,12 +110,28 @@ static void task(void*) {
             std::lock_guard<std::recursive_mutex> l(core.mu);
             if ((any = !jobs.empty())) f = std::move(jobs.front()), jobs.pop_front();
         }
-        if (!any) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
+        if (!any) {
+            Upload u;
+            {
+                std::lock_guard<std::recursive_mutex> l(core.mu);
+                if ((any = !ups.empty())) u = std::move(ups.front()), ups.pop_front();
+            }
+            if (!any) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
+            std::string why;
+            for (auto& h : split(u.services, ' ')) if (!h.empty() && post(u, h)) break; else if (!u.err.empty()) why += (why.empty() ? "" : "; ") + u.err, u.err.clear();
+            if (u.url.empty()) u.err = why.empty() ? "no host" : why;
+            u.data = std::string();  // the PSRAM back
+            std::lock_guard<std::recursive_mutex> l(core.mu);
+            core.uploaded(u);
+            continue;
+        }
         get(f);
         std::lock_guard<std::recursive_mutex> l(core.mu);
         core.fetched(f);
     }
 }
 void fetch_start() {
-    if (spawn(task, "fetch", 12288, nullptr)) core.fetch = [](const Fetch& f) { if (jobs.size() < 10) jobs.push_back(f); };  // a flood's later links get none
+    if (!spawn(task, "fetch", 12288, nullptr)) return;
+    core.fetch = [](const Fetch& f) { if (jobs.size() < 10) jobs.push_back(f); };  // a flood's later links get none
+    core.upload = [](Upload&& u) { ups.push_back(std::move(u)); };
 }

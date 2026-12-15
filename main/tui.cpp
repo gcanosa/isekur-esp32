@@ -45,8 +45,36 @@ void Tui::chat(int x, int y0, int x1, int y1) {
     if (tf.empty()) tf = T.lay("timestamp", "%H:%M");
     int nw = x1 - x < 60 ? 0 : std::clamp(atoi(T.lay("nick_width", "12").c_str()), 0, 20);
     int y = y1, drawn = 0;
+    int ef = unfold ? 0 : c.fold_flags();
+    auto folds = [&](long long n) { int k = fold_kind(b->lines[n - first]); return k >= 0 && (ef & (16 << k)) ? k : -1; };
+    static const char* WORD[][2] = {{"joined", "joined"}, {"left", "left"}, {"renamed", "renamed"}, {"", ""}, {"mode set", "modes set"}, {"kicked", "kicked"}, {"topic changed", "topics changed"}};
     for (long long n = bottom < 0 ? b->added - 1 : bottom; n >= first && y > y0; n--, drawn++) {
-        const Line& l = b->lines[n - first];
+        const Line* lp = &b->lines[n - first];
+        Line run;  // eventshidemgr: two or more events in a row are one line
+        if (ef && folds(n) >= 0 && n > first && folds(n - 1) >= 0) {
+            int cnt[7] = {};
+            std::vector<std::string> who[7];
+            long long m = n;
+            for (; m >= first && folds(m) >= 0; m--) {
+                int k = folds(m);
+                const Line& e = b->lines[m - first];
+                cnt[k]++;
+                if (std::find(who[k].begin(), who[k].end(), e.nick) == who[k].end()) who[k].insert(who[k].begin(), e.nick);
+            }
+            std::string t;
+            for (int k = 0; k < 7; k++) {
+                if (!cnt[k]) continue;
+                t += (t.empty() ? "⇄ " : ", ") + std::to_string(cnt[k]) + " " + WORD[k][cnt[k] > 1];
+                if (ef & 2) {
+                    std::string w;
+                    for (size_t i = 0; i < who[k].size() && i < 3; i++) w += (i ? ", " : "") + who[k][i];
+                    t += " (" + w + (who[k].size() > 3 ? ", +" + std::to_string(who[k].size() - 3) : "") + ")";
+                }
+            }
+            run = Line{lp->ts, LK::NICK, "", t + " ›"};
+            lp = &run, n = m + 1;
+        }
+        const Line& l = *lp;
         std::string ts = fmt_time(l.ts, tf), nick = l.nick, text = l.text;
         Style ns = def, st = def;
         static const char* EL[] = {"default", "action", "notice", "join", "part", "quit", "event", "event", "event", "info", "error"};
@@ -296,6 +324,7 @@ void Tui::sequence(const std::string& s) {
     else if (s == "[1;3C" || s == "[1;5C" || s == "n") step(1);   // Alt or Ctrl + arrow
     else if (s == "[1;3D" || s == "[1;5D" || s == "p") step(-1);
     else if (s == "d") quit = true;
+    else if (s == "e") unfold = !unfold;
     else if (s == "a") {  // the next tab with something for you
         Buffer* to = nullptr;
         for (auto& b : c.bufs) if (b->activity && (!to || b->activity > to->activity)) to = b.get();

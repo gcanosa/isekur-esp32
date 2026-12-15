@@ -36,7 +36,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"connect", "[name]", "Connect to a network", ""},
     {"disconnect", "[name]", "Disconnect from a network", ""},
     {"reconnect", "[name]", "Connect again", ""},
-    {"autojoin", "", "Join this network's open channels at every connect", ""},
+    {"autojoin", "[add|del [#channel [key]]] | snap [here]", "The channels joined at every connect (kept in the settings)", ""},
     {"set", "[section.key [value]]", "Show or change a setting (\"\" clears it)", ""},
     {"theme", "[name]", "Show or change the theme", ""},
     {"clear", "", "Empty this tab", ""},
@@ -67,6 +67,7 @@ const std::vector<Key> KEYS = {
     {"general", "timezone", "UTC", nullptr, false, "Look", "a city as Europe/Berlin or Berlin, or a POSIX rule"},
     {"general", "scrollback", "300", nullptr, false, "Look"},
     {"general", "ntp_server", "pool.ntp.org", nullptr, false, "Board"},
+    {"general", "autojoin_sync", "on", ONOFF, false, "Channels", "a channel you join goes in the network's autojoin, one you /part or /close comes out"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
@@ -75,6 +76,18 @@ const std::vector<Key> KEYS = {
     {"autoaway", "grace", "30", nullptr, false, "Away by itself when nobody is attached", "seconds with nothing attached before going away"},
     {"autoaway", "message", "Not here right now", nullptr, false, "Away by itself when nobody is attached", "the away message"},
     {"preview", "enabled", "off", ONOFF, false, "A card under links"},
+    {"eventshidemgr", "enabled", "off", ONOFF, false, "Fold runs of joins and parts into one row"},
+    {"eventshidemgr", "names", "off", ONOFF, false, "Fold runs of joins and parts into one row", "name who is in the row: 3 joined (a, b, +1)"},
+    {"eventshidemgr", "joins", "on", ONOFF, false, "Fold runs of joins and parts into one row", "fold joins"},
+    {"eventshidemgr", "leaves", "on", ONOFF, false, "Fold runs of joins and parts into one row", "fold parts and quits"},
+    {"eventshidemgr", "nicks", "on", ONOFF, false, "Fold runs of joins and parts into one row", "fold nick changes"},
+    {"eventshidemgr", "modes", "off", ONOFF, false, "Fold runs of joins and parts into one row", "fold channel mode changes"},
+    {"eventshidemgr", "kicks", "off", ONOFF, false, "Fold runs of joins and parts into one row", "fold kicks"},
+    {"eventshidemgr", "topics", "off", ONOFF, false, "Fold runs of joins and parts into one row", "fold topic changes"},
+    {"dropzone", "enabled", "off", ONOFF, false, "Files dropped on the webchat to a file host"},
+    {"dropzone", "service", "litterbox uguu", nullptr, false, "Files dropped on the webchat to a file host", "hosts in order, the next if one says no: litterbox, uguu, catbox"},
+    {"dropzone", "expire", "72h", "1h 12h 24h 72h", false, "Files dropped on the webchat to a file host", "litterbox: how long the link lasts"},
+    {"dropzone", "action", "show", "show send", false, "Files dropped on the webchat to a file host", "show: the link only in your tab, to copy; send: said in the tab at once"},
     {"screensaver", "enabled", "off", ONOFF, false, "After a while without anyone"},
     {"screensaver", "idle", "10", nullptr, false, "After a while without anyone", "minutes without a key or the mouse; 0: only /screensaver"},
     {"screensaver", "saver", "random", "random matrix particles stars", false, "After a while without anyone", "which one"},
@@ -310,6 +323,7 @@ void Core::line(Server* s, const Msg& m) {
         if (me) {
             if (!b) select(b = open(s, BT::CHANNEL, m.p(0)));
             b->joined = b->want = true, b->nicks.clear();
+            if (on("general", "autojoin_sync")) autojoin_edit(s, b->name, b->key, true);
             print(b, LK::JOIN, "You have joined " + b->name, m.nick, true);
             send(s, "MODE " + b->name);
         } else if (b) print(b, LK::JOIN, m.nick + host + " has joined " + b->name, m.nick);
@@ -565,11 +579,13 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     } else if (cmd == "part") {
         std::string ch = chan(trim(args)) ? word(args) : b->name;
         if (!chan(ch)) return usage();
+        if (on("general", "autojoin_sync")) autojoin_edit(s, ch, "", false);
         send(s, "PART " + ch + (args.empty() ? "" : " :" + args));
     } else if (cmd == "close") {
         if (b == home) return err("The home tab stays");
         if (b->type == BT::STATUS) return err("/disconnect leaves this network, /server del " + s->name + " removes it");
         if (b->joined) send(s, "PART " + b->name);
+        if (b->type == BT::CHANNEL && on("general", "autojoin_sync")) autojoin_edit(s, b->name, "", false);
         close(b);
     } else if (is({"msg", "notice", "query"})) {
         std::string to = word(args);
@@ -632,11 +648,30 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         }
         print(b, LK::INFO, "Disconnecting from every network. /connect name goes back; /detach closes the terminal");
     } else if (cmd == "autojoin") {
+        std::string w = word(args);
+        if (w == "snap") {  // every network's (here: this one's) autojoin becomes the channels open now
+            if (args == "here" && !s) return err("Go to a network's tab first");
+            for (auto& x : servers) {
+                if (args == "here" && x.get() != s) continue;
+                std::string l;
+                for (auto& t : bufs) if (t->srv == x.get() && t->type == BT::CHANNEL && t->joined) l += (l.empty() ? "" : ",") + t->name + (t->key.empty() ? "" : " " + t->key);
+                cfg["server." + x->name]["autojoin"] = l, save = true;
+                print(b, LK::INFO, x->name + ": " + (l.empty() ? "no autojoin now" : "joins " + l + " at every connect"));
+            }
+            return;
+        }
         if (!s) return err("Go to a network's tab first");
-        std::string l;
-        for (auto& x : bufs) if (x->srv == s && x->joined) l += (l.empty() ? "" : ",") + x->name + (x->key.empty() ? "" : " " + x->key);
-        cfg["server." + s->name]["autojoin"] = l, save = true;
-        print(b, LK::INFO, l.empty() ? "Autojoin is empty now" : "Joined at every connect from now on: " + l);
+        if (w == "add" || w == "del") {
+            std::string ch = word(args);
+            if (ch.empty()) ch = b->type == BT::CHANNEL ? b->name : "";
+            if (!chan(ch)) return usage();
+            Buffer* o = find(s, ch);
+            bool did = autojoin_edit(s, ch, !args.empty() ? args : o ? o->key : "", w == "add");
+            return print(b, did ? LK::INFO : LK::ERROR, ch + (did ? w == "add" ? " is joined at every connect now" : " is out of the autojoin" : w == "add" ? " was already in the autojoin" : " wasn't in the autojoin"));
+        }
+        if (!w.empty()) return usage();
+        std::string l = opt("server." + s->name, "autojoin");
+        print(b, LK::INFO, s->name + (l.empty() ? ": no autojoin. /autojoin add, or /autojoin snap for the channels open now" : " joins at every connect: " + l));
     } else if (cmd == "set") set(b, args);
     else if (cmd == "theme") {
         if (!args.empty()) return set(b, "general.theme " + args);
@@ -739,6 +774,21 @@ void Core::server_cmd(Buffer* b, std::string args) {
     if (connect) s->want = true, s->gen++, s->fails = 0, s->retry_at = 0, select(s->status);
 }
 
+bool Core::autojoin_edit(Server* s, const std::string& chan, const std::string& key, bool add) {  // [server.x] autojoin: "#a,#b key"; false: nothing changed
+    std::string& v = cfg["server." + s->name]["autojoin"];
+    std::vector<std::pair<std::string, std::string>> l;  // channel, key
+    for (auto& x : split(v, ',')) { std::string r = trim(x), ch = word(r); if (!ch.empty()) l.push_back({ch, trim(r)}); }
+    auto it = std::find_if(l.begin(), l.end(), [&](auto& e) { return irc_lower(e.first) == irc_lower(chan); });
+    if (add && it == l.end()) l.push_back({chan, key});
+    else if (add && !key.empty() && it->second != key) it->second = key;
+    else if (!add && it != l.end()) l.erase(it);
+    else return false;
+    std::string o;
+    for (auto& [ch, k] : l) o += (o.empty() ? "" : ",") + ch + (k.empty() ? "" : " " + k);
+    v = o, save = true;
+    return true;
+}
+
 void Core::set(Buffer* b, std::string args) {
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
     std::string k = word(args);
@@ -767,6 +817,8 @@ void Core::set(Buffer* b, std::string args) {
     if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
     if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return err(k + " is an hour, as 21:00");
     if (sec == "general" && k == "log" && v == "on" && log_dir.empty()) return err("No SD card: logs go only to one" + std::string(opt("sd", "pins").empty() ? ". Its pins first: /set sd.pins clk,mosi,miso,cs" : ""));
+    if (sec == "dropzone" && k == "service" && !v.empty())
+        for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox") return err("service is one or more of: litterbox uguu catbox");
     if (k == "pins" && !v.empty()) {
         auto p = split(v, ',');
         std::set<long> seen;
@@ -782,6 +834,7 @@ void Core::set(Buffer* b, std::string args) {
     if (k == "ntp_server" && ntp_apply) ntp_apply();
     if (k == "pins" && sd_apply) sd_apply();
     if (k == "log" && cast) cast(web_theme());
+    if (sec == "eventshidemgr" || sec == "dropzone") for (auto& x : bufs) changed(x.get());
     if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback")) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));

@@ -121,6 +121,8 @@ int parse_hhmm(const std::string& s);
 std::string tz_rule(const std::string& zone);  // Europe/Berlin, Berlin or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3: the rule; "" if none
 struct Plugin { const char *name, *desc; };      // iSekur's plugins that are built in here: /plugin
 extern const std::vector<Plugin> PLUGINS;
+int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 4 mode set, 5 kicked, 6 topic changed; -1 none
+struct Upload { int buf = 0; std::string name, data, services, expire; std::string url = {}, err = {}, host = {}; };  // dropzone: a file to a host; url or err come back
 struct LogFile { std::string net, name, day, path; long long size = 0; };
 std::vector<Line> log_read(const std::string& path, bool* cut);
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
@@ -143,6 +145,11 @@ struct Core {
     std::function<std::string()> clock_status;  // where the time came from
     std::function<long long()> now_ms;
     std::function<void(const Fetch&)> fetch;  // gets url, then calls fetched()
+    std::function<void(Upload&&)> upload;     // sends it, then calls uploaded()
+    bool uploading = false;
+    std::string drop_check(int buf, size_t size);         // "" or why not
+    void drop_take(int buf, const std::string& name, std::string&& data);
+    void uploaded(const Upload& u);
 
     // extra.cpp
     std::atomic<int> screens{0};                        // SSH terminals attached
@@ -169,6 +176,7 @@ struct Core {
     void plugin_cmd(Buffer* b, std::string args);
     Panel panel(const std::string& plugin);
     std::string plugins_json(Buffer* b);
+    int fold_flags() const;  // eventshidemgr, as the page reads them: 1 on, 2 names, 16 << kind for each that folds
     bool clock_ok = false;      // the time came (NTP)
     // logs.cpp: only to an SD card
     std::string log_dir;                          // "" without a card
@@ -227,6 +235,7 @@ private:
     Server* add_server(const std::string& name);
     Server* by_name(const std::string& name);
     void drop_server(Server* s);
+    bool autojoin_edit(Server* s, const std::string& chan, const std::string& key, bool add);
     void changed(Buffer* b, bool nicks = false) { b->web_dirty = true, b->web_nicks |= nicks, ver++; }
 };
 struct Key { const char *sec, *key, *def, *choices; bool secret; const char* group; const char* help = ""; };
@@ -251,7 +260,7 @@ private:
     std::string line, esc, saved, ret;
     size_t cur = 0, hist_at = 0;
     std::deque<std::string> hist;
-    bool paste = false, stale = true;
+    bool paste = false, stale = true, unfold = false;  // unfold: Alt+E, every event as its line
     long long bottom = -1;  // scrolled back: the line number at the bottom; -1: the newest
     int scr_buf = 0, page = 10;
     unsigned seen = ~0u, tint_seen = 0;

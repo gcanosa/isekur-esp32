@@ -143,6 +143,39 @@ static esp_err_t post_logout(httpd_req_t* r) {
     return answer(r, "200 OK", "{}");
 }
 
+// dropzone: the page sends a file's bytes; it waits here (PSRAM) and goes on to the file host from the fetch task
+static esp_err_t post_upload(httpd_req_t* r) {
+    if (!authed(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    char q[512] = "", v[400] = "";
+    httpd_req_get_url_query_str(r, q, sizeof q);
+    int buf = httpd_query_key_value(q, "buf", v, sizeof v) == ESP_OK ? atoi(v) : 0;
+    std::string name;
+    if (httpd_query_key_value(q, "name", v, sizeof v) == ESP_OK)
+        for (size_t i = 0; v[i]; i++) {  // %XX
+            if (v[i] == '%' && isxdigit((unsigned char)v[i + 1]) && isxdigit((unsigned char)v[i + 2])) name += (char)strtol(std::string(v + i + 1, 2).c_str(), nullptr, 16), i += 2;
+            else name += v[i] == '+' ? ' ' : v[i];
+        }
+    std::string why;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        why = core.drop_check(buf, r->content_len);
+    }
+    if (!why.empty()) return answer(r, "400 Bad Request", "{\"error\":" + json_str(why) + "}");
+    std::string data;
+    data.resize(r->content_len);  // PSRAM: a big block
+    for (size_t at = 0; at < data.size();) {
+        int n = httpd_req_recv(r, &data[at], std::min<size_t>(data.size() - at, 16384));
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n <= 0) return ESP_FAIL;
+        at += n;
+    }
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        core.drop_take(buf, name, std::move(data));
+    }
+    return answer(r, "200 OK", "{\"ok\":true}");
+}
+
 static esp_err_t ws_before(httpd_req_t* r) {
     if (authed(r) && same_origin(r)) return ESP_OK;
     answer(r, "403 Forbidden", "{}");
@@ -232,7 +265,7 @@ void web_start(bool on) {
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
     c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
-    c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 12, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 14, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
     c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
     // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
     c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;
@@ -247,6 +280,6 @@ void web_start(bool on) {
     };
     add("/", HTTP_GET, get_page), add("/favicon.ico", HTTP_GET, get_favicon), add("/favicon-32.png", HTTP_GET, get_favicon);
     add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_icon), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
-    add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message);
+    add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message), add("/upload", HTTP_POST, post_upload);
     ESP_LOGI(TAG, "webchat on port 443");
 }

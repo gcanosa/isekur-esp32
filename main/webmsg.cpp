@@ -29,7 +29,7 @@ std::string Core::web_buf(Buffer* b, bool nicks) {
     Server* s = b->srv;
     std::string o = "{\"t\":\"buf\",\"id\":" + num(b->id) + ",\"name\":" + json_str(b->name) + ",\"type\":\"" + TYPE[(int)b->type] + "\",\"srv\":" + json_str(s ? net_label(s) : "cmd") +
                     ",\"net\":" + json_str(s ? s->name : "") + ",\"topic\":" + json_str(b->topic) + ",\"modes\":" + json_str(b->modes) + ",\"home\":" + (s ? "0" : "1") +
-                    ",\"fold\":0,\"q\":0,\"mute\":0,\"e2e\":0,\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
+                    ",\"fold\":0,\"q\":0," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":0,\"e2e\":0,\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
                     ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5,\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
     if (nicks) {
         o += ",\"nicks\":[";

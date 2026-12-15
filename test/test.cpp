@@ -46,6 +46,14 @@ int main(int, char** argv) {
     feed(":me_!u@h JOIN #auto\r\n:x 332 me_ #auto :hi there\r\n:x 353 me_ = #auto :~@bob +al me_\r\n:x 366 me_ #auto :End\r\n");
     Buffer* b = c.find(s, "#AUTO");
     assert(b && b->joined && b->nicks.size() == 3 && b->nicks["bob"].prefix == "~@" && b->topic == "hi there" && c.active == b);
+    assert(c.opt("server.ex", "autojoin") == "#auto,#key secret");  // already in: unchanged
+    feed(":me_!u@h JOIN #new\r\n"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret,#new");  // autojoin_sync
+    c.exec(c.find(s, "#new"), "/part"), feed(":me_!u@h PART #new\r\n"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret");
+    c.exec(c.home, "/autojoin add #x"), assert(c.home->lines.back().kind == LK::ERROR);  // the console has no network
+    c.exec(s->status, "/autojoin add #x k1"), c.exec(s->status, "/autojoin add #X"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret,#x k1");
+    c.exec(s->status, "/autojoin del #x"), c.exec(s->status, "/autojoin del #x"), assert(s->status->lines.back().kind == LK::ERROR);
+    c.exec(s->status, "/autojoin snap here"), assert(c.opt("server.ex", "autojoin") == "#auto");  // only #auto is joined now
+    c.exec(s->status, "/set server.ex.autojoin #auto,#key secret"), clock += 60000, c.take(s);
     feed(":bob!u@h MODE #auto +vk-o al key bob\r\n");
     assert(b->nicks["bob"].prefix == "~" && b->key == "key" && b->modes == "k");
     feed("@time=2026-12-14T20:38:22.000Z :bob!u@h PRIVMSG #auto :me_: hello\r\n");
@@ -202,6 +210,37 @@ int main(int, char** argv) {
         p.input("/plugin enable autoaway\r", 24), assert(c.on("autoaway", "enabled") && has(p.render(), "autoaway"));
         p.input("\x03", 1), p.render(), c.exec(c.home, "/plugin disable autoaway");
     }
+    // eventshidemgr
+    c.select(b), c.exec(c.home, "/plugin enable eventshidemgr"), c.exec(c.home, "/plugin set eventshidemgr names on");
+    feed(":a1!u@h JOIN #auto\r\n:a2!u@h JOIN #auto\r\n:a1!u@h PART #auto\r\n:a3!u@h NICK a4\r\n");
+    t.resize(120, 30);
+    std::string fr = t.render();
+    assert(has(fr, "⇄ 2 joined (a1, a2), 1 left (a1)") && !has(fr, "a2 (u@h) has joined") && has(c.web_buf(b, false), "\"ef\":"));
+    feed(":a5!u@h JOIN #auto\r\n:a5!u@h PRIVMSG #auto :hi\r\n:a6!u@h JOIN #auto\r\n");  // a message ends a run; a lone event stays a line
+    fr = t.render();
+    assert(has(fr, "a6 has joined") || has(fr, "a6"));
+    t.input("\x1b" "e", 2), assert(has(t.render(), "a2 (u@h) has joined"));
+    t.input("\x1b" "e", 2), c.exec(c.home, "/plugin disable eventshidemgr"), assert(!has(c.web_buf(b, false), "\"ef\":"));
+
+    // dropzone
+    std::vector<Upload> ups;
+    c.upload = [&](Upload&& u) { ups.push_back(std::move(u)); };
+    assert(!c.drop_check(b->id, 10).empty());  // off
+    c.exec(c.home, "/plugin enable dropzone");
+    assert(has(c.web_buf(b, false), "\"drop\":1") && !has(c.web_buf(c.home, false), "\"drop\""));
+    assert(c.drop_check(b->id, 0) != "" && c.drop_check(b->id, 6 << 20) != "" && c.drop_check(c.home->id, 10) != "" && c.drop_check(b->id, 10) == "");
+    c.drop_take(b->id, "a\"b\r\n.png", std::string(2048, 'x'));
+    assert(ups.size() == 1 && ups[0].name == "ab.png" && ups[0].services == "litterbox uguu" && c.drop_check(b->id, 10) != "");  // one at a time
+    Upload up = ups[0];
+    up.url = "https://litter.catbox.moe/x.png", up.host = "litterbox";
+    clock += 60000, c.take(s), c.uploaded(up);
+    assert(has(b->lines.back().text, "https://litter.catbox.moe/x.png") && c.take(s).empty());  // only shown
+    c.exec(c.home, "/plugin set dropzone action send"), c.drop_take(b->id, "b.png", "x"), up.name = "b.png", c.uploaded(up);
+    assert(all(c.take(s)) == "PRIVMSG #auto :https://litter.catbox.moe/x.png\r\n");
+    up.url.clear(), up.err = "refused", c.drop_take(b->id, "c", "x"), c.uploaded(up), assert(b->lines.back().kind == LK::ERROR);
+    c.exec(c.home, "/plugin set dropzone service imgur"), assert(c.home->lines.back().kind == LK::ERROR);
+    c.exec(c.home, "/plugin disable dropzone");
+
     // logs: only with a card
     c.exec(c.home, "/log on"), assert(c.home->lines.back().kind == LK::ERROR && !c.on("general", "log"));
     for (const char* x : {"/set sd.pins 1,2", "/set sd.pins 1,2,2", "/set sd.pins 1,2,99", "/set sd.pins a,b,c"}) c.exec(c.home, x), assert(c.home->lines.back().kind == LK::ERROR);
