@@ -31,7 +31,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"whois", "nick", "Who someone is", "w"},
     {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
     {"backup", "passphrase", "Settings, networks and passwords in one locked file (SD card, or https://<board>/backup.isebak)", ""},
-    {"keys", "", "The SSH console's keys", ""},
+    {"keys", "[set|add|default action [key]]", "Every key, and change them", ""},
     {"spoiler", "text", "Send text hidden black on black: a click shows it (/reveal in the console)", ""},
     {"reveal", "[nick]", "The newest spoiler here, in the clear, for you alone", ""},
     {"sv", "[-yes]", "Your iSekur version; -yes shows it off here", ""},
@@ -1081,15 +1081,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     else if (cmd == "restore") restore_cmd(b, args);
     else if (cmd == "update") update_cmd(b, args);
     else if (cmd == "split") split_cmd(b, given == "unsplit" ? "off" : args);
-    else if (cmd == "keys") {
-        static const char* K[] = {"Tab: completes a command, nick, channel or setting; again: the next one",
-                                  "Up / Down: what you typed before · PgUp / PgDn, the mouse wheel: scroll back",
-                                  "Alt+1..9, or a click on a tab: that tab · Alt+← → or Ctrl+P / Ctrl+N: the one before, after · Alt+A: the next with news",
-                                  "Ctrl+A / Ctrl+E: start, end of the line · Ctrl+W: the word before · Ctrl+U / Ctrl+K: before, after the cursor · Ctrl+C: the whole line",
-                                  "Alt+O, or a click in it: the other /split pane · Alt+E: every join and part on its own line · Ctrl+L: draw it all again · Alt+D or /detach: leave, iSekur stays connected",
-                                  "The mouse: /set general.mouse off gives it back to the terminal"};
-        for (auto* k : K) print(b, LK::INFO, k);
-    }
+    else if (cmd == "keys") keys_cmd(b, args);
     else if (cmd == "log") {
         if (args == "on" || args == "off") return set(b, "general.log " + args);
         if (!args.empty()) return usage();

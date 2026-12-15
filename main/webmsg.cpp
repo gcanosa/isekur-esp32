@@ -99,7 +99,7 @@ std::vector<std::string> Core::web_snapshot() {
     for (auto& c : COMMANDS)
         if (std::string(c.name) != "detach") cm += std::string(cm.back() == '[' ? "" : ",") + "[" + json_str(c.name) + "," + json_str(c.usage) + "," + json_str(c.summary) + "," + json_str(c.aliases) + "]";
     v.push_back(cm + "]}");
-    v.push_back("{\"t\":\"keys\",\"map\":{},\"off\":[]}");
+    v.push_back(web_keys());
     v.push_back(web_stat());
     v.push_back("{\"t\":\"active\",\"buf\":" + num(active->id) + "}");
     auto lines = [&](Buffer* b) { v.push_back(web_lines(b, "lines", b->lines.size() - std::min(b->lines.size(), PAGE), b->lines.size())); };

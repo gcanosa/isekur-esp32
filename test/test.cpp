@@ -106,22 +106,49 @@ int main(int, char** argv) {
         Buffer* first = c.bufs[0].get();
         t.input("\x1b[<0;3;2M", 9), assert(c.active == first);
         t.input("\x1b[<0;3;2m", 9), c.select(b);
-        t.input("/upd\x0c", 5), assert(has(t.render(), "/update [status"));
-        t.input("\x15/set general.mo\x0c", 17), assert(has(t.render(), "general.mouse = on"));
+        t.input("/upd", 4), t.resize(100, 30), assert(has(t.render(), "/update [status"));
+        t.input("\x15/set general.mo", 16), t.resize(100, 30), assert(has(t.render(), "general.mouse = on"));
         t.input("\t", 1), t.input("off\r", 4), assert(!c.on("general", "mouse") && has(t.render(), "\x1b[?1000l"));
         t.input("\x1b[<0;3;2M", 9);  // the terminal's own now: ignored all the same
-        c.exec(b, "/set general.mouse on"), c.exec(b, "/keys"), assert(has(b->lines.back().text, "general.mouse off"));
+        c.exec(b, "/set general.mouse on");
+        size_t from = b->lines.size();
+        c.exec(b, "/keys");
+        std::string kl;
+        for (size_t i = from; i < b->lines.size(); i++) kl += b->lines[i].text + "\n";
+        assert(has(kl, "general.mouse off") && has(kl, "Ctrl+N / Alt+↓  next tab  [next_tab]"));
+    }
+    {  // keys: the full iSekur's keymap, /keys set|add|default, two-key combos, the webchat's copy
+        c.select(b);
+        Buffer* was = c.active;
+        t.input("\x0e", 1), assert(c.active != was);  // Ctrl+N
+        t.input("\x10", 1), assert(c.active == was);  // Ctrl+P
+        t.input("\x1b[1;3C", 6), assert(c.active->type == BT::STATUS || !c.active->srv);  // Alt+Right: a server or the console
+        c.select(b);
+        c.exec(b, "/keys set close_tab M-q"), assert(c.keymap()["M-q"] == "close_tab" && !c.keymap().count("C-w"));
+        assert(has(c.web_keys(), "\"M-q\":\"close_tab\"") && has(c.web_keys(), "\"close_tab\"]"));
+        c.exec(b, "/keys add close_tab F9"), assert(!c.keymap().count("C-w") && c.keymap()["F9"] == "close_tab" && c.keymap()["M-q"] == "close_tab");
+        c.exec(b, "/keys set next_tab M-q"), assert(c.keymap()["M-q"] == "next_tab" && c.opt("keys", "close_tab") == "F9");  // taken from close_tab
+        c.exec(b, "/keys default close_tab"), c.exec(b, "/keys add close_tab F9"), assert(c.keymap()["C-w"] == "close_tab" && c.keymap()["F9"] == "close_tab");  // add to the defaults
+        c.exec(b, "/keys default close_tab"), c.exec(b, "/keys default next_tab"), assert(!c.cfg.count("keys") || c.cfg["keys"].empty());
+        c.exec(b, "/keys set next_tab q"), assert(has(b->lines.back().text, "can't be bound on its own"));
+        c.exec(b, "/keys set nope M-q"), assert(has(b->lines.back().text, "No action nope"));
+        c.exec(b, "/keys set next_tab C-b>n"), was = c.active;
+        t.input("\x02n", 2), assert(c.active != was);  // Ctrl+B then N
+        c.select(b), t.input("\x02x", 2), t.resize(100, 30), assert(c.active == b && has(t.render(), "Ctrl+B then X isn't bound"));
+        c.exec(b, "/keys default next_tab");
+        t.input("\x15" "a\x02" "b", 4), t.resize(100, 30), assert(has(t.render(), "a\xe2\x90\x82" "b"));  // Ctrl+B in the line: bold, shown as ␂
+        t.input("\x15", 1);
     }
     {  // /split: two panes, Alt+O swaps, picking the other's tab swaps, closing it unsplits
         Buffer* home = c.home;
         c.select(b), c.exec(b, "/split 1"), assert(c.split_buf == home);
-        t.input("\x0c", 1);
+        t.resize(100, 30);
         std::string o = t.render();
         assert(has(o, "│") && has(o, "iSekur"));
         t.input("\x1b" "o", 2), assert(c.active == home && c.split_buf == b);
         c.select(b), assert(c.split_buf == home);
         c.exec(b, "/split stack"), assert(c.split_mode == 2 && c.split_buf == home);
-        t.input("\x0c", 1), t.render();
+        t.resize(100, 30), t.render();
         c.exec(b, "/split #auto"), assert(c.home->lines.size() && has(b->lines.back().text, "tab you're in"));
         c.exec(b, "/unsplit"), assert(!c.split_buf && has(b->lines.back().text, "Split closed"));
         c.exec(b, "/split nope"), assert(has(b->lines.back().text, "No tab nope"));
@@ -129,7 +156,7 @@ int main(int, char** argv) {
         Buffer* q = c.open(s, BT::QUERY, "zed");
         c.exec(b, "/split zed"), assert(c.split_buf == q);
         c.close(q), assert(!c.split_buf);
-        t.input("\x0c", 1), t.render();
+        t.resize(100, 30), t.render();
     }
     t.input("\x1b[200~a\nb\x1b[201~", 15);
     assert(c.take(s).empty());  // a paste waits for Enter

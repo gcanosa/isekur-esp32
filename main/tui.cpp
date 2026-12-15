@@ -229,8 +229,9 @@ std::string Tui::render() {
         return "\x1b[?25l" + flush(full);
     }
     std::string now = fmt_time(time(nullptr), "%H:%M"), pre;
-    if (bool m = c.on("general", "mouse"); m != mouse) mouse = m, pre = m ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l";  // clicks and the wheel, as SGR reports
+    if (bool m = c.on("general", "mouse") && !mouse_off; m != mouse) mouse = m, pre = m ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l";  // clicks and the wheel, as SGR reports
     if (std::string cs = c.opt("general", "cursor"); cs != cursor_was) cursor_was = cs, pre += cs == "block" ? "\x1b[2 q" : "\x1b[1 q";  // DECSCUSR
+    if (!osc.empty()) pre += osc, osc.clear();
     if (c.bells != bells_seen) {  // bell_notifications: most terminals flash, bounce or beep
         bells_seen = c.bells;
         if (c.on("general", "bell_notifications")) pre += "\a";
@@ -248,18 +249,18 @@ std::string Tui::render() {
     g.assign((size_t)w * h, {' ', def});
     bool page_tab = b->name == "*guide" && !b->srv;
     std::string pos = c.opt("general", "tab_bar_position");
-    bool top_bar = pos == "top" && !page_tab;
-    int side = w >= 60 && !page_tab && !top_bar ? std::clamp(atoi(lay("tab_bar_width", "20").c_str()), 10, std::min(60, w / 3)) : 0;
+    bool top_bar = pos == "top" && !page_tab && tabbar;
+    int side = w >= 60 && !page_tab && !top_bar && tabbar ? std::clamp(atoi(lay("tab_bar_width", "20").c_str()), 10, std::min(60, w / 3)) : 0;
     int yt = top_bar ? 2 : 1;  // the first row under the topic (and the tab row)
     int tl = pos == "right" ? 0 : side, tr = pos == "right" ? side : 0;  // the tab list's width at the left, at the right
     int lo = tl ? tl + 1 : 0, hi = w - (tr ? tr + 1 : 0);  // what is between them
     Buffer* other = c.split_buf && c.split_buf != b ? c.split_buf : nullptr;  // /split: the second pane's tab
-    int right = !other && w >= 80 && b->type == BT::CHANNEL && T.lay("nicklist", "on") != "off" ? std::clamp(atoi(lay("nicklist_width", "18").c_str()), 8, std::min(40, (hi - lo) / 3)) : 0;  // ponytail: no nicklist while split
+    int right = nicklist && !other && w >= 80 && b->type == BT::CHANNEL && T.lay("nicklist", "on") != "off" ? std::clamp(atoi(lay("nicklist_width", "18").c_str()), 8, std::min(40, (hi - lo) / 3)) : 0;  // ponytail: no nicklist while split
     bool nl_left = c.opt("general", "nicklist_side") == "left";
     int nl0 = nl_left ? lo : hi - right;  // the nick list's first column: its names after the │ (right), before it (left)
 
     fill(0, 0, w, top);
-    put(1, 0, w, b->srv ? b->name + (b->topic.empty() ? "" : "  " + b->topic) : "iSekur " ISEKUR_VERSION, top);
+    put(1, 0, w, b->srv ? b->name + (b->topic.empty() || !topicbar ? "" : "  " + b->topic) : "iSekur " ISEKUR_VERSION, top);
 
     tabs_w = 0, top_tabs.clear();
     tab_rows.clear();  // the tabs shown: a /fold'ed network's channels aren't
@@ -407,6 +408,7 @@ std::string Tui::render() {
         }
     }
     if (bottom >= 0) put(std::max(sx + 2, w - 24), h - 2, w, "scrolled back · PgDn", over(T.get("status_hi"), stat));
+    if (!flash.empty()) put(std::max(sx + 2, w - 2 - (int)flash.size()), h - 2, w, flash, over(T.get("status_hi"), stat));
 
     // the input line, scrolled sideways so the cursor shows
     Style in = T.get("input");
@@ -422,7 +424,9 @@ std::string Tui::render() {
     while (!asked && from < cur && width(from, cur) >= w - px - 1) utf8_next(line, from);
     int dots = 0;
     for (size_t i = 0; asked && i < line.size(); i++) dots += ((unsigned char)line[i] & 0xc0) != 0x80;
-    put(px, h - 1, w, asked ? std::string(std::min(dots, std::max(0, w - px - 1)), '*') : line.substr(from), in);
+    std::string vis;  // Ctrl+B and the other format codes: as ␂, one column each, like width() counts them
+    for (size_t i = from; !asked && i < line.size(); i++) if ((unsigned char)line[i] < 0x20) utf8_put(vis, 0x2400 + (unsigned char)line[i]); else vis += line[i];
+    put(px, h - 1, w, asked ? std::string(std::min(dots, std::max(0, w - px - 1)), '*') : vis, in);
     int cx = std::min(w - 1, px + (asked ? dots : width(from, cur))), cy = h - 1;
     if (!dlg && !asked) {  // live suggestions while a command, or /set's setting, is being typed: Tab completes
         auto sg = suggest();
@@ -446,6 +450,7 @@ void Tui::input(const char* d, size_t n) {
     if (asleep) return;  // that key only woke it
     std::string was = line;
     Buffer* at = c.active;
+    flash.clear();
     for (size_t i = 0; i < n; i++) {
         char ch = d[i];
         if (dlg && esc.empty() && ch != 0x1b && saved.empty() && (unsigned char)ch < 0x80) { dialog(std::string(1, ch)); continue; }
@@ -495,6 +500,7 @@ void Tui::scroll(int d) {
     bottom = at >= b->added - 1 ? -1 : std::max(at, first);
 }
 
+static std::string spec_of(const std::string& s);
 void Tui::sequence(const std::string& s) {
     if (!pasted.empty() && s.rfind("[<", 0) != 0) return key(0);  // any key but y: back to edit
     auto left = [&] { if (cur) do cur--; while (cur && ((unsigned char)line[cur] & 0xc0) == 0x80); };
@@ -513,6 +519,8 @@ void Tui::sequence(const std::string& s) {
     if (s == "[200~") paste = true;
     else if (s == "[201~") paste = false;
     else if (paste) return;
+    else if (bound(spec_of(s))) return;
+    else if (s == "\x7f" || s == "\b") { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); }  // Alt+Backspace: the word before
     else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // history
         size_t to = s[1] == 'A' ? std::min(hist_at + 1, hist.size()) : hist_at ? hist_at - 1 : 0;
         if (to == hist_at) return;
@@ -521,21 +529,95 @@ void Tui::sequence(const std::string& s) {
     } else if ((s == "[C" || s == "OC" || s == "[D" || s == "OD") && line.empty() && c.active->name == "*guide" && !c.active->srv) c.exec(c.active, s.back() == 'C' ? "/guide next" : "/guide prev");
     else if (s == "[C" || s == "OC") right();
     else if (s == "[D" || s == "OD") left();
-    else if (s == "[H" || s == "OH" || s == "[1~") cur = 0;
-    else if (s == "[F" || s == "OF" || s == "[4~") cur = line.size();
+    else if (s == "[H" || s == "OH" || s == "[1~" || s == "[7~") cur = 0;
+    else if (s == "[F" || s == "OF" || s == "[4~" || s == "[8~") cur = line.size();
     else if (s == "[3~") { size_t a = cur; right(); line.erase(a, cur - a), cur = a; }
-    else if (s == "[5~") scroll(-1);
-    else if (s == "[6~") scroll(1);
-    else if (s == "[1;3C" || s == "[1;5C" || s == "n") step(1);   // Alt or Ctrl + arrow
-    else if (s == "[1;3D" || s == "[1;5D" || s == "p") step(-1);
-    else if (s == "d") quit = true;
-    else if (s == "o") swap_panes();
-    else if (s == "e") unfold = !unfold;
-    else if (s == "a") {  // the next tab with something for you
-        Buffer* to = nullptr;
-        for (auto& b : c.bufs) if (b->activity && (!to || b->activity > to->activity)) to = b.get();
-        if (to) c.select(to);
-    } else if (s.size() == 1 && s[0] >= '1' && s[0] <= '9' && (size_t)(s[0] - '1') < c.bufs.size()) c.select(c.bufs[s[0] - '1'].get());
+}
+
+// the keymap's name for what came after an Esc: "[1;3C" -> "M-Right", "[15~" -> "F5", "x" (Alt+X) -> "M-x"; "" none
+static std::string spec_of(const std::string& s) {
+    if (s.empty()) return "";
+    if (s[0] != '[' && s[0] != 'O') {  // Alt and a key
+        unsigned char k = s[0];
+        if (s.size() == 1 && (k == 0x7f || k == 8)) return "M-Backspace";
+        if (s.size() == 1 && k >= 1 && k <= 26 && k != 9 && k != 10 && k != 13) return std::string("M-C-") + (char)('a' + k - 1);
+        return k >= 0x20 ? "M-" + s : "";
+    }
+    if (s.size() < 2) return "";
+    char f = s.back();
+    int p1 = 0, p2 = 0;
+    if (s[0] == '[') sscanf(s.c_str() + 1, "%d;%d", &p1, &p2);
+    int m = p2 > 1 ? p2 - 1 : 0;  // 1 Shift, 2 Alt, 4 Ctrl, 8 Cmd
+    std::string pre = std::string(m & 8 ? "D-" : "") + (m & 2 ? "M-" : "");
+    static const char* AR[] = {"Up", "Down", "Right", "Left"};
+    if (f >= 'A' && f <= 'D') return pre + (m & 4 ? "C-" : "") + (m & 1 ? "S-" : "") + AR[f - 'A'];
+    if (f >= 'P' && f <= 'S') return pre + "F" + std::to_string(f - 'P' + 1);
+    if (f == 'H') return pre + "Home";
+    if (f == 'F') return pre + "End";
+    if (f != '~') return "";
+    switch (p1) {
+    case 1: case 7: return pre + "Home";
+    case 4: case 8: return pre + "End";
+    case 2: return pre + "Insert";
+    case 3: return pre + "Delete";
+    case 5: return pre + "PgUp";
+    case 6: return pre + "PgDn";
+    }
+    static const int FK[] = {11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24};  // F1..F12
+    for (int i = 0; i < 12; i++) if (p1 == FK[i]) return pre + "F" + std::to_string(i + 1);
+    return "";
+}
+
+// a key's action from the keymap, or the first of two keys: true if it was taken
+bool Tui::bound(const std::string& sp) {
+    if (sp.empty() && chord.empty()) return false;
+    auto km = c.keymap();
+    if (!chord.empty()) {  // the second key: bound or not, it's taken
+        std::string two = chord + ">" + sp;
+        chord.clear();
+        if (auto it = km.find(two); it != km.end()) action(it->second);
+        else flash = key_label(two) + " isn't bound";
+        return true;
+    }
+    for (auto& [k, a] : km) if (chord_split(k).first == sp && !chord_split(k).second.empty()) { chord = sp; return true; }
+    auto it = km.find(sp);
+    return it != km.end() && action(it->second);
+}
+
+bool Tui::action(const std::string& a) {
+    int n = 0, sz = (int)c.bufs.size();
+    while (n < sz && c.bufs[n].get() != c.active) n++;
+    auto at = [&](int i) { return c.bufs[((i % sz) + sz) % sz].get(); };
+    if (a.rfind("tab_", 0) == 0) { int t = atoi(a.c_str() + 4) - 1; if (t >= 0 && t < sz) c.select(at(t)); }
+    else if (a == "next_tab" || a == "prev_tab") step(a == "next_tab" ? 1 : -1);
+    else if (a == "next_active") {  // the tab with the most for you, the nearest first
+        Buffer* best = nullptr;
+        for (int i = 1; i < sz; i++) if (at(n + i)->activity > (best ? best->activity : 0)) best = at(n + i);
+        if (best) c.select(best);
+    } else if (a == "mark_all_read") { for (auto& x : c.bufs) x->activity = x->unread = 0, x->web_dirty = true; c.ver++; }
+    else if (a == "next_server" || a == "prev_server") {  // the top level: server tabs and the console
+        int d = a == "next_server" ? 1 : -1;
+        for (int i = 1; i < sz; i++) if (at(n + d * i)->type == BT::STATUS || !at(n + d * i)->srv) { c.select(at(n + d * i)); break; }
+    } else if (a == "close_tab") c.exec(c.active, "/close");
+    else if (a == "copy_input") {  // to the clipboard of the computer you ssh from (OSC 52)
+        if (line.empty()) return true;
+        size_t chars = 0;
+        for (unsigned char ch : line) chars += (ch & 0xc0) != 0x80;
+        osc = "\x1b]52;c;" + b64(line) + "\a", flash = "Copied " + std::to_string(chars) + (chars == 1 ? " character" : " characters");
+    } else if (a == "scroll_up" || a == "scroll_down") scroll(a == "scroll_up" ? -1 : 1);
+    else if (a == "toggle_nicklist") nicklist = !nicklist;
+    else if (a == "toggle_topic") topicbar = !topicbar;
+    else if (a == "toggle_tabs") tabbar = !tabbar;
+    else if (a == "toggle_events") unfold = !unfold;
+    else if (a == "toggle_mouse") {  // off: the terminal's own text selection works again (this terminal, until it closes)
+        mouse_off = !mouse_off;
+        flash = mouse_off ? "Mouse off" : "Mouse on";
+    } else if (a == "other_pane") swap_panes();
+    else if (a == "keys") c.exec(c.active, "/keys");
+    else if (a == "detach") quit = true;
+    else return false;  // the webchat's own (font_*, find_tab)
+    stale = true;
+    return true;
 }
 
 void Tui::key(uint32_t k) {
@@ -550,6 +632,15 @@ void Tui::key(uint32_t k) {
         return;
     }
     if (k != 9) comp.clear();
+    if (!chord.empty() && !paste) {  // the second of two keys: a letter, or Ctrl and one
+        std::string sp;
+        if (k >= 1 && k <= 26) sp = std::string("C-") + (char)('a' + k - 1);
+        else if (k == '\r' || k == '\n') sp = "Enter";
+        else if (k == 0x7f || k == 8) sp = "Backspace";
+        else utf8_put(sp, k);
+        bound(sp);
+        return;
+    }
     if (paste && (k == '\r' || k == '\n')) {  // a paste never sends itself: its line breaks wait in the line for Enter
         if (cur >= 3 && line.compare(cur - 3, 3, PASTE_NL) == 0) return;  // \r\n, and empty lines: one break
         if (line.size() < 16000) line.insert(cur, PASTE_NL), cur += 3;
@@ -563,19 +654,24 @@ void Tui::key(uint32_t k) {
         return;
     }
     if (paste) return;
+    if (k >= 1 && k <= 26 && k != 8 && k != 9 && k != 10 && k != 13 && bound(std::string("C-") + (char)('a' + k - 1))) return;
     switch (k) {
     case '\r': case '\n': enter_key(); break;
     case 9: complete(); break;
     case 8: case 0x7f: { size_t e = cur; sequence("[D"); line.erase(cur, e - cur); break; }
-    case 1: cur = 0; break;             // Ctrl+A
     case 5: cur = line.size(); break;   // Ctrl+E
     case 11: line.erase(cur); break;    // Ctrl+K
     case 21: line.erase(0, cur), cur = 0; break;  // Ctrl+U
-    case 23: { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); break; }  // Ctrl+W
-    case 14: step(1); break;            // Ctrl+N
-    case 16: step(-1); break;           // Ctrl+P
-    case 3: line.clear(), cur = 0; break;  // Ctrl+C
-    case 12: stale = true; break;       // Ctrl+L
+    case 3:  // Ctrl+C: the color code; on an empty line, what it isn't
+        if (line.empty()) {
+            const std::string hint = "Ctrl+C is the color key while typing: Ctrl+U clears the line; Ctrl+Z, Alt+D or /detach close this terminal (iSekur stays connected)";
+            if (c.active->lines.empty() || c.active->lines.back().text != hint) c.print(c.active, LK::INFO, hint);
+            break;
+        }
+        [[fallthrough]];
+    case 2: case 15: case 22: case 0x1d: case 0x1f:  // bold, reset, reverse, italic, underline
+        if (line.size() < 2000) line.insert(cur++, 1, (char)k);
+        break;
     }
 }
 

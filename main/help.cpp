@@ -119,7 +119,10 @@ static const std::vector<HelpInfo> HELP = {
     {"quiet", "Tabs", "Hides joins, parts, quits and mode changes here: all of them, or smart (only of people who haven't spoken lately).", "/quiet smart\n/quiet all\n/quiet off"},
     {"split", "Tabs", "Shows a second tab next to this one in the SSH console: the next tab, or the one given by number or name. side or stack sets the layout "
                       "(else it goes by the window's width). Alt+O, a click in it, or picking its tab types there.", "/split\n/split 3\n/split #linux stack\n/unsplit"},
-    {"keys", "Tabs", "The SSH console's keys.", "/keys"},
+    {"keys", "Tabs", "Every key of the SSH console, by group, each with its action in [brackets]; the webchat opens its own list (F1 or Alt+K "
+                     "there too). /keys set <action> <key> replaces the action's keys, add keeps them too, default goes back to the built-in "
+                     "ones; saved at once, for the console and the webchat. Keys are written C-b (Ctrl), M-Right (Alt), F5; C-b>d is two in a row. "
+                     "A key can't be a plain letter or arrow on its own.", "/keys\n/keys set close_tab M-q\n/keys add next_tab F8\n/keys default close_tab"},
     {"tabstats", "Tabs", "A line such as \"iSekur Stats: 12 tabs: 8 channels, 2 servers, 1 query, 1 main; 2 plugins\" for you; -yes says it here. "
                          "special counts iSekur's own tabs (*raw, *channels).", "/tabstats\n/tabstats -yes"},
     {"fold", "Tabs", "Hides this network's channels and chats in the console's tab list (and the webchat's): its tab shows +N, lit as their news. "

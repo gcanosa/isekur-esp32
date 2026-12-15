@@ -328,6 +328,9 @@ struct Core {
     int alias_depth = 0;
     bool no_log = false;  // /grep: what it prints isn't logged
     bool more_cmd(Buffer* b, const std::string& cmd, std::string args);
+    std::map<std::string, std::string> keymap() const;  // keys.cpp: "M-Right" -> "next_server", the defaults and [keys]
+    std::string web_keys() const;                        // the webchat's "keys" message
+    void keys_cmd(Buffer* b, std::string args);
     std::function<std::string(const std::string&)> sys_part;
     std::function<std::string(const std::string&)> bar_part;  // /statusbar: "up 3h12m", "cpu 4%", "mem 180K·7.6M", "temp 41°C"; "" none  // /sysinfo: the board's "cpu", "memory"...; "" = nothing to say
     bool alias_run(Buffer* b, const std::string& name, const std::string& args);
@@ -441,6 +444,8 @@ private:
 struct Key { const char *sec, *key, *def, *choices; bool secret; const char* group; const char* help = ""; };
 extern const std::vector<Key> KEYS;  // every setting; sec "server": each [server.<name>]
 std::string net_label(const Server* s);
+std::string key_label(const std::string& spec);  // "M-Right" -> "Alt+→"
+std::pair<std::string, std::string> chord_split(const std::string& spec);
 
 // ---- tui.cpp: one SSH terminal ---------------------------------------------
 struct Tui {
@@ -485,6 +490,11 @@ private:
     std::vector<int> tab_rows;       // the tabs' places in bufs, row by row (a /fold hides some)
     long long anim_at = 0;           // typing_effect: the last frame
     void step(int d);
+    // keys: the keymap's actions (Core::keymap), a two-key combo's first key while waiting for the second
+    std::string chord, osc, flash;  // osc: a copy to send (OSC 52); flash: a word on the status line until the next key
+    bool nicklist = true, topicbar = true, tabbar = true, mouse_off = false;
+    bool bound(const std::string& spec);
+    bool action(const std::string& a);
     void scroll(int d);
     int put(int x, int y, int x1, const std::string& s, Style st);
     void fill(int x, int y, int x1, Style st);
