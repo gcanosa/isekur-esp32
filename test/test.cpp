@@ -257,6 +257,69 @@ int main(int, char** argv) {
     c.exec(c.home, "/set web.port 8443"), assert(c.opt("web", "port") == "8443");
     c.exec(c.home, "/set web.port 443");
 
+    // the bouncer: a client logs in, gets #auto and its lines, and talks through the board
+    {
+        auto out = [](BncClient& x) { std::string o; for (auto& l : x.out) o += l + "\n"; x.out.clear(), x.out_bytes = 0; return o; };
+        auto nopass = std::make_shared<BncClient>();
+        c.bnc_add(nopass), c.bnc_line(*nopass, "NICK x"), c.bnc_line(*nopass, "USER u 0 * :r");
+        assert(nopass->done && !nopass->want_auth && has(out(*nopass), " 464 "));
+        auto bc = std::make_shared<BncClient>(), other = std::make_shared<BncClient>();
+        bc->ip = "1.2.3.4";
+        c.bnc_add(bc);
+        for (auto l : {"CAP LS 302", "PASS :tester/ex:pw word", "NICK x", "USER u 0 * :r"}) c.bnc_line(*bc, l);
+        assert(!bc->want_auth);  // CAP still open
+        c.bnc_line(*bc, "CAP REQ :server-time"), c.bnc_line(*bc, "CAP END");
+        assert(bc->want_auth && bc->user == "tester" && bc->net == "ex" && bc->pass == "pw word" && bc->cap_time);
+        c.bnc_login(*bc, true);
+        std::string o = out(*bc);
+        assert(bc->on && bc->pass.empty() && has(o, ":isekur 001 me_ ") && has(o, ":x NICK :me_") && has(o, ":me_!isekur@isekur JOIN #auto") && has(o, " 366 me_ #auto"));
+        assert(has(o, "@time=20") && has(o, " PRIVMSG #auto :"));  // the replay, with its times
+        for (auto l : {"PASS tester:pw", "NICK y", "USER u 0 * :r"}) c.bnc_line(*other, l);
+        c.bnc_add(other), c.bnc_login(*other, true), out(*other);
+        clock += 60000, c.take(s);
+        feed(":bob!u@h PRIVMSG #auto :hello bnc\r\n");
+        assert(out(*bc) == ":bob!u@h PRIVMSG #auto :hello bnc\n");
+        feed("@time=2026-12-15T07:00:00.000Z :bob!u@h PRIVMSG #auto :timed\r\n");
+        assert(out(*bc) == "@time=2026-12-15T07:00:00.000Z :bob!u@h PRIVMSG #auto :timed\n" && out(*other) == ":bob!u@h PRIVMSG #auto :hello bnc\n:bob!u@h PRIVMSG #auto :timed\n");
+        feed("PING :x\r\n"), assert(out(*bc).empty());  // the board's own
+        clock += 60000, c.take(s);
+        c.bnc_line(*bc, "PRIVMSG #auto :from a client"), clock += 60000;
+        assert(all(c.take(s)) == "PRIVMSG #auto :from a client\r\n" && b->lines.back().self && b->lines.back().text == "from a client");
+        assert(out(*bc).empty() && out(*other) == ":me_!isekur@isekur PRIVMSG #auto :from a client\n");  // not back to the one who said it
+        c.bnc_line(*bc, "PRIVMSG #auto :\1ACTION waves\1"), clock += 60000;
+        assert(all(c.take(s)) == "PRIVMSG #auto :\1ACTION waves\1\r\n" && b->lines.back().kind == LK::ACTION);
+        c.bnc_line(*bc, "WHOIS bob"), c.bnc_line(*bc, "PING :t"), clock += 60000;
+        assert(all(c.take(s)) == "WHOIS bob\r\n" && out(*bc) == ":isekur PONG isekur :t\n");
+        auto bad = std::make_shared<BncClient>();
+        for (auto l : {"PASS tester/nope:pw", "NICK z", "USER u 0 * :r"}) c.bnc_line(*bad, l);
+        c.bnc_add(bad), c.bnc_login(*bad, true), assert(bad->done && has(out(*bad), "No network called nope"));
+        auto wrong = std::make_shared<BncClient>();
+        for (auto l : {"PASS tester:no", "NICK w", "USER u 0 * :r"}) c.bnc_line(*wrong, l);
+        c.bnc_add(wrong), c.bnc_login(*wrong, false), assert(wrong->done && !wrong->on && has(out(*wrong), "Wrong user"));
+        // echo-message: a line shows when it comes back, and its bouncer client doesn't get it twice
+        s->caps.insert("echo-message"), out(*other), out(*bc);
+        long long had = b->added;  // lines.size() stops at the scrollback
+        c.bnc_line(*bc, "PRIVMSG #auto :echoed"), clock += 60000;
+        assert(all(c.take(s)) == "PRIVMSG #auto :echoed\r\n" && b->added == had && out(*other).empty());
+        feed(":me_!u@h PRIVMSG #auto :echoed\r\n");
+        assert(b->added == had + 1 && b->lines.back().self && out(*bc).empty() && out(*other) == ":me_!u@h PRIVMSG #auto :echoed\n");
+        feed(":me_!u@h PRIVMSG #auto :from elsewhere\r\n");  // from a client of the upstream bouncer: everyone gets it
+        assert(out(*bc) == ":me_!u@h PRIVMSG #auto :from elsewhere\n" && b->lines.back().self);
+        s->caps.erase("echo-message");
+        c.bnc_line(*bc, "QUIT :bye"), assert(bc->done);
+        for (auto& x : {bc, other, bad, nopass, wrong}) c.bnc_drop(x->id);
+        assert(c.bncs.empty());
+        c.exec(c.home, "/set bnc.port 22"), assert(c.home->lines.back().kind == LK::ERROR);
+    }
+    // self-message: what we said from a bouncer's other client goes in its chat, as ours, and gets no CTCP answer
+    feed(":me_!u@h PRIVMSG bob :said elsewhere\r\n");
+    {
+        Buffer* q = c.find(s, "bob");
+        assert(q && q->lines.back().self && q->lines.back().text == "said elsewhere" && !c.find(s, "me_"));
+        feed(":me_!u@h PRIVMSG carol :\1VERSION\1\r\n"), clock += 60000;
+        assert(c.take(s).empty());
+    }
+
     // dropzone
     std::vector<Upload> ups;
     c.upload = [&](Upload&& u) { ups.push_back(std::move(u)); };

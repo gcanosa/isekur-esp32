@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <cstring>
 
-static const size_t MAX_BUFS = 40;    // private messages can't open tabs (memory) without end
 static const size_t MAX_SERVERS = 4;  // each has a task and a TLS session
 static const size_t MAX_SENDQ = 200;
 
@@ -72,6 +71,9 @@ const std::vector<Key> KEYS = {
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
     {"general", "power_save", "off", ONOFF, false, "Board", "on: the CPU slows to 80 MHz when idle and the Wi-Fi sleeps between beacons: less power and heat, replies up to a few tenths of a second later"},
+    {"bnc", "enabled", "off", ONOFF, false, "Bouncer", "on: IRC clients (HexChat, irssi, a phone app) connect to the board, TLS on bnc.port, as PASS user/network:password"},
+    {"bnc", "port", "6697", nullptr, false, "Bouncer", "the bouncer's port (TLS only)"},
+    {"bnc", "replay", "50", nullptr, false, "Bouncer", "lines of each chat a client gets when it connects, 0 to 500"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
     {"web", "port", "443", nullptr, false, "Webchat", "the webchat's port (https); it moves at once"},
     {"ssh", "port", "22", nullptr, false, "SSH", "SSH's port; it moves at the next restart (/reboot)"},
@@ -332,14 +334,24 @@ void Core::feed(Server* s, const char* d, size_t n) {
         Msg m;
         if (!irc_parse(l, m)) continue;
         line_ts = m.tags.count("time") ? parse_server_time(m.tags["time"]) : 0;
+        // our own line back (echo-message): the bouncer client that sent it doesn't get it again
+        if ((m.cmd == "PRIVMSG" || m.cmd == "NOTICE") && !m.nick.empty() && irc_lower(m.nick) == irc_lower(s->nick)) {
+            std::string k = irc_lower(m.p(0)) + " " + m.p(1);
+            auto it = std::find_if(s->echo_wait.begin(), s->echo_wait.end(), [&](auto& e) { return e.first == k; });
+            if (it != s->echo_wait.end()) bnc_from = it->second, s->echo_wait.erase(it);
+        }
+        bnc_from_server(s, l, m);
         line(s, m);
+        bnc_from = 0;
         line_ts = 0;
     }
     s->inbuf.erase(0, at);
     if (s->inbuf.size() > 16384) s->inbuf.clear();  // no line is that long
 }
 
-static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-prefix", "away-notify"};
+// znc.in/self-message: a bouncer (ZNC, soju, iSekur's) sends what you say from its other clients
+// echo-message: ours come back from the server, as sent (soju, iSekur's bouncer, most networks): shown then, once
+static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-prefix", "away-notify", "znc.in/self-message", "echo-message"};
 
 void Core::line(Server* s, const Msg& m) {
     const std::string &c = m.cmd, sec = "server." + s->name;
@@ -465,10 +477,14 @@ void Core::message(Server* s, const Msg& m) {
     bool server = m.prefix.find('!') == std::string::npos && (m.prefix.find('.') != std::string::npos || m.prefix.empty());
     LK k = notice ? LK::NOTICE : LK::MSG;
     bool locked = !notice && e2e_in(s, to, m.nick, chan, text);
+    if (locked) bnc_relay(s, ":" + m.prefix + " " + m.cmd + " " + m.p(0) + " :" + text, m.tags.count("time") ? m.tags.at("time") : "");  // the bouncer's clients get it opened
+    // our own, said from a bouncer's other client (znc.in/self-message): in the chat it went to, as ours
+    bool self = !m.nick.empty() && irc_lower(m.nick) == irc_lower(s->nick);
     if (text.size() > 1 && text[0] == 1) {  // CTCP
         text = text.substr(1, text.find(1, 1) == std::string::npos ? std::string::npos : text.find(1, 1) - 1);
         std::string cmd = text.substr(0, text.find(' ')), arg = text.size() > cmd.size() ? text.substr(cmd.size() + 1) : "";
         if (cmd == "ACTION" && !notice) k = LK::ACTION, text = arg;
+        else if (self) return;  // our own request or reply, from another client: nothing to answer
         else if (cmd.rfind("ISEKUR-E2E", 0) == 0) { if (!notice && !locked && irc_lower(m.nick) != irc_lower(s->nick)) e2e_ctcp(s, m.nick, cmd, arg); return; }
         else {
             print(s->status, LK::INFO, "CTCP " + std::string(notice ? "reply" : "request") + " from " + m.nick + ": " + text, m.nick);
@@ -477,11 +493,12 @@ void Core::message(Server* s, const Msg& m) {
             return;
         }
     }
-    Buffer* b = server ? s->status : find(s, chan ? to : m.nick);
-    if (!b && !chan && !notice && bufs.size() < MAX_BUFS) b = open(s, BT::QUERY, m.nick);
+    std::string with = chan || self ? to : m.nick;
+    Buffer* b = server ? s->status : find(s, with);
+    if (!b && !chan && !notice && bufs.size() < MAX_BUFS && irc_lower(with) != irc_lower(s->nick)) b = open(s, BT::QUERY, with);
     if (!b) b = s->status, text = chan ? to + ": " + text : text;
     next_e2e = locked;
-    print(b, k, text, m.nick.empty() ? s->name : m.nick);
+    print(b, k, text, m.nick.empty() ? s->name : m.nick, self);
 }
 
 void Core::numeric(Server* s, const Msg& m) {
@@ -582,6 +599,12 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
         if (enc && k != LK::NOTICE) body = e2e_out(b, body);
         if (body == "+iSE2 ") return print(b, LK::ERROR, "Couldn't encrypt that: not sent");
         send(s, (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + body);
+        if (s->caps.count("echo-message")) {  // it comes back: shown and passed on then
+            s->echo_wait.push_back({irc_lower(b->name) + " " + body, bnc_from});
+            if (s->echo_wait.size() > 50) s->echo_wait.pop_front();
+            continue;
+        }
+        bnc_relay(s, ":" + s->nick + "!isekur@isekur " + (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + (k == LK::ACTION ? "\1ACTION " + p + "\1" : p));
         next_e2e = enc && k != LK::NOTICE;
         print(b, k, p, s->nick, true);
     }
@@ -892,10 +915,11 @@ void Core::set(Buffer* b, std::string args) {
     if (sec == "wifi" && k == "ap_password" && !v.empty() && (v.size() < 8 || v.size() > 63)) return err("8 to 63 characters, or empty for an open network");
     if (sec == "dropzone" && k == "service" && !v.empty())
         for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox") return err("service is one or more of: litterbox uguu catbox");
-    if (k == "port" && (sec == "web" || sec == "ssh")) {
+    if (k == "port" && (sec == "web" || sec == "ssh" || sec == "bnc")) {
         if (!number(v, 1, 65535)) return err("A port is 1 to 65535");
-        if (v == opt(sec == "web" ? "ssh" : "web", "port")) return err("SSH and the webchat need different ports");
+        for (const char* o : {"web", "ssh", "bnc"}) if (sec != o && v == opt(o, "port")) return err(std::string("That is ") + o + "'s port: each needs its own");
     }
+    if (sec == "bnc" && k == "replay" && !number(v, 0, 500)) return err("0 to 500 lines");
     if (k == "pins" && !v.empty()) {
         auto p = split(v, ',');
         std::set<long> seen;
@@ -919,6 +943,7 @@ void Core::set(Buffer* b, std::string args) {
     print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? "********" : v));
     if (sec == "web" && web_apply) web_apply();
     if (k == "power_save" && power_apply) power_apply();
+    if (sec == "bnc" && bnc_apply) bnc_apply();
 }
 
 void Core::tick() {

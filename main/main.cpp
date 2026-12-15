@@ -28,7 +28,7 @@ static const char* TAG = "isekur";
 Core core;
 static esp_netif_t* netif;
 // asked for by a command (any task), done by the main loop: its stack is in internal RAM, so it may write flash
-static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false}, do_power{true};
+static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false}, do_power{true}, do_bnc{true};
 static std::atomic<long long> wifi_retry{0};
 // the setup network: an access point of its own while there is no Wi-Fi to join
 static std::atomic<bool> sta_up{false}, ap_on{false};
@@ -370,10 +370,12 @@ extern "C" void app_main() {
     core.board_status = status;
     core.start_net = net_start;
     core.wifi_apply = [] { do_wifi = true; };
-    core.web_apply = core.login_changed = [] { do_web = true; };
+    core.web_apply = [] { do_web = true; };
+    core.login_changed = [] { do_web = do_bnc = true; };
     core.reboot = [] { do_reboot = true; };
     core.ntp_apply = [] { do_ntp = true; };
     core.power_apply = [] { do_power = true; };
+    core.bnc_apply = [] { do_bnc = true; };
     core.clock_status = clock_status;
 #if !CONFIG_ETH_USE_OPENETH
     core.wifi_scan = [](std::function<void(const std::vector<WifiNet>&)> done) {
@@ -456,6 +458,14 @@ extern "C" void app_main() {
         }
         if (do_ntp.exchange(false)) ntp_start();
         if (do_power.exchange(false)) power_set();
+        if (do_bnc.exchange(false)) {  // the bouncer: on, and only once there is a login
+            int port;
+            {
+                std::lock_guard<std::recursive_mutex> l(core.mu);
+                port = core.on("bnc", "enabled") && login ? atoi(core.opt("bnc", "port").c_str()) : 0;
+            }
+            bnc_listen(port);
+        }
         if (do_reboot) vTaskDelay(pdMS_TO_TICKS(500)), esp_restart();
         vTaskDelay(pdMS_TO_TICKS(100));
     }

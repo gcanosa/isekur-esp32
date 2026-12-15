@@ -289,7 +289,7 @@ static void on_close(httpd_handle_t, int fd) {
 }
 
 // this board's own certificate, made once. Self-signed: the browser asks the first time
-static bool certificate(std::string& crt, std::string& key) {
+bool certificate(std::string& crt, std::string& key) {
     crt = kept("web_crt"), key = kept("web_key");
     if (!crt.empty() && !key.empty()) return true;
     psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;

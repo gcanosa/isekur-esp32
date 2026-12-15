@@ -80,6 +80,16 @@ Agree on the password some other way. Lines show a 🔒. The server only sees `+
 
 A channel you join is added to its network's autojoin, and leaving it (`/part`, `/close`) removes it, so a restart rejoins where you were. `/set autojoin_sync off` stops that. `/autojoin` lists them, `/autojoin add|del [#channel [key]]` changes them, `/autojoin snap` writes what each network has open now (`snap here`: this network only).
 
+## Bouncer
+
+Other IRC clients (HexChat, irssi, WeeChat, a phone app) can use the board's connections, as with ZNC:
+
+    /set bnc.enabled on         # TLS on bnc.port (6697), with the board's own certificate
+
+In the client: the board's address, port 6697, TLS on (accept its certificate), and as the server password `user/network:password`, with the board's login and one of its networks (`/server` lists them; without `/network`, the first). A client gets that network's open channels and the last `bnc.replay` lines of each chat (50), with their times, then everything as it happens; what it says shows in the terminal and the webchat too, encrypted where `/e2e` is on. Three clients at a time; wrong passwords lock out as for SSH.
+
+The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server host port -tls -name x`, then `/set server.x.password user/network:password`. What you say from the bouncer's other clients shows here as yours.
+
 ## Logs, on an SD card
 
 Logs go only to an SD card, never the board's own flash, which would wear out and fill up. Tell the board how the card is wired, once:

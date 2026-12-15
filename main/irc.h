@@ -97,6 +97,7 @@ struct Server {
     std::map<std::string, E2E> e2e;                // irc_lower(nick) ->
     std::map<std::string, std::string> chan_e2e;   // irc_lower(#chan) -> key
     std::string inbuf;
+    std::deque<std::pair<std::string, int>> echo_wait;  // echo-message: what we sent, and the bouncer client it came from
 };
 struct CmdInfo { const char *name, *usage, *summary, *aliases; };
 extern const std::vector<CmdInfo> COMMANDS;
@@ -125,6 +126,14 @@ std::string tz_rule(const std::string& zone);  // Europe/Berlin, Berlin or a POS
 struct Plugin { const char *name, *desc; };      // iSekur's plugins that are built in here: /plugin
 extern const std::vector<Plugin> PLUGINS;
 int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 4 mode set, 5 kicked, 6 topic changed; -1 none
+inline constexpr size_t MAX_BUFS = 40;  // private messages can't open tabs (memory) without end
+struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket, all of it under Core::mu
+    int id = 0;
+    std::string ip, nick, user, pass, net;
+    bool cap_neg = false, cap_time = false, got_user = false, want_auth = false, on = false, done = false;
+    std::deque<std::string> out;  // lines for it, without \r\n
+    size_t out_bytes = 0;
+};
 struct WifiNet { std::string ssid; int rssi = 0; bool open = false; };
 struct Upload { int buf = 0; std::string name, data, services, expire; std::string url = {}, err = {}, host = {}; };  // dropzone: a file to a host; url or err come back
 bool scrypt(const std::string& pass, const std::string& salt, uint32_t N, uint32_t r, uint32_t p, std::string& out, size_t len);  // e2e.cpp
@@ -171,6 +180,17 @@ struct Core {
     void e2e_load(Server* s);
     void make_key(Server* s, const std::string& pass, const std::string& salt, std::function<void(Server*, const std::string&)> then);
     bool next_e2e = false;  // print(): the line came or goes encrypted
+    // bouncer.cpp
+    std::vector<std::shared_ptr<BncClient>> bncs;
+    int bnc_next = 1, bnc_from = 0;  // bnc_from: the client a line came from (it doesn't get it back)
+    std::function<void()> bnc_apply;
+    void bnc_line(BncClient& c, const std::string& line);
+    void bnc_login(BncClient& c, bool ok);
+    void bnc_put(BncClient& c, const std::string& line);
+    void bnc_relay(Server* s, const std::string& line, const std::string& time = "");
+    void bnc_from_server(Server* s, const std::string& raw, const Msg& m);
+    int bnc_add(std::shared_ptr<BncClient> c);
+    void bnc_drop(int id);
     bool uploading = false;
     std::string drop_check(int buf, size_t size);         // "" or why not
     void drop_take(int buf, const std::string& name, std::string&& data);
