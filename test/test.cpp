@@ -323,7 +323,22 @@ int main(int, char** argv) {
     {
         auto last = [](Buffer* x) { return x->lines.back().text; };
         clock += 60000, c.take(s);
-        c.exec(b, "/list *linux*"), assert(all(c.take(s)) == "LIST *linux*\r\n");  // unknown: to the server as typed
+        c.exec(b, "/wallops hi all"), assert(all(c.take(s)) == "WALLOPS hi all\r\n");  // unknown: to the server as typed
+        c.exec(b, "/list *linux*"), assert(all(c.take(s)) == "LIST *linux*\r\n");
+        Buffer* ch = c.find(s, "*channels");
+        assert(ch && c.active == ch);
+        feed(":x 321 me_ Channel :Users Name\r\n:x 322 me_ #small 3 :quiet here\r\n:x 322 me_ #linux 1834 :[+nt] Welcome\r\n:x 322 me_ #mid 120 :talk\r\n");
+        assert(ch->lines.size() == 1);  // nothing drawn until the 323
+        feed(":x 323 me_ :End of /LIST\r\n");
+        auto row = [&](size_t i) { std::string o; mirc_walk(ch->lines[i].text, {}, [&](uint32_t u, const Style&) { utf8_put(o, u); }); return o; };
+        assert(has(row(0), "3 channels, 1957 users") && has(row(2), "#linux") && has(row(3), "#mid") && has(row(4), "#small") && ch->lines.size() == 6);
+        c.exec(ch, "/list sort name"), assert(has(row(2), "#linux") && has(row(3), "#mid") && has(row(4), "#small") && has(row(1), "Channel \u25BC"));
+        c.exec(ch, "/list sort name"), assert(has(row(2), "#small"));  // again: reversed
+        c.exec(ch, "talk"), assert(ch->lines.size() == 4 && has(row(2), "#mid") && has(row(0), "matching") && c.take(s).empty());  // typed: a filter
+        c.exec(ch, "/list filter"), assert(ch->lines.size() == 6);
+        for (int i = 0; i < 3500; i++) feed(":x 322 me_ #c" + std::to_string(i) + " " + std::to_string(i) + " :t\r\n");
+        feed(":x 323 me_ :End\r\n");
+        assert(s->list.size() <= 3000 && s->list_seen == 3500 && has(row(0), "kept") && has(row(2), "#c3499") && ch->lines.size() <= 1000);
         c.exec(c.home, "/oper x y"), assert(c.home->lines.back().kind == LK::ERROR && c.take(s).empty());
         c.exec(b, "/ignore troll"), assert(c.opt("server.ex", "ignore") == "troll!*@*");
         feed(":troll!u@h PRIVMSG #auto :spam\r\n"), assert(last(b) != "spam");

@@ -104,6 +104,12 @@ struct Server {
     long long ison_at = 0;                      // notify without MONITOR: the last ISON
     std::set<std::string> online;               // notify: irc_lower nicks seen online
     int raw_id = 0;                             // /rawlog: its tab
+    struct ListEntry { std::string chan; int users; std::string topic; };
+    std::vector<ListEntry> list;  // /list: the 322s, kept after the 323 so sort and filter redraw them
+    size_t list_seen = 0;         // how many came, the ones dropped (past LIST_MAX) too
+    bool listing = false, list_rev = false;
+    char list_sort = 'u';         // 'u' users, 'n' name
+    std::string list_filter;
 };
 struct TempBan { std::string net, chan, mask; time_t at; };
 struct Rotate { std::string net, chan; std::vector<std::string> topics; int every; size_t i; long long next; };
@@ -240,6 +246,7 @@ struct Core {
     void notify_seen(Server* s, const std::string& nicks, bool on, bool all);
     void chan_timers();
     void raw_show(Server* s, const char* dir, std::string l);
+    void list_table(Server* s);
     void plugin_cmd(Buffer* b, std::string args);
     Panel panel(const std::string& plugin);
     std::string plugins_json(Buffer* b);

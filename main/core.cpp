@@ -53,6 +53,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"detach", "", "Close this terminal; iSekur stays connected (Alt+D)", "exit"},
     {"quit", "[message]", "Disconnect from every network", ""},
     {"servers", "", "Your networks and how they are", ""},
+    {"list", "[*mask*] | sort name|users | filter [text]", "The network's channels, in a table of their own (*channels)", ""},
     {"perform", "[/command && /command]", "Commands run when this network connects", ""},
     {"autoconnect", "[on|off]", "Connect this network when the board starts", ""},
     {"cycle", "", "Leave this channel and join it again", ""},
@@ -628,8 +629,23 @@ void Core::numeric(Server* s, const Msg& m) {
     case 903: send(s, "CAP END"); break;
     }
     // what's left is text: an error or a whois goes where you're looking, the rest to the network's tab
-    if (n >= 321 && n <= 323) b = nullptr;  // /list: where you typed it, not in the channel it names
-    bool here = n >= 400 || (n >= 301 && n <= 323) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
+    if (n == 321) { s->list.clear(), s->list_seen = 0, s->listing = true; return; }
+    if (n == 322) {
+        if (!s->listing) s->list.clear(), s->list_seen = 0, s->listing = true;  // some servers send no 321
+        s->list_seen++;
+        // ponytail: a big network (50k channels) is cut to the busiest: at LIST_MAX the quieter half goes, topics to 160 bytes
+        constexpr size_t LIST_MAX = 3000;
+        if (s->list.size() >= LIST_MAX) {
+            std::nth_element(s->list.begin(), s->list.begin() + LIST_MAX / 2, s->list.end(), [](auto& a, auto& z) { return a.users > z.users; });
+            s->list.resize(LIST_MAX / 2);
+        }
+        std::string t = m.p(3);
+        if (t.size() > 160) { t.resize(160); while (!t.empty() && ((unsigned char)t.back() & 0xc0) == 0x80) t.pop_back(); if (!t.empty() && (unsigned char)t.back() >= 0xc0) t.pop_back(); t += "…"; }
+        s->list.push_back({m.p(1), atoi(m.p(2).c_str()), t});
+        return;
+    }
+    if (n == 323) { s->listing = false, list_table(s); return; }
+    bool here = n >= 400 || (n >= 301 && n <= 319) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
     print(b ? b : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
 }
 
@@ -670,7 +686,13 @@ void Core::exec(Buffer* b, const std::string& text) {
         std::string t = l;
         while (!t.empty() && t.back() == '\r') t.pop_back();
         if (t.empty() || !(b = by_id(id))) continue;
-        if (t[0] != '/' || t.rfind("//", 0) == 0) { say(b, t[0] == '/' ? t.substr(1) : t, LK::MSG); continue; }
+        if (t[0] != '/' || t.rfind("//", 0) == 0) {
+            std::string said = t[0] == '/' ? t.substr(1) : t;
+            if (b->srv && b->name == "*channels") command(b, "list", "filter " + said);  // typed here: a filter
+            else if (b->srv && b->name == "*raw") command(b, "raw", said);           // typed here: sent as it is
+            else say(b, said, LK::MSG);
+            continue;
+        }
         std::string args = t.substr(1), cmd;
         size_t sp = args.find(' ');
         cmd = args.substr(0, sp), args = sp == std::string::npos ? "" : args.substr(sp + 1);

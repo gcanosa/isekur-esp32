@@ -25,7 +25,7 @@ static std::string log_fmt(const Line& l) {
 }
 
 void Core::log_line(Buffer* b, const Line& l) {
-    if (no_log || b->name == "*raw" || log_dir.empty() || !b->srv || b->type == BT::STATUS || !on("general", "log") || l.ts < 1700000000) return;  // ponytail: lines from before the clock was set aren't logged
+    if (no_log || b->name[0] == '*' || log_dir.empty() || !b->srv || b->type == BT::STATUS || !on("general", "log") || l.ts < 1700000000) return;  // ponytail: lines from before the clock was set aren't logged
     std::string dir = log_dir + "/" + safe_name(b->srv->name);
     log_q[dir + "/" + safe_name(b->name) + "." + fmt_time(l.ts, "%Y-%m-%d") + ".log"] += log_fmt(l);
 }

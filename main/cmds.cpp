@@ -169,6 +169,32 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         if (!s || b->type == BT::STATUS) return err("sysinfo: -say needs a channel or a private chat");
         return say(b, o, LK::MSG), true;
     }
+    if (cmd == "list") {
+        if (!s) return err("Go to a network's tab first");
+        std::string a = trim(args), w = word(a);
+        if (w == "sort") {
+            if (s->list.empty()) return err("Nothing to sort: /list first");
+            if (a != "" && a != "name" && a != "users") return err("Usage: /list sort name|users");
+            char k = a.empty() ? s->list_sort : a[0];
+            s->list_rev = k == s->list_sort ? !s->list_rev : false, s->list_sort = k;
+            return list_table(s), true;
+        }
+        if (w == "filter") {
+            if (s->list.empty()) return err("Nothing to filter: /list first");
+            return s->list_filter = a, list_table(s), true;
+        }
+        if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
+        if (s->listing) return err("A list is still coming in");
+        if (bufs.size() >= MAX_BUFS && !find(s, "*channels")) return err("Too many tabs: /close some");
+        Buffer* t = open(s, BT::QUERY, "*channels");
+        t->lines.clear(), ver++;
+        if (cast) cast(web_lines(t, "lines", 0, 0));
+        select(t);
+        s->list_filter.clear();
+        print(t, LK::INFO, "Asking " + s->name + " for its channels" + (trim(args).empty() ? "" : " (" + trim(args) + ")") + "...");
+        send(s, "LIST" + (trim(args).empty() ? "" : " " + trim(args)));
+        return true;
+    }
     if (cmd == "servers") {
         if (servers.empty()) return info("No networks: /server host [port] [-tls]");
         static const char* ST[] = {"disconnected", "connecting", "registering", "connected"};
@@ -397,4 +423,62 @@ void Core::raw_show(Server* s, const char* dir, std::string l) {  // /rawlog's t
     for (const char* p : {"PASS ", "AUTHENTICATE ", "OPER ", "PRIVMSG NICKSERV :IDENTIFY", "NS IDENTIFY", "PRIVMSG NICKSERV :REGISTER"})
         if (up.rfind(p, 0) == 0) { l = l.substr(0, strlen(p)) + "***"; break; }  // a password never shows
     print(r, LK::INFO, dir + l);
+}
+
+// /list's table, busiest first (or by name, /list sort), as iSekur's *channels:
+//    #   Channel          Users  Topic
+//    1.  #linux            1834  [+nt] Welcome to ...
+void Core::list_table(Server* s) {
+    Buffer* b = open(s, BT::QUERY, "*channels");
+    b->lines.clear(), ver++;
+    if (cast) cast(web_lines(b, "lines", 0, 0));
+    auto out = [&](const std::string& t) { print(b, LK::INFO, t); };
+    auto& L = s->list;
+    bool by_name = s->list_sort == 'n', rev = s->list_rev;
+    std::sort(L.begin(), L.end(), [&](auto& a, auto& z) {
+        if (by_name) { std::string an = irc_lower(a.chan), zn = irc_lower(z.chan); return rev ? an > zn : an < zn; }
+        return a.users != z.users ? (rev ? a.users < z.users : a.users > z.users) : a.chan < z.chan;
+    });
+    std::vector<const Server::ListEntry*> V;  // the rows shown: all, or those the filter matches
+    std::string f = s->list_filter;
+    for (auto& c : f) c = (char)tolower((unsigned char)c);  // ponytail: ASCII case folding, UTF-8 matches as typed
+    for (auto& e : L) {
+        if (f.empty()) { V.push_back(&e); continue; }
+        std::string hay = e.chan + " " + e.topic;
+        for (auto& c : hay) c = (char)tolower((unsigned char)c);
+        if (hay.find(f) != std::string::npos) V.push_back(&e);
+    }
+    auto len = [](const std::string& t) { size_t n = 0; for (unsigned char ch : t) n += (ch & 0xc0) != 0x80; return n; };
+    auto pad = [&](const std::string& t, size_t w) { return t + std::string(w > len(t) ? w - len(t) : 0, ' '); };
+    auto lpad = [&](const std::string& t, size_t w) { return std::string(w > len(t) ? w - len(t) : 0, ' ') + t; };
+    long total = 0;
+    size_t nw = 7;  // "Channel"
+    for (auto* e : V) total += e->users, nw = std::max(nw, std::min<size_t>(len(e->chan), 30));
+    // the tab keeps general.scrollback lines: the rows that fit, with the header and the footer
+    size_t room = (size_t)std::clamp(atoi(opt("general", "scrollback").c_str()), 50, 1000) - 3;
+    const size_t shown = std::min(V.size(), room), rw = std::to_string(std::max<size_t>(shown, 1)).size() + 1;
+    out("\x02" "Channels on " + (s->network.empty() ? s->name : s->network) + "\x02  \x03" "14" + std::to_string(V.size()) +
+        (V.size() == 1 ? " channel, " : " channels, ") + std::to_string(total) + " users" +
+        (f.empty() ? std::string() : " matching \x0f\x02" + s->list_filter + "\x0f\x03" "14 (of " + std::to_string(L.size()) + ")") +
+        (s->list_seen > L.size() ? "\x03" "14, the busiest " + std::to_string(L.size()) + " of " + std::to_string(s->list_seen) + " kept" : std::string()));
+    if (V.empty()) {
+        out("\x03" "14" + std::string(f.empty() ? "Nothing matched. /list alone lists them all, /list *word* asks for some"
+                                               : "No channel or topic has that. Type another word, or /list filter alone shows all"));
+        return;
+    }
+    const char* arrow = rev ? " ▲" : " ▼";  // ▼ the usual order: users high to low, names A-Z; ▲ reversed
+    std::string head = " " + lpad("#", rw) + "  " + pad(std::string("Channel") + (by_name ? arrow : ""), nw) + "  " +
+                       lpad(std::string("Users") + (by_name ? "" : arrow), 7) + "  Topic";
+    out("\x03" "00,02\x02" + pad(head, std::max<size_t>(len(head) + 30, 72)) + "\x0f");
+    for (size_t i = 0; i < shown; i++) {
+        auto& e = *V[i];
+        const char* uc = e.users >= 1000 ? "13" : e.users >= 100 ? "08" : e.users >= 10 ? "09" : "14";  // busy ones stand out
+        std::string topic = e.topic;
+        if (size_t close = topic.find(']'); topic.rfind("[+", 0) == 0 && close != std::string::npos)  // the server's "[+nt] ", dimmed
+            topic = "\x03" "14" + topic.substr(0, close + 1) + "\x0f" + topic.substr(close + 1);
+        out(" \x03" "14" + lpad(std::to_string(i + 1) + ".", rw) + "\x0f  \x02\x03" "00" + pad(e.chan, nw) + "\x0f  \x03" + uc +
+            lpad(std::to_string(e.users), 7) + "\x0f  " + topic);
+    }
+    out("\x03" "14" + (shown < V.size() ? "The first " + std::to_string(shown) + " of " + std::to_string(V.size()) + " · " : std::string()) +
+        "/join #channel · /list sort name|users · type a word here to filter by name or topic, /list filter alone clears it");
 }
