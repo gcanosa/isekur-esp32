@@ -43,7 +43,8 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
     if (bottom >= 0 && (bottom < first || bottom >= b->added - 1)) bottom = bottom < first && !b->lines.empty() ? first : -1;
     std::string tf = c.opt("general", "timestamp");
     if (tf.empty()) tf = T.lay("timestamp", "%H:%M");
-    int nw = x1 - x < 60 ? 0 : std::clamp(atoi(T.lay("nick_width", "12").c_str()), 0, 20);
+    bool bare = !b->srv && b->name == "*guide";  // a page: no time, no nick column
+    int nw = bare || x1 - x < 60 ? 0 : std::clamp(atoi(T.lay("nick_width", "12").c_str()), 0, 20);
     int y = y1, drawn = 0;
     int ef = unfold ? 0 : c.fold_flags();
     auto folds = [&](long long n) { int k = fold_kind(b->lines[n - first]); return k >= 0 && (ef & (16 << k)) ? k : -1; };
@@ -75,7 +76,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
             lp = &run, n = m + 1;
         }
         const Line& l = *lp;
-        std::string ts = fmt_time(l.ts, tf), nick = l.nick, text = l.text;
+        std::string ts = bare ? "" : fmt_time(l.ts, tf), nick = bare ? "" : l.nick, text = l.text;
         Style ns = def, st = def;
         static const char* EL[] = {"default", "action", "notice", "join", "part", "quit", "event", "event", "event", "info", "error"};
         static const char* MARK[] = {"", "*", "", "-->", "<--", "<--", "--", "--", "--", "--", "!!"};
@@ -105,7 +106,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         std::string nk;  // cut to its column
         int nwid = 0;
         for (size_t i = 0; i < nick.size();) { uint32_t cp = utf8_next(nick, i); int cw = cp_width(cp); if (nw && nwid + cw > nw) break; utf8_put(nk, cp), nwid += cw; }
-        if (!nw) {  // narrow: the nick goes in front of the text
+        if (!nw && !bare) {  // narrow: the nick goes in front of the text
             std::vector<Cell> pre;
             for (size_t i = 0; i < nk.size();) if (uint32_t cp = utf8_next(nk, i); cp >= 0x20 && (cp < 0x7f || cp > 0x9f)) pre.push_back({cp, ns});
             pre.push_back({' ', def});
@@ -191,7 +192,7 @@ std::string Tui::render() {
     Server* s = b->srv;
     Style def = T.get("default"), tab = T.get("tabbar"), top = T.get("topic"), stat = T.get("status");
     g.assign((size_t)w * h, {' ', def});
-    int left = w >= 60 ? std::clamp(atoi(T.lay("tab_bar_width", "20").c_str()), 10, 30) : 0;
+    int left = w >= 60 && !(b->name == "*guide" && !b->srv) ? std::clamp(atoi(T.lay("tab_bar_width", "20").c_str()), 10, 30) : 0;
     Buffer* other = c.split_buf && c.split_buf != b ? c.split_buf : nullptr;  // /split: the second pane's tab
     int right = !other && w >= 80 && b->type == BT::CHANNEL && T.lay("nicklist", "on") != "off" ? std::clamp(atoi(T.lay("nicklist_width", "18").c_str()), 8, 30) : 0;  // ponytail: no nicklist while split
 
@@ -369,7 +370,8 @@ void Tui::sequence(const std::string& s) {
         if (to == hist_at) return;
         if (!hist_at) ret = line;
         hist_at = to, line = to ? hist[hist.size() - to] : ret, cur = line.size();
-    } else if (s == "[C" || s == "OC") right();
+    } else if ((s == "[C" || s == "OC" || s == "[D" || s == "OD") && line.empty() && c.active->name == "*guide" && !c.active->srv) c.exec(c.active, s.back() == 'C' ? "/guide next" : "/guide prev");
+    else if (s == "[C" || s == "OC") right();
     else if (s == "[D" || s == "OD") left();
     else if (s == "[H" || s == "OH" || s == "[1~") cur = 0;
     else if (s == "[F" || s == "OF" || s == "[4~") cur = line.size();

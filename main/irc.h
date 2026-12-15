@@ -181,6 +181,9 @@ std::string sha256(const std::string& msg);
 std::string rnd_bytes(size_t n);
 std::string backup_seal(const std::vector<std::pair<std::string, std::string>>& files, const std::string& key, const std::string& salt);
 std::string backup_salt(const std::string& in);
+bool help_has(const std::string& name);  // help.cpp: /help <name> has its details
+size_t guide_pages();
+const std::vector<const char*>& guide_page(size_t i);
 std::string ota_check(const std::string& img, const std::string& sha, std::string& version);
 bool backup_open(const std::string& in, const std::string& key, std::vector<std::pair<std::string, std::string>>& out, std::string& err);
 std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter);
@@ -227,6 +230,10 @@ struct Core {
     Buffer* split_buf = nullptr;
     int split_mode = 0;  // 0 by the width, 1 side by side, 2 one over the other
     void split_cmd(Buffer* b, const std::string& args);
+    // help.cpp
+    void help_cmd(Buffer* b, const std::string& args);
+    void guide_cmd(Buffer* b, const std::string& args);
+    size_t guide_at = 0;
     void update_got(std::string img, const std::string& sha, const std::string& from, bool force = false);  // under mu
     bool ota_busy = false, ota_force = false;
     std::function<std::string()> ota_info, ota_rollback;    // "slot ota_0, kept"; rollback: "" or why not

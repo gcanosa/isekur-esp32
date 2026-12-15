@@ -31,6 +31,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
     {"backup", "passphrase", "Settings, networks and passwords in one locked file (SD card, or https://<board>/backup.isebak)", ""},
     {"keys", "", "The SSH console's keys", ""},
+    {"guide", "[next|prev|N|on|off]", "The first steps, a page at a time", ""},
     {"split", "[side|stack] [N|name|off]", "Two tabs at once in the SSH console; Alt+O or a click switches", "unsplit"},
     {"update", "[status | now | force | rollback | https://...bin]", "A new firmware from update.url or https://<board>/update, checked, with a way back", ""},
     {"restore", "passphrase [file.isebak]", "Put a backup back (this board's or iSekur's) and start again", ""},
@@ -112,6 +113,7 @@ const std::vector<Key> KEYS = {
     {"general", "scrollback", "300", nullptr, false, "Look"},
     {"general", "ntp_server", "pool.ntp.org", nullptr, false, "Board"},
     {"general", "autojoin_sync", "on", ONOFF, false, "Channels", "a channel you join goes in the network's autojoin, one you /part or /close comes out"},
+    {"general", "show_guide", "on", ONOFF, false, "Console", "the first steps (/guide) open at the first start, while no network is set"},
     {"general", "mouse", "on", ONOFF, false, "Console", "the mouse in the SSH console: a click opens a tab, the wheel scrolls (Shift+drag still selects text)"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
@@ -220,7 +222,9 @@ void Core::init(const Ini& c) {
         }
         print(home, LK::INFO, line);
     }
-    print(home, LK::INFO, "iSekur v" ISEKUR_VERSION " on an ESP32-S3. /help lists the commands.");
+    print(home, LK::INFO, "iSekur v" ISEKUR_VERSION " on an ESP32-S3. /help lists the commands. New here? /guide");
+    bool none = std::none_of(cfg.begin(), cfg.end(), [](auto& x) { return x.first.rfind("server.", 0) == 0; });
+    if (none && on("general", "show_guide")) guide_cmd(home, "1");  // the first start: the first steps are what you see
     for (auto& [sec, kv] : cfg)
         if (sec.rfind("server.", 0) == 0)
             if (Server* s = add_server(sec.substr(7))) s->want = on(sec, "autoconnect") && !opt(sec, "host").empty();
@@ -961,12 +965,9 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         for (auto& x : servers) print(b, LK::INFO, x->name + ": " + (x->state == SS::CONNECTED ? "connected as " + x->nick + ", lag " + std::to_string(x->lag_ms) + " ms" : x->want ? "connecting" : "disconnected"));
     } else if (cmd == "reboot") { if (reboot) reboot(); }
     else if (cmd == "detach") err("That is for the SSH terminal");
-    else if (cmd == "help") {
-        std::string n = word(args);
-        for (auto& c : COMMANDS)
-            if (n.empty() || n == c.name) print(b, LK::INFO, "\2/" + std::string(c.name) + "\2 " + c.usage + (*c.usage ? "  " : " ") + "· " + c.summary);
-        if (n.empty()) print(b, LK::INFO, "Any other /command goes to the server as typed (/list, /oper, /kill...). // sends a line that starts with /");
-    } else more_cmd(b, cmd, args);
+    else if (cmd == "help") help_cmd(b, args);
+    else if (cmd == "guide") guide_cmd(b, args);
+    else more_cmd(b, cmd, args);
 }
 
 void Core::server_cmd(Buffer* b, std::string args) {

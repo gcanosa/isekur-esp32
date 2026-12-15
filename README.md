@@ -84,6 +84,8 @@ A channel you join is added to its network's autojoin, and leaving it (`/part`, 
 
 While you type a command its usage shows above the line (with `/set `, the settings and their values); Tab completes it. The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys.
 
+`/help` lists every command by group; `/help <command>` explains it, with examples. `/guide` is the first steps, page by page (Left and Right turn them); it opens by itself at the first start, until a network is added or `/guide off`.
+
 `/split` shows a second tab next to the one you're in (the next tab, or `/split 3`, `/split #chan`): side by side on a wide window, one over the other on a narrow one (`/split side`, `/split stack`). Alt+O or a click in the other pane types there; `/unsplit` closes it.
 
 ## More commands

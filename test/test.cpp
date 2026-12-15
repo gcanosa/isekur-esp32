@@ -628,6 +628,32 @@ int main(int, char** argv) {
     // the card taken out: what is waiting fails, logging stops, nothing else breaks
     rmdir(cdir.c_str());
     std::string gone = std::string(card) + "/nope/logs";
+    // /help: every command has its details; /help <cmd> shows them and its examples; /guide's pages fit 80x24
+    {
+        for (auto& k : COMMANDS) if (!help_has(k.name)) fprintf(stderr, "no help for /%s\n", k.name), assert(false);
+        c.exec(c.home, "/help kb");
+        size_t n = c.home->lines.size();
+        assert(has(c.home->lines[n - 1].text, "Also: /kb") && has(c.home->lines[n - 2].text, "/kb troll bye"));
+        c.exec(c.home, "/help"), assert(has(c.home->lines.back().text, "/guide"));
+        c.exec(c.home, "/help nosuch"), assert(c.home->lines.back().kind == LK::ERROR);
+        for (size_t p = 0; p < guide_pages(); p++) {
+            assert(guide_page(p).size() <= 24 - 6);  // title, lines, a blank, the footer, under the topic, status and input rows
+            for (auto* l : guide_page(p)) {
+                std::string s = l;
+                int w = 0;
+                for (size_t i = 0; i < s.size();) w += cp_width(utf8_next(s, i));
+                if (w > 78) fprintf(stderr, "guide page %zu: %d columns: %s\n", p + 1, w, l), assert(false);
+            }
+        }
+        Buffer* was = c.active;
+        c.exec(c.home, "/guide 2"), assert(c.active->name == "*guide" && has(c.active->lines.front().text, "Connect to a network"));
+        Tui g(c);
+        g.resize(80, 24), g.render();
+        g.input("\x1b[C", 3), assert(has(c.active->lines.front().text, "Channels"));
+        g.input("\x1b[D", 3), g.input("\x1b[D", 3), assert(has(c.active->lines.front().text, "Welcome"));
+        c.exec(c.active, "/guide off"), assert(!c.on("general", "show_guide"));
+        c.close(c.active), c.select(was);
+    }
     // /update: the image checked before anything is written
     {
         std::string img(4096, '\0'), v;

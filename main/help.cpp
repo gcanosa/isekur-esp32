@@ -1,0 +1,310 @@
+// /help: the list by group, /help <command> with details and examples; /guide: the first steps, a page at a time in *guide.
+// The text is const, so it stays in flash. test.cpp checks that every command in COMMANDS has its entry here.
+#include <algorithm>
+#include <cstring>
+#include "irc.h"
+
+#define B "\x02"
+#define R "\x0f"
+#define C_GROUP "\x02\x03" "08"
+#define C_CMD "\x03" "11"
+#define C_EX "\x03" "09"
+#define C_DIM "\x03" "14"
+
+struct HelpInfo { const char *name, *group, *details, *examples; };  // examples: one per line
+
+static const std::vector<HelpInfo> HELP = {
+    // ---- Chat
+    {"msg", "Chat", "Sends text to a nick or a channel without going to its tab. A private chat opens for a nick.", "/msg bob see you at 8\n/msg #help is anyone here?"},
+    {"query", "Chat", "Opens a private chat tab with that nick, and sends the text if there is some.", "/query alice\n/query alice hi there"},
+    {"me", "Chat", "An action: shown as \"* you waves\".", "/me waves"},
+    {"notice", "Chat", "A notice: it never opens a chat on the other side, and bots never answer one.", "/notice bob the build is done"},
+    {"reply", "Chat", "Answers the last message in this tab, or the last one from that nick: it shows with a quote of what you answer. "
+                      "Where the server knows IRCv3 replies, other modern clients show it as an answer too.", "/reply sure\n/reply bob that was me"},
+    {"react", "Chat", "Puts an emoji on the last message here (or that nick's), where the server allows reactions; others see \"you reacted\".", "/react 👍\n/react 😂 alice"},
+    {"redact", "Chat", "Deletes your last message in this tab, for everyone, where the server allows it (IRCv3 message-redaction). The SD log keeps it.", "/redact\n/redact wrong channel"},
+    {"ctcp", "Chat", "Asks a client something: VERSION, PING (the answer says the delay), TIME, or your own.", "/ctcp bob VERSION\n/ctcp bob PING"},
+    {"e2e", "Chat", "End-to-end encryption with other iSekur users: both sides use the same password, and the server sees only scrambled text. "
+                    "In a channel everyone with the password reads it. off stops it. The key is worked out from the password (a few seconds).",
+     "/e2e bob our shared secret\n/e2e #team team password\n/e2e off bob"},
+    {"away", "Chat", "Marks you away with a message; alone, it brings you back. autoaway does it for you when nobody is attached (/plugin autoaway).", "/away lunch, back at 2\n/away"},
+    {"back", "Chat", "No longer away.", "/back"},
+    // ---- Channels
+    {"join", "Channels", "Joins a channel (the # is added if missing) and takes you to its tab. A key opens a channel that has one (+k).", "/join #isekur\n/join linux\n/join #private secretkey"},
+    {"part", "Channels", "Leaves a channel; its tab stays with what was said (/close closes it).", "/part\n/part #linux bye all"},
+    {"close", "Channels", "Closes this tab; a channel is left first.", "/close"},
+    {"cycle", "Channels", "Leaves this channel and joins it again (to get ops back from a bot, or see the topic fresh).", "/cycle"},
+    {"topic", "Channels", "Alone: shows the topic. With text: sets it (where you may).", "/topic\n/topic Release on Friday"},
+    {"names", "Channels", "Lists who is in this channel, ops first.", "/names"},
+    {"invite", "Channels", "Invites a nick to this channel, or the one given.", "/invite bob\n/invite bob #team"},
+    {"list", "Channels", "Asks the network for its channels and shows them in a *channels tab of their own: busiest first, with users and topic. "
+                         "A mask asks for fewer; sort name or users orders them (twice: the other way); filter keeps the rows with that text. "
+                         "Text typed in *channels filters it; /join takes you to one.",
+     "/list\n/list *linux*\n/list sort name\n/list filter rust"},
+    {"autojoin", "Channels", "The channels joined at every connect, kept in the settings. snap keeps the channels you are in now; add and del change the list.",
+     "/autojoin\n/autojoin add #isekur\n/autojoin del #old\n/autojoin snap"},
+    {"chanstats", "Channels", "Users, ops, halfops, voices, modes and topic of this channel.", "/chanstats"},
+    {"topicrotate", "Channels", "Changes the topic every so many minutes, through topics split by |; off stops it.", "/topicrotate 30 Welcome! | Rules: be nice | Logs at example.org\n/topicrotate off"},
+    // ---- Operators
+    {"op", "Operators", "Gives operator status (+o).", "/op bob"},
+    {"deop", "Operators", "Takes operator status (-o).", "/deop bob"},
+    {"halfop", "Operators", "Gives halfop (+h), where the network has it.", "/halfop bob"},
+    {"dehalfop", "Operators", "Takes halfop (-h).", "/dehalfop bob"},
+    {"voice", "Operators", "Gives voice (+v): they can talk in a moderated channel.", "/voice bob"},
+    {"devoice", "Operators", "Takes voice (-v).", "/devoice bob"},
+    {"kick", "Operators", "Puts someone out of the channel; they can come back.", "/kick spammer\n/kick bob calm down"},
+    {"ban", "Operators", "Bans a mask (nick!user@host, * for any part): who matches can't join.", "/ban *!*@spam.example\n/ban troll!*@*"},
+    {"unban", "Operators", "Lifts a ban.", "/unban *!*@spam.example"},
+    {"kickban", "Operators", "Bans the nick's host and kicks them.", "/kickban troll\n/kb troll bye"},
+    {"tempban", "Operators", "As /kickban, and the ban is lifted after the minutes given (while the board is on).", "/tempban troll 10 cool off"},
+    {"bans", "Operators", "The channel's ban list.", "/bans"},
+    {"mode", "Operators", "Alone: this channel's modes. Else sets modes on a channel or on yourself.", "/mode\n/mode +m\n/mode #team +k secret\n/mode mynick +i"},
+    {"massop", "Operators", "Ops everyone in the channel, a few at a time.", "/massop"},
+    {"massdeop", "Operators", "Deops everyone but you.", "/massdeop"},
+    {"massvoice", "Operators", "Voices everyone in the channel.", "/massvoice"},
+    {"massdevoice", "Operators", "Takes voice from everyone.", "/massdevoice"},
+    {"masskick", "Operators", "Kicks everyone who isn't an op or halfop. It asks first: -yes does it.", "/masskick -yes flood"},
+    {"lockdown", "Operators", "Locks the channel against a flood: +mntsi (moderated, no outside messages, topic by ops, secret, invite only).", "/lockdown"},
+    {"unlock", "Operators", "Lifts /lockdown: -mi.", "/unlock"},
+    // ---- People
+    {"nick", "People", "Changes your nick on this network; server.<name>.nick keeps it for the next connect.", "/nick coolname"},
+    {"whois", "People", "Who someone is: their host, channels, server, away and idle time.", "/whois bob"},
+    {"setname", "People", "Changes your real name without reconnecting, where the server allows it (IRCv3 setname).", "/setname Bob the Builder"},
+    {"ignore", "People", "Hides what someone says, on this network (-w: on all of them). A nick or a mask; alone, the list.", "/ignore troll\n/ignore -w *!*@spam.example\n/ignore"},
+    {"unignore", "People", "Stops ignoring.", "/unignore troll"},
+    {"notify", "People", "Tells you when a nick comes online or leaves (MONITOR where the server has it, else a look every minute).", "/notify add bob alice\n/notify del bob\n/notify"},
+    {"hilight", "People", "Words that light a line up as your nick does, on this network.", "/hilight add release\n/hilight del release\n/hilight"},
+    // ---- Networks
+    {"server", "Networks", "Adds a network and connects. -tls uses TLS (port 6697 then), -noverify accepts a self-signed certificate, -name names it, "
+                           "-nick is your nick there, -noconnect only adds it. del removes one; rename gives it another name. Its settings are server.<name>.*.",
+     "/server irc.libera.chat 6697 -tls -name libera\n/server 192.168.1.10 6667 -name home -noconnect\n/server rename libera lib\n/server del lib"},
+    {"servers", "Networks", "Your networks: connected or not, your nick, lag, and how many channels.", "/servers"},
+    {"connect", "Networks", "Connects a network (this tab's, or the one named).", "/connect\n/connect libera"},
+    {"disconnect", "Networks", "Disconnects a network; it stays in the settings.", "/disconnect libera"},
+    {"reconnect", "Networks", "Disconnects and connects again.", "/reconnect"},
+    {"quit", "Networks", "Disconnects from every network, with a message.", "/quit back soon"},
+    {"autoconnect", "Networks", "Whether this network connects when the board starts.", "/autoconnect off"},
+    {"perform", "Networks", "Commands run each time this network connects: split by &&. Alone: the list; \"\" empties it.",
+     "/perform /msg NickServ IDENTIFY secret && /mode mynick +x\n/perform\n/perform \"\""},
+    {"raw", "Networks", "Sends a line to the server as it is (any command it knows).", "/raw PRIVMSG bob :hi\n/quote MOTD"},
+    {"rawlog", "Networks", "Opens a tab with every line to and from this network as it goes (passwords hidden), to see what's wrong.", "/rawlog"},
+    {"certfp", "Networks", "The board's own certificate fingerprint. /set server.<name>.tls_cert on sends it when connecting; tell NickServ once "
+                           "(/msg NickServ CERT ADD <fingerprint>) and server.<name>.sasl_mech external logs you in with it alone.", "/certfp"},
+    // ---- Tabs and the console
+    {"win", "Tabs", "Goes to tab N (as Alt+N does).", "/win 3"},
+    {"move", "Tabs", "Moves this tab to place N in the list.", "/move 2"},
+    {"clear", "Tabs", "Empties this tab (the SD log keeps it all).", "/clear"},
+    {"grep", "Tabs", "Shows the lines with that text in this tab, or in every tab with -all.", "/grep release\n/grep -all bob"},
+    {"mute", "Tabs", "Nothing in this tab lights up or counts as news (kept for the next start).", "/mute\n/mute off"},
+    {"quiet", "Tabs", "Hides joins, parts, quits and mode changes here: all of them, or smart (only of people who haven't spoken lately).", "/quiet smart\n/quiet all\n/quiet off"},
+    {"split", "Tabs", "Shows a second tab next to this one in the SSH console: the next tab, or the one given by number or name. side or stack sets the layout "
+                      "(else it goes by the window's width). Alt+O, a click in it, or picking its tab types there.", "/split\n/split 3\n/split #linux stack\n/unsplit"},
+    {"keys", "Tabs", "The SSH console's keys.", "/keys"},
+    {"detach", "Tabs", "Closes this SSH session: iSekur stays connected on the board. Alt+D does it too.", "/detach"},
+    {"alias", "Tabs", "Your own commands. $1..$9 are the words given, $1- from the first on, $* all of them, $nick, $channel and $server what they say; "
+                      "&& runs several. Alone: the list.", "/alias hi /msg $1 hello there!\n/alias j2 /join #$1 && /msg #$1 hi all\n/alias del hi"},
+    // ---- Settings and looks
+    {"set", "Settings", "Alone: every setting, by section. A name: its value and what it does. With a value: changes it, kept at once. \"\" empties it; "
+                        "quotes keep spaces. server.<name>.* are a network's.",
+     "/set\n/set general.nick\n/set general.nick bob\n/set sysinfo.separator \" / \"\n/set server.libera.sasl_pass mypassword"},
+    {"theme", "Settings", "Alone: the themes and the one in use. A name: uses it, in the console and the webchat.", "/theme\n/theme nord"},
+    {"plugin", "Settings", "iSekur's plugins that are built in here: autoaway, preview (link previews), screensaver, twilight. Alone: a window with them; "
+                           "enable and disable switch one; set changes its settings.",
+     "/plugin\n/plugin enable autoaway\n/plugin set autoaway idle 20"},
+    {"screensaver", "Settings", "Starts a screensaver in the console and the webchat; any key ends it. /plugin screensaver starts one by itself when idle.", "/screensaver matrix\n/screensaver stars"},
+    {"twilight", "Settings", "Warmer colors at night, by the sun where you are: preview shows it now, off pauses it, auto follows the sun, a number fixes the warmth (Kelvin).",
+     "/twilight preview\n/twilight off 60\n/twilight 3400\n/twilight auto"},
+    // ---- The board
+    {"status", "Board", "The board: its address, memory, Wi-Fi, uptime and the time.", "/status"},
+    {"sysinfo", "Board", "The board on one line: host, system, CPU, load, uptime, memory, flash, SD card, Wi-Fi, temperature (or the parts named). "
+                         "-say sends it to this chat. sysinfo.parts and sysinfo.separator change it.", "/sysinfo\n/sysinfo cpu memory\n/sysinfo -say"},
+    {"wifi", "Board", "Alone: the network the board is on. scan lists those around. A name and password joins one (kept). If it can't, the board opens its own "
+                      "iSekur-XXXX network to set it up again (wifi.setup_ap).", "/wifi\n/wifi scan\n/wifi \"Home WiFi\" \"its password\""},
+    {"web", "Board", "Starts or stops the webchat (https on web.port).", "/web on\n/web off"},
+    {"login", "Board", "The user and password for SSH and the webchat (kept as a hash).", "/login admin a-long-password"},
+    {"log", "Board", "Logs channels and private chats to the SD card, only while one is in (never the board's own flash).", "/log on\n/log off"},
+    {"logs", "Board", "The webchat's window to browse and search the SD card's logs.", "/logs"},
+    {"backup", "Board", "Settings, networks, passwords and the board's certificate in one file locked with the passphrase: to the SD card's backups folder, "
+                        "and https://<board>/backup.isebak until the board restarts. The same format as iSekur's.", "/backup a passphrase I won't forget"},
+    {"restore", "Board", "Puts a backup back and restarts: the file sent to https://<board>/restore.isebak, else the SD card's newest (or the one named). "
+                         "An iSekur backup works too; the board keeps its own login and Wi-Fi when the backup has none.", "/restore a passphrase I won't forget\n/restore my passphrase isekur-20261215-101500.isebak"},
+    {"update", "Board", "A new firmware: from update.url (a release's .bin with its .sha256), or sent to https://<board>/update. The sha256, the chip and the project are checked "
+                        "before it's written to the other slot; it's kept once it has run a minute, else the board goes back. rollback goes back by hand.",
+     "/update\n/update now\n/update rollback"},
+    {"reboot", "Board", "Restarts the board; the networks connect again by themselves.", "/reboot"},
+    {"about", "Board", "About iSekur: the version, and where it comes from.", "/about"},
+    {"help", "Board", "Alone: every command, by group. A command: what it does, with examples. /guide is the first steps.", "/help\n/help join"},
+    {"guide", "Board", "The first steps, a page at a time in the *guide tab: Left and Right (with the input line empty), or /guide next, prev, a page number. "
+                       "off: it doesn't open at the first start any more.", "/guide\n/guide 3\n/guide next\n/guide off"},
+};
+
+static const HelpInfo* help_of(const std::string& n) {
+    for (auto& h : HELP) if (n == h.name) return &h;
+    return nullptr;
+}
+bool help_has(const std::string& n) { return help_of(n) != nullptr; }
+
+void Core::help_cmd(Buffer* b, const std::string& args) {
+    std::string n = irc_lower(trim(args));
+    if (!n.empty() && n[0] == '/') n = n.substr(1);
+    if (n.empty()) {
+        std::vector<std::string> groups;
+        for (auto& h : HELP) if (std::find(groups.begin(), groups.end(), h.group) == groups.end()) groups.push_back(h.group);
+        for (auto& g : groups) {
+            print(b, LK::INFO, C_GROUP + g + R);
+            for (auto& h : HELP)
+                if (g == h.group)
+                    for (auto& c : COMMANDS)
+                        if (!strcmp(c.name, h.name)) print(b, LK::INFO, "  " C_CMD "/" + std::string(c.name) + R " " + c.usage + (*c.usage ? "  " : "") + C_DIM "· " + c.summary + R);
+        }
+        print(b, LK::INFO, "/help <command> says more, with examples. Any other /command goes to the server as typed (/oper, /kill...); // sends a line that starts with /. "
+                           "New here? " C_CMD B "/guide" R);
+        return;
+    }
+    const CmdInfo* ci = nullptr;
+    for (auto& c : COMMANDS) {
+        std::string al = std::string(" ") + c.aliases + " ";
+        if (n == c.name || al.find(" " + n + " ") != std::string::npos) ci = &c;
+    }
+    if (!ci) {
+        std::string near;
+        for (auto& c : COMMANDS) if (std::string(c.name).rfind(n.substr(0, 2), 0) == 0) near += " /" + std::string(c.name);
+        return print(b, LK::ERROR, "No /" + n + " here" + (near.empty() ? ": /help lists the commands" : ". Maybe:" + near) + ". Else it goes to the server as typed");
+    }
+    print(b, LK::INFO, C_CMD B "/" + std::string(ci->name) + R " " + ci->usage);
+    print(b, LK::INFO, "  " + std::string(ci->summary));
+    if (const HelpInfo* h = help_of(ci->name)) {
+        print(b, LK::INFO, "  " + std::string(h->details));
+        for (auto& e : split(h->examples, '\n')) if (!e.empty()) print(b, LK::INFO, "    " C_EX + e + R);
+    }
+    if (*ci->aliases) print(b, LK::INFO, C_DIM "  Also: /" + std::string(ci->aliases) + R);
+}
+
+// ---- /guide ----------------------------------------------------------------------------
+// each page fits an 80x24 console (test.cpp checks it): a title, then lines of 76 columns at most
+static const std::vector<std::vector<const char*>> PAGES = {
+    {"Welcome to iSekur on the ESP32",
+     "This board is an IRC client that never sleeps: it stays on the networks for",
+     "you while you come and go, by SSH (this console) or the webchat in a browser.",
+     "Both show the same tabs, live, at the same time.",
+     "",
+     "These pages walk you through the first steps. Turn them with Left and Right",
+     "(while the input line is empty), or type /guide next and /guide prev.",
+     "",
+     "First, the nick people will see:",
+     "    /set general.nick yournick",
+     "and your real name, if you want one:",
+     "    /set general.realname Your Name"},
+    {"Connect to a network",
+     "Add a network: it connects at once, and at every start after that.",
+     "    /server irc.libera.chat 6697 -tls -name libera",
+     "",
+     "If you have an account there, the board logs in for you (SASL):",
+     "    /set server.libera.sasl_user youraccount",
+     "    /set server.libera.sasl_pass yourpassword",
+     "    /reconnect",
+     "",
+     "/servers lists your networks, /disconnect and /connect switch one off and on.",
+     "A network's tab (its name in the tab list) shows what the server says."},
+    {"Channels and talking",
+     "    /join #isekur          joins a channel and opens its tab",
+     "    /list                  every channel there, busiest first",
+     "    /autojoin snap         the channels you're in now, joined at every connect",
+     "",
+     "In a channel's tab, what you type goes to the channel. /me does an action,",
+     "/msg nick text a private message, /query nick a private chat tab.",
+     "",
+     "Tab completes nicks, channels, commands and settings. Where the server is",
+     "modern (IRCv3), /reply answers a message, /react puts an emoji on it, and",
+     "a channel's history comes back when you join."},
+    {"The console's keys",
+     "    Alt+1..9, a click        go to that tab        Alt+A  the next with news",
+     "    Alt+Left / Alt+Right     the tab before, after",
+     "    PgUp / PgDn, the wheel   scroll back           Up / Down  what you typed",
+     "    Alt+O                    the other pane of /split",
+     "    Alt+D or /detach         leave: iSekur stays connected",
+     "",
+     "While you type a command, what it takes shows above the line. /keys lists",
+     "all the keys; /set general.mouse off gives the mouse back to your terminal.",
+     "/split shows two tabs at once."},
+    {"The webchat",
+     "Open https://<the board's address> in a browser and log in with the same user",
+     "and password as SSH. It is iSekur's own webchat: tabs, nicklist, themes,",
+     "notifications, and it works on a phone too (add it to the home screen).",
+     "",
+     "The certificate is the board's own, so the browser warns once: accept it.",
+     "    /web off               switches it off      web.port moves it",
+     "",
+     "A file dropped on the chat is uploaded to a file host and its link sent",
+     "(/plugin for the built-in extras: autoaway, previews, screensaver, twilight)."},
+    {"Other IRC clients through the board",
+     "The board is a bouncer too (as ZNC): HexChat, irssi, WeeChat or a phone app",
+     "can use its connections, and see what was said while they were away.",
+     "    /set bnc.enabled on",
+     "",
+     "In the client: the board's address, port 6697, TLS on, and as server password",
+     "    youruser/libera:yourpassword",
+     "(the board's login and one of its networks). Modern clients can log in by",
+     "SASL instead, and fetch the history themselves."},
+    {"Settings and looks",
+     "    /set                   every setting, by section, with what it does",
+     "    /set general.timezone Europe/Madrid      the clock (from the network: NTP)",
+     "    /theme                 the themes          /theme nord   use one",
+     "    /plugin                autoaway, link previews, screensaver, twilight",
+     "",
+     "Everything is kept as you change it, in the board's own memory.",
+     "/alias makes commands of your own, /perform runs some at every connect,",
+     "/hilight adds words that light up as your nick does."},
+    {"The SD card, backups and updates",
+     "With an SD card in, the board can keep logs of channels and chats:",
+     "    /set sd.pins 39,38,40   (the card's pins, once)   then   /log on",
+     "The webchat's Logs window browses and searches them.",
+     "",
+     "    /backup a passphrase    settings, networks, passwords in one locked file",
+     "    /restore a passphrase   puts it back (also a desktop iSekur's backup)",
+     "    /update now             a new firmware, checked, with a way back",
+     "",
+     "Set update.url once (/update says how)."},
+    {"Safe, and when something goes wrong",
+     "Use a long password for the login: SSH and the webchat lock out wrong guesses",
+     "for a while. /e2e nick password encrypts a private chat with another iSekur.",
+     "",
+     "Nothing happens?            /rawlog shows every line to and from the server",
+     "Can't connect?              /servers says why; try -tls, or port 6667 without",
+     "The board in trouble?       /status and /sysinfo, then /reboot",
+     "Lost the Wi-Fi?             the board opens its own iSekur-XXXX network:",
+     "                            join it and open https://192.168.4.1",
+     "",
+     "/help lists every command; /help <command> explains one, with examples.",
+     "That's all: /guide off and these pages won't open at the first start again."},
+};
+size_t guide_pages() { return PAGES.size(); }
+const std::vector<const char*>& guide_page(size_t i) { return PAGES[i]; }
+
+void Core::guide_cmd(Buffer* b, const std::string& args) {
+    std::string a = irc_lower(trim(args));
+    if (a == "off" || a == "on") {
+        cfg["general"]["show_guide"] = a, save = true;
+        return print(b, LK::INFO, a == "off" ? "The guide won't open at the first start (/guide still opens it)" : "The guide opens at the first start");
+    }
+    Buffer* g = find(nullptr, "*guide");
+    if (!g) {
+        if (bufs.size() >= MAX_BUFS) return print(b, LK::ERROR, "Too many tabs: /close some");
+        g = open(nullptr, BT::QUERY, "*guide");
+    }
+    int n = (int)guide_at;
+    if (a == "next") n++;
+    else if (a == "prev") n--;
+    else if (!a.empty() && a.find_first_not_of("0123456789") == std::string::npos) n = atoi(a.c_str()) - 1;
+    else if (!a.empty()) return print(b, LK::ERROR, "/guide [next | prev | 1.." + std::to_string(PAGES.size()) + " | on | off]");
+    guide_at = (size_t)std::clamp(n, 0, (int)PAGES.size() - 1);
+    g->lines.clear(), ver++;
+    if (cast) cast(web_lines(g, "lines", 0, 0));
+    auto& p = PAGES[guide_at];
+    print(g, LK::INFO, C_GROUP + std::string(p[0]) + R C_DIM "   (" + std::to_string(guide_at + 1) + " of " + std::to_string(PAGES.size()) + ")" R);
+    for (size_t i = 1; i < p.size(); i++) print(g, LK::INFO, *p[i] ? p[i] : " ");
+    print(g, LK::INFO, " ");
+    print(g, LK::INFO, C_DIM + std::string(guide_at ? "← /guide prev   " : "") + (guide_at + 1 < PAGES.size() ? "/guide next →   " : "") + "/close closes it · /guide off: not at the first start" R);
+    g->activity = 0;
+    if (active != g) select(g);
+}
