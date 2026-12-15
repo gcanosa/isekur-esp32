@@ -34,11 +34,11 @@ int Tui::put(int x, int y, int x1, const std::string& s, Style st) {
 }
 void Tui::fill(int x, int y, int x1, Style st) { for (; x < x1; x++) g[y * w + x] = {' ', st}; }
 
-void Tui::chat(int x, int y0, int x1, int y1) {
-    Buffer* b = c.active;
+void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus: the pane typed in, the one that scrolls back
+    long long keep = -1, &bottom = focus ? this->bottom : keep;
     const Theme& T = c.theme;
     Style def = T.get("default");
-    if (scr_buf != b->id) scr_buf = b->id, bottom = -1;
+    if (focus && scr_buf != b->id) scr_buf = b->id, bottom = -1;
     long long first = b->added - (long long)b->lines.size();
     if (bottom >= 0 && (bottom < first || bottom >= b->added - 1)) bottom = bottom < first && !b->lines.empty() ? first : -1;
     std::string tf = c.opt("general", "timestamp");
@@ -138,7 +138,7 @@ void Tui::chat(int x, int y0, int x1, int y1) {
             if (nw) put(nx + nw - nwid, y, tx - 2, nk, ns);
         }
     }
-    page = std::max(1, drawn - 1);
+    if (focus) page = std::max(1, drawn - 1);
 }
 
 static std::string sgr(const Style& s) {
@@ -192,7 +192,8 @@ std::string Tui::render() {
     Style def = T.get("default"), tab = T.get("tabbar"), top = T.get("topic"), stat = T.get("status");
     g.assign((size_t)w * h, {' ', def});
     int left = w >= 60 ? std::clamp(atoi(T.lay("tab_bar_width", "20").c_str()), 10, 30) : 0;
-    int right = w >= 80 && b->type == BT::CHANNEL && T.lay("nicklist", "on") != "off" ? std::clamp(atoi(T.lay("nicklist_width", "18").c_str()), 8, 30) : 0;
+    Buffer* other = c.split_buf && c.split_buf != b ? c.split_buf : nullptr;  // /split: the second pane's tab
+    int right = !other && w >= 80 && b->type == BT::CHANNEL && T.lay("nicklist", "on") != "off" ? std::clamp(atoi(T.lay("nicklist_width", "18").c_str()), 8, 30) : 0;  // ponytail: no nicklist while split
 
     fill(0, 0, w, top);
     put(1, 0, w, b->srv ? b->name + (b->topic.empty() ? "" : "  " + b->topic) : "iSekur " ISEKUR_VERSION, top);
@@ -234,7 +235,26 @@ std::string Tui::render() {
             }
         }
     }
-    chat(left ? left + 1 : 0, 1, w - (right ? right + 1 : 0), h - 2);
+    int x0 = left ? left + 1 : 0, x1 = w - (right ? right + 1 : 0);
+    pane = {};
+    if (other) {  // the focused tab gets the first pane; the other its own title row
+        bool side = c.split_mode == 1 || (c.split_mode == 0 && x1 - x0 >= 100);
+        Style bd = over(T.get("nicklist_border"), def), tt = over(T.get("topic"), def);
+        if (side) {
+            int mid = x0 + (x1 - x0) / 2;
+            chat(x0, 1, mid, h - 2, b, true);
+            for (int y = 1; y < h - 2; y++) put(mid, y, mid + 1, "│", bd);
+            fill(mid + 1, 1, x1, tt), put(mid + 2, 1, x1, other->name, tt);
+            chat(mid + 1, 2, x1, h - 2, other, false);
+            pane = {mid + 1, 1, x1, h - 2};
+        } else {
+            int mid = 1 + (h - 3) / 2;
+            chat(x0, 1, x1, mid, b, true);
+            fill(x0, mid, x1, tt), put(x0 + 1, mid, x1, other->name, tt);
+            chat(x0, mid + 1, x1, h - 2, other, false);
+            pane = {x0, mid, x1, h - 2};
+        }
+    } else chat(x0, 1, x1, h - 2, b, true);
 
     fill(0, h - 2, w, stat);
     static const char* STATE[] = {" disconnected", " connecting", " registering", ""};
@@ -262,7 +282,6 @@ std::string Tui::render() {
     int cx = std::min(w - 1, px + width(from, cur)), cy = h - 1;
     if (!dlg) {  // live suggestions while a command, or /set's setting, is being typed: Tab completes
         auto sg = suggest();
-        int x0 = left ? left + 1 : 0, x1 = w - (right ? right + 1 : 0);
         Style ss = over(T.get("status"), def), sh = over(T.get("status_hi"), ss);
         for (size_t i = 0; i < sg.size() && (int)i < h - 4; i++) {
             int y = h - 3 - (int)(sg.size() - 1 - i);
@@ -313,6 +332,11 @@ void Tui::input(const char* d, size_t n) {
     seen = ~c.ver;  // draw the input line again
 }
 
+void Tui::swap_panes() {  // Alt+O: type in the other pane
+    if (!c.split_buf || c.split_buf == c.active) return;
+    c.select(c.split_buf);  // select() swaps them
+}
+
 void Tui::step(int d) {
     int n = (int)c.bufs.size(), i = 0;
     while (c.bufs[i].get() != c.active) i++;
@@ -332,6 +356,7 @@ void Tui::sequence(const std::string& s) {
         if (dlg || paste || sscanf(s.c_str() + 2, "%d;%d;%d", &bt, &x, &y) != 3 || s.back() != 'M') return;
         if (bt == 64) scroll(-1);
         else if (bt == 65) scroll(1);
+        else if (bt == 0 && pane[2] && x - 1 >= pane[0] && x - 1 < pane[2] && y - 1 >= pane[1] && y - 1 < pane[3]) swap_panes();
         else if (bt == 0 && x - 1 < tabs_w && y - 2 >= 0 && y - 2 < h - 3 && tabs_from + y - 2 < (int)c.bufs.size()) c.select(c.bufs[tabs_from + y - 2].get());
         return;
     }
@@ -354,6 +379,7 @@ void Tui::sequence(const std::string& s) {
     else if (s == "[1;3C" || s == "[1;5C" || s == "n") step(1);   // Alt or Ctrl + arrow
     else if (s == "[1;3D" || s == "[1;5D" || s == "p") step(-1);
     else if (s == "d") quit = true;
+    else if (s == "o") swap_panes();
     else if (s == "e") unfold = !unfold;
     else if (s == "a") {  // the next tab with something for you
         Buffer* to = nullptr;

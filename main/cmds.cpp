@@ -488,3 +488,42 @@ void Core::list_table(Server* s) {
     out("\x03" "14" + (shown < V.size() ? "The first " + std::to_string(shown) + " of " + std::to_string(V.size()) + " · " : std::string()) +
         "/join #channel · /list sort name|users · type a word here to filter by name or topic, /list filter alone clears it");
 }
+
+// /split [side|stack|auto] [N|name|off]: a second tab beside the focused one (the SSH console's)
+void Core::split_cmd(Buffer* b, const std::string& args) {
+    auto label = [&](Buffer* t) { size_t i = 0; while (bufs[i].get() != t) i++; return std::to_string(i + 1) + ":" + (t->srv ? t->name : "iSekur"); };
+    std::string a;
+    int mode = -1;
+    for (auto& w : split(args, ' ')) {
+        std::string lw = irc_lower(w);
+        if (lw == "side") mode = 1;
+        else if (lw == "stack") mode = 2;
+        else if (lw == "auto") mode = 0;
+        else if (!w.empty()) a += (a.empty() ? "" : " ") + w;
+    }
+    static const char* how[] = {" by the window's width", " side by side", " one over the other"};
+    if (mode >= 0) split_mode = mode, ver++;
+    if (mode >= 0 && a.empty() && split_buf) return print(b, LK::INFO, std::string("Split") + how[mode] + " now");
+    if (irc_lower(a) == "off") {
+        print(b, LK::INFO, split_buf ? "Split closed" : "Not split");
+        split_buf = nullptr, ver++;
+        return;
+    }
+    Buffer* t = nullptr;
+    if (a.empty()) {
+        if (split_buf) return print(b, LK::INFO, "Split with " + label(split_buf) + ": Alt+O or a click switches panes, /unsplit closes it");
+        size_t i = 0;
+        while (bufs[i].get() != active) i++;
+        if (bufs.size() > 1) t = bufs[(i + 1) % bufs.size()].get();  // the next tab
+    } else if (a.find_first_not_of("0123456789") == std::string::npos) {
+        size_t n = (size_t)atoi(a.c_str());
+        if (n >= 1 && n <= bufs.size()) t = bufs[n - 1].get();
+    } else {
+        for (auto& x : bufs) if (!t && x->srv == b->srv && irc_lower(x->name) == irc_lower(a)) t = x.get();  // this network's first
+        for (auto& x : bufs) if (!t && irc_lower(x->name) == irc_lower(a)) t = x.get();
+    }
+    if (!t) return print(b, LK::ERROR, a.empty() ? "Only one tab: nothing to split with" : "No tab " + a);
+    if (t == active) return print(b, LK::ERROR, "That's the tab you're in: /split another");
+    split_buf = t, ver++;
+    print(b, LK::INFO, "Split with " + label(t) + std::string(how[split_mode]) + ": Alt+O or a click switches panes, /unsplit closes it");
+}

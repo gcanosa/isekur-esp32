@@ -31,6 +31,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
     {"backup", "passphrase", "Settings, networks and passwords in one locked file (SD card, or https://<board>/backup.isebak)", ""},
     {"keys", "", "The SSH console's keys", ""},
+    {"split", "[side|stack] [N|name|off]", "Two tabs at once in the SSH console; Alt+O or a click switches", "unsplit"},
     {"update", "[status | now | force | rollback | https://...bin]", "A new firmware from update.url or https://<board>/update, checked, with a way back", ""},
     {"restore", "passphrase [file.isebak]", "Put a backup back (this board's or iSekur's) and start again", ""},
     {"away", "[message]", "Mark yourself away; alone: back", ""},
@@ -256,11 +257,13 @@ void Core::close(Buffer* b) {
     while (bufs[i].get() != b) i++;
     if (active == b) select(bufs[i - 1].get());  // home is always first
     int id = b->id;
+    if (split_buf == b) split_buf = nullptr;
     bufs.erase(bufs.begin() + i);
     ver++;
     if (cast) cast("{\"t\":\"close\",\"buf\":" + std::to_string(id) + "}"), cast(web_order());
 }
 void Core::select(Buffer* b) {
+    if (split_buf == b && active != b) split_buf = active;  // the other pane's tab picked: the panes swap
     active = b, b->activity = b->unread = 0;
     changed(b), mark_read(b);
     if (cast) cast(web_buf(b, false)), cast("{\"t\":\"active\",\"buf\":" + std::to_string(b->id) + "}");
@@ -900,12 +903,13 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     else if (cmd == "backup") backup_cmd(b, args);
     else if (cmd == "restore") restore_cmd(b, args);
     else if (cmd == "update") update_cmd(b, args);
+    else if (cmd == "split") split_cmd(b, given == "unsplit" ? "off" : args);
     else if (cmd == "keys") {
         static const char* K[] = {"Tab: completes a command, nick, channel or setting; again: the next one",
                                   "Up / Down: what you typed before · PgUp / PgDn, the mouse wheel: scroll back",
                                   "Alt+1..9, or a click on a tab: that tab · Alt+← → or Ctrl+P / Ctrl+N: the one before, after · Alt+A: the next with news",
                                   "Ctrl+A / Ctrl+E: start, end of the line · Ctrl+W: the word before · Ctrl+U / Ctrl+K: before, after the cursor · Ctrl+C: the whole line",
-                                  "Alt+E: every join and part on its own line · Ctrl+L: draw it all again · Alt+D or /detach: leave, iSekur stays connected",
+                                  "Alt+O, or a click in it: the other /split pane · Alt+E: every join and part on its own line · Ctrl+L: draw it all again · Alt+D or /detach: leave, iSekur stays connected",
                                   "The mouse: /set general.mouse off gives it back to the terminal"};
         for (auto* k : K) print(b, LK::INFO, k);
     }

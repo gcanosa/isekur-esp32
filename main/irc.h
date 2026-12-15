@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <ctime>
+#include <array>
 #include <deque>
 #include <functional>
 #include <map>
@@ -222,6 +223,10 @@ struct Core {
     void restore_cmd(Buffer* b, const std::string& args);
     // update.cpp; the board's ota.cpp fills the hooks
     void update_cmd(Buffer* b, const std::string& args);
+    // /split (cmds.cpp): a second tab in the SSH console
+    Buffer* split_buf = nullptr;
+    int split_mode = 0;  // 0 by the width, 1 side by side, 2 one over the other
+    void split_cmd(Buffer* b, const std::string& args);
     void update_got(std::string img, const std::string& sha, const std::string& from, bool force = false);  // under mu
     bool ota_busy = false, ota_force = false;
     std::function<std::string()> ota_info, ota_rollback;    // "slot ota_0, kept"; rollback: "" or why not
@@ -411,7 +416,9 @@ private:
     void scroll(int d);
     int put(int x, int y, int x1, const std::string& s, Style st);
     void fill(int x, int y, int x1, Style st);
-    void chat(int x, int y0, int x1, int y1);
+    void chat(int x, int y0, int x1, int y1, Buffer* b, bool focus);
+    std::array<int, 4> pane = {};  // the other pane, as drawn (x, y, x1, y1): a click there focuses it
+    void swap_panes();
     std::string flush(bool full);
     // the /plugin window
     int dlg = 0;                // 0 closed, 1 the list, 2 one plugin's settings

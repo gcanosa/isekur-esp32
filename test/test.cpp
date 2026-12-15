@@ -112,6 +112,25 @@ int main(int, char** argv) {
         t.input("\x1b[<0;3;2M", 9);  // the terminal's own now: ignored all the same
         c.exec(b, "/set general.mouse on"), c.exec(b, "/keys"), assert(has(b->lines.back().text, "general.mouse off"));
     }
+    {  // /split: two panes, Alt+O swaps, picking the other's tab swaps, closing it unsplits
+        Buffer* home = c.home;
+        c.select(b), c.exec(b, "/split 1"), assert(c.split_buf == home);
+        t.input("\x0c", 1);
+        std::string o = t.render();
+        assert(has(o, "│") && has(o, "iSekur"));
+        t.input("\x1b" "o", 2), assert(c.active == home && c.split_buf == b);
+        c.select(b), assert(c.split_buf == home);
+        c.exec(b, "/split stack"), assert(c.split_mode == 2 && c.split_buf == home);
+        t.input("\x0c", 1), t.render();
+        c.exec(b, "/split #auto"), assert(c.home->lines.size() && has(b->lines.back().text, "tab you're in"));
+        c.exec(b, "/unsplit"), assert(!c.split_buf && has(b->lines.back().text, "Split closed"));
+        c.exec(b, "/split nope"), assert(has(b->lines.back().text, "No tab nope"));
+        c.exec(b, "/split auto"), c.exec(b, "/split"), assert(c.split_buf && c.split_buf != b);
+        Buffer* q = c.open(s, BT::QUERY, "zed");
+        c.exec(b, "/split zed"), assert(c.split_buf == q);
+        c.close(q), assert(!c.split_buf);
+        t.input("\x0c", 1), t.render();
+    }
     t.input("\x1b[200~a\nb\x1b[201~", 15);
     assert(c.take(s).empty());  // a paste waits for Enter
     t.input("\x1b" "d", 2), assert(t.quit);
