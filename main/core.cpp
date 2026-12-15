@@ -30,6 +30,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"whois", "nick", "Who someone is", "w"},
     {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
     {"backup", "passphrase", "Settings, networks and passwords in one locked file (SD card, or https://<board>/backup.isebak)", ""},
+    {"keys", "", "The SSH console's keys", ""},
     {"update", "[status | now | force | rollback | https://...bin]", "A new firmware from update.url or https://<board>/update, checked, with a way back", ""},
     {"restore", "passphrase [file.isebak]", "Put a backup back (this board's or iSekur's) and start again", ""},
     {"away", "[message]", "Mark yourself away; alone: back", ""},
@@ -110,6 +111,7 @@ const std::vector<Key> KEYS = {
     {"general", "scrollback", "300", nullptr, false, "Look"},
     {"general", "ntp_server", "pool.ntp.org", nullptr, false, "Board"},
     {"general", "autojoin_sync", "on", ONOFF, false, "Channels", "a channel you join goes in the network's autojoin, one you /part or /close comes out"},
+    {"general", "mouse", "on", ONOFF, false, "Console", "the mouse in the SSH console: a click opens a tab, the wheel scrolls (Shift+drag still selects text)"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
     {"general", "power_save", "off", ONOFF, false, "Board", "on: the CPU slows to 80 MHz when idle and the Wi-Fi sleeps between beacons: less power and heat, replies up to a few tenths of a second later"},
@@ -898,6 +900,15 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     else if (cmd == "backup") backup_cmd(b, args);
     else if (cmd == "restore") restore_cmd(b, args);
     else if (cmd == "update") update_cmd(b, args);
+    else if (cmd == "keys") {
+        static const char* K[] = {"Tab: completes a command, nick, channel or setting; again: the next one",
+                                  "Up / Down: what you typed before · PgUp / PgDn, the mouse wheel: scroll back",
+                                  "Alt+1..9, or a click on a tab: that tab · Alt+← → or Ctrl+P / Ctrl+N: the one before, after · Alt+A: the next with news",
+                                  "Ctrl+A / Ctrl+E: start, end of the line · Ctrl+W: the word before · Ctrl+U / Ctrl+K: before, after the cursor · Ctrl+C: the whole line",
+                                  "Alt+E: every join and part on its own line · Ctrl+L: draw it all again · Alt+D or /detach: leave, iSekur stays connected",
+                                  "The mouse: /set general.mouse off gives it back to the terminal"};
+        for (auto* k : K) print(b, LK::INFO, k);
+    }
     else if (cmd == "log") {
         if (args == "on" || args == "off") return set(b, "general.log " + args);
         if (!args.empty()) return usage();

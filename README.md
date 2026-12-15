@@ -80,6 +80,10 @@ Agree on the password some other way. Lines show a 🔒. The server only sees `+
 
 A channel you join is added to its network's autojoin, and leaving it (`/part`, `/close`) removes it, so a restart rejoins where you were. `/set autojoin_sync off` stops that. `/autojoin` lists them, `/autojoin add|del [#channel [key]]` changes them, `/autojoin snap` writes what each network has open now (`snap here`: this network only).
 
+## The console
+
+While you type a command its usage shows above the line (with `/set `, the settings and their values); Tab completes it. The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys.
+
 ## More commands
 
 As in the full iSekur, a `/command` the board doesn't know goes to the server as typed, from a network's tab: `/oper`, `/kill`, `/rehash`, `/wallops`...

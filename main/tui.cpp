@@ -14,7 +14,7 @@ static Style over(Style a, const Style& under) { if (a.fg < 0) a.fg = under.fg; 
 
 // alternate screen, bracketed paste; and all of it undone
 std::string Tui::enter() { return "\x1b[?1049h\x1b[?2004h\x1b[2J"; }
-std::string Tui::leave() { return "\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l"; }
+std::string Tui::leave() { return "\x1b[0m\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l"; }
 
 void Tui::resize(int cols, int rows) {
     w = std::clamp(cols, 20, 300), h = std::clamp(rows, 6, 120);  // whatever the client says
@@ -181,8 +181,9 @@ std::string Tui::render() {
         saver.frame(c.saver, w, h, ms, g);
         return "\x1b[?25l" + flush(full);
     }
-    std::string now = fmt_time(time(nullptr), "%H:%M");
-    if (!stale && seen == c.ver && clock == now) return "";
+    std::string now = fmt_time(time(nullptr), "%H:%M"), pre;
+    if (bool m = c.on("general", "mouse"); m != mouse) mouse = m, pre = m ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l";  // clicks and the wheel, as SGR reports
+    if (!stale && seen == c.ver && clock == now) return pre;
     bool full = stale || shown.size() != (size_t)w * h;
     stale = false, seen = c.ver, clock = now;
     const Theme& T = c.theme;
@@ -196,11 +197,13 @@ std::string Tui::render() {
     fill(0, 0, w, top);
     put(1, 0, w, b->srv ? b->name + (b->topic.empty() ? "" : "  " + b->topic) : "iSekur " ISEKUR_VERSION, top);
 
+    tabs_w = 0;
     if (left) {
         for (int y = 1; y < h - 2; y++) fill(0, y, left, tab);
         int at = 0, rows = h - 3;
         for (size_t i = 0; i < c.bufs.size(); i++) if (c.bufs[i].get() == b) at = (int)i;
         int from = std::max(0, std::min(at - rows / 2, (int)c.bufs.size() - rows));
+        tabs_w = left, tabs_from = from;  // for a click
         for (int i = from; i < (int)c.bufs.size() && i - from < rows; i++) {
             Buffer* t = c.bufs[i].get();
             static const char* ACT[] = {"tabbar", "tab_data", "tab_msg", "tab_hilight"};
@@ -257,10 +260,20 @@ std::string Tui::render() {
     while (from < cur && width(from, cur) >= w - px - 1) utf8_next(line, from);
     put(px, h - 1, w, line.substr(from), in);
     int cx = std::min(w - 1, px + width(from, cur)), cy = h - 1;
+    if (!dlg) {  // live suggestions while a command, or /set's setting, is being typed: Tab completes
+        auto sg = suggest();
+        int x0 = left ? left + 1 : 0, x1 = w - (right ? right + 1 : 0);
+        Style ss = over(T.get("status"), def), sh = over(T.get("status_hi"), ss);
+        for (size_t i = 0; i < sg.size() && (int)i < h - 4; i++) {
+            int y = h - 3 - (int)(sg.size() - 1 - i);
+            fill(x0, y, x1, ss);
+            put(put(x0 + 1, y, x1, sg[i].first, sh) + 2, y, x1, sg[i].second, ss);
+        }
+    }
     if (dlg) draw_dialog(cx, cy);
-    if (dlg && !editing) return "\x1b[?25l" + flush(full);
+    if (dlg && !editing) return pre + "\x1b[?25l" + flush(full);
 
-    return "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(cy + 1) + ";" + std::to_string(cx + 1) + "H\x1b[?25h";
+    return pre + "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(cy + 1) + ";" + std::to_string(cx + 1) + "H\x1b[?25h";
 }
 
 // ---- keys ------------------------------------------------------------------------
@@ -314,6 +327,14 @@ void Tui::scroll(int d) {
 void Tui::sequence(const std::string& s) {
     auto left = [&] { if (cur) do cur--; while (cur && ((unsigned char)line[cur] & 0xc0) == 0x80); };
     auto right = [&] { if (cur < line.size()) do cur++; while (cur < line.size() && ((unsigned char)line[cur] & 0xc0) == 0x80); };
+    if (s.rfind("[<", 0) == 0) {  // a mouse report: [<button;x;yM (pressed) or m (let go), x and y from 1
+        int bt = 0, x = 0, y = 0;
+        if (dlg || paste || sscanf(s.c_str() + 2, "%d;%d;%d", &bt, &x, &y) != 3 || s.back() != 'M') return;
+        if (bt == 64) scroll(-1);
+        else if (bt == 65) scroll(1);
+        else if (bt == 0 && x - 1 < tabs_w && y - 2 >= 0 && y - 2 < h - 3 && tabs_from + y - 2 < (int)c.bufs.size()) c.select(c.bufs[tabs_from + y - 2].get());
+        return;
+    }
     if (dlg && s != "[200~" && s != "[201~") return dialog("\x1b" + s);
     if (s == "[200~") paste = true;
     else if (s == "[201~") paste = false;
@@ -387,6 +408,28 @@ void Tui::enter_key() {
     c.exec(c.active, l);
 }
 
+// what the line could become: commands with their usage while the first word is typed; settings with their value after "/set "
+std::vector<std::pair<std::string, std::string>> Tui::suggest() const {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (line.empty() || line[0] != '/' || cur != line.size() || paste) return out;
+    std::string l = irc_lower(line);
+    size_t sp = l.find(' ');
+    if (sp == std::string::npos) {
+        if (l.size() < 2) return out;
+        for (auto& k : COMMANDS)
+            if (("/" + std::string(k.name)).rfind(l, 0) == 0 && out.size() < 6) out.push_back({"/" + std::string(k.name) + " " + k.usage, k.summary});
+    } else if (l.rfind("/set ", 0) == 0 && l.find(' ', 5) == std::string::npos && l.size() > 5) {
+        std::string w = l.substr(5);
+        for (auto& k : KEYS) {
+            if (!strcmp(k.sec, "server")) continue;  // server.<name>.*: /set server lists them
+            std::string n = std::string(k.sec) + "." + k.key;
+            if (n.rfind(w, 0) == 0 && out.size() < 6) out.push_back({n + " = " + (k.secret ? "***" : c.opt(k.sec, k.key)), k.help});
+        }
+    }
+    if (out.size() == 1 && irc_lower(out[0].first.substr(0, out[0].first.find(' '))) == trim(l)) out.clear();  // typed in full already
+    return out;
+}
+
 void Tui::complete() {
     if (comp.empty()) {
         size_t a = line.rfind(' ', cur ? cur - 1 : 0);
@@ -399,6 +442,7 @@ void Tui::complete() {
         for (auto& [k, e] : c.active->nicks) if (!c.active->srv || e.nick != c.active->srv->nick) add(e.nick, a ? " " : ": ");
         for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv) add(b->name, " ");
         if (line.rfind("/theme ", 0) == 0) for (auto& n : theme_names()) add(n, "");
+        if (line.rfind("/set ", 0) == 0 && a == 5) for (auto& k : KEYS) if (strcmp(k.sec, "server")) add(std::string(k.sec) + "." + k.key, " ");
         if (comp.empty()) return;
     } else comp_at = (comp_at + 1) % comp.size();
     line = comp_head + clean(comp[comp_at]), cur = line.size(), line += comp_tail;

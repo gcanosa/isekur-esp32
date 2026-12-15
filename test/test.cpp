@@ -99,6 +99,19 @@ int main(int, char** argv) {
     clock += 60000, c.take(s);
     t.input("\r", 1);
     assert(all(c.take(s)) == "PRIVMSG #auto :rob: hi \r\n");
+    {  // the mouse: on by default; a click on a tab opens it, the wheel scrolls; suggestions while typing a command
+        std::string o = t.render();
+        t.input("\x1b[<64;50;10M", 12), assert(has(t.render(), "scrolled back"));
+        t.input("\x1b[<65;50;10M", 12), t.render();
+        Buffer* first = c.bufs[0].get();
+        t.input("\x1b[<0;3;2M", 9), assert(c.active == first);
+        t.input("\x1b[<0;3;2m", 9), c.select(b);
+        t.input("/upd\x0c", 5), assert(has(t.render(), "/update [status"));
+        t.input("\x15/set general.mo\x0c", 17), assert(has(t.render(), "general.mouse = on"));
+        t.input("\t", 1), t.input("off\r", 4), assert(!c.on("general", "mouse") && has(t.render(), "\x1b[?1000l"));
+        t.input("\x1b[<0;3;2M", 9);  // the terminal's own now: ignored all the same
+        c.exec(b, "/set general.mouse on"), c.exec(b, "/keys"), assert(has(b->lines.back().text, "general.mouse off"));
+    }
     t.input("\x1b[200~a\nb\x1b[201~", 15);
     assert(c.take(s).empty());  // a paste waits for Enter
     t.input("\x1b" "d", 2), assert(t.quit);

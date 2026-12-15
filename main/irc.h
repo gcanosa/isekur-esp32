@@ -404,6 +404,9 @@ private:
     void sequence(const std::string& s);
     void enter_key();
     void complete();
+    std::vector<std::pair<std::string, std::string>> suggest() const;
+    bool mouse = false;              // reports on, as sent to the terminal
+    int tabs_w = 0, tabs_from = 0;   // the tab list as drawn: its width, the first shown
     void step(int d);
     void scroll(int d);
     int put(int x, int y, int x1, const std::string& s, Style st);
