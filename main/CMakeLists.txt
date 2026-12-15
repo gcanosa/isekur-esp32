@@ -2,7 +2,7 @@ set(gen "${CMAKE_CURRENT_BINARY_DIR}")
 idf_component_register(SRCS "main.cpp" "net.cpp" "ssh.cpp" "web.cpp" "fetch.cpp" "sd.cpp" "core.cpp" "extra.cpp" "logs.cpp" "e2e.cpp" "bouncer.cpp" "cmds.cpp" "bnc.cpp" "text.cpp" "tui.cpp" "webmsg.cpp"
                        INCLUDE_DIRS "."
                        EMBED_FILES "../web/favicon-32.png" "../web/icon-192.png" "${gen}/index.html.gz" "${gen}/themes.txt"
-                       PRIV_REQUIRES console esp_wifi esp_netif esp_event esp_eth esp_timer nvs_flash mbedtls lwip esp-tls esp_http_client fatfs esp_driver_sdmmc esp_driver_sdspi sdmmc esp_https_server esp_pm)
+                       PRIV_REQUIRES console esp_wifi esp_netif esp_event esp_eth esp_timer nvs_flash mbedtls lwip esp-tls esp_http_client fatfs esp_driver_sdmmc esp_driver_sdspi sdmmc esp_https_server esp_pm esp_driver_tsens app_update spi_flash)
 
 # the webchat page gzipped, the themes in one file
 file(GLOB themes "${CMAKE_CURRENT_SOURCE_DIR}/../themes/*.theme")

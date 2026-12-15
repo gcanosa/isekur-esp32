@@ -3,10 +3,17 @@
 #include <atomic>
 #include <sys/socket.h>
 #include <arpa/inet.h>
+#include "driver/temperature_sensor.h"
+#include "esp_chip_info.h"
 #include "esp_console.h"
+#include "esp_flash.h"
+#include "esp_idf_version.h"
+#include "esp_ota_ops.h"
+#include "esp_private/esp_clk.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_pm.h"
@@ -282,7 +289,13 @@ static void net_up() {
     ESP_ERROR_CHECK(esp_eth_start(eth));
 #else
     netif = esp_netif_create_default_wifi_sta();
-    esp_netif_set_hostname(netif, "isekur");
+#endif
+    uint8_t m[6] = {};
+    static char host[16];
+    esp_read_mac(m, ESP_MAC_WIFI_SOFTAP);
+    snprintf(host, sizeof host, "isekur-%02x%02x", m[4], m[5]);  // the setup network's name: two boards don't clash
+    esp_netif_set_hostname(netif, host);
+#if !CONFIG_ETH_USE_OPENETH
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&ic));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));  // our settings are the only copy
@@ -322,6 +335,94 @@ static std::string status() {
          std::to_string(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + " KB PSRAM";
     if (std::string sd = core.sd_status(); !sd.empty()) o += "\n" + sd;
     return o + "\n" + clock_status() + "\nSSH host key: " + ssh_fingerprint;
+}
+
+// ---- /sysinfo: one part of the board's line, "" when there's nothing to say ----------------------
+static std::string size(double n) {  // 1536 -> "1.5 KB"
+    const char* u[] = {"B", "KB", "MB", "GB"};
+    int i = 0;
+    while (n >= 1024 && i < 3) n /= 1024, i++;
+    char b[24];
+    snprintf(b, sizeof b, i < 2 ? "%.0f %s" : "%.1f %s", n, u[i]);
+    return b;
+}
+static std::string used(const char* what, size_t total, size_t free) {
+    char b[80];
+    snprintf(b, sizeof b, "%s %s / %s (%d%%)", what, size(total - free).c_str(), size(total).c_str(), total ? (int)((total - free) * 100 / total) : 0);
+    return b;
+}
+static std::string sys_part(const std::string& p) {
+    char b[160];
+    if (p == "host") {
+        const char* h = nullptr;
+        if (netif) esp_netif_get_hostname(netif, &h);
+        std::string a = address();
+        return "Host: " + std::string(h && *h ? h : "isekur") + (a.empty() ? "" : " (" + a + ")");
+    }
+    if (p == "os") return "OS: iSekur " ISEKUR_VERSION " on ESP-IDF " + std::string(esp_get_idf_version()) + " (FreeRTOS)";
+    if (p == "cpu") {
+        esp_chip_info_t c;
+        esp_chip_info(&c);
+        int now = esp_clk_cpu_freq() / 1000000;
+        snprintf(b, sizeof b, "CPU: %d x Xtensa LX7 @ %d MHz%s (ESP32-S3 rev %d.%d)", c.cores, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+                 now != CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ ? (", now " + std::to_string(now)).c_str() : "", c.revision / 100, c.revision % 100);
+        return b;
+    }
+    if (p == "load") {  // busy share of each core since the last /sysinfo (the first time: since boot)
+        static uint64_t at, idle[2];
+        uint64_t t = esp_timer_get_time(), span = t - at;
+        std::string o = "Load:";
+        for (int i = 0; i < 2; i++) {
+            uint64_t id = ulTaskGetIdleRunTimeCounterForCore(i);
+            int busy = span ? 100 - (int)std::min<uint64_t>(100, (id - idle[i]) * 100 / span) : 0;
+            o += (i ? ", core 1 " : " core 0 ") + std::to_string(busy) + "%", idle[i] = id;
+        }
+        at = t;
+        return o;
+    }
+    if (p == "uptime") {
+        long s = (long)(esp_timer_get_time() / 1000000), d = s / 86400, h = s / 3600 % 24, m = s / 60 % 60;
+        if (d) snprintf(b, sizeof b, "Uptime: %ldd %ldh %ldm", d, h, m);
+        else if (h) snprintf(b, sizeof b, "Uptime: %ldh %ldm", h, m);
+        else if (m) snprintf(b, sizeof b, "Uptime: %ldm", m);
+        else snprintf(b, sizeof b, "Uptime: %lds", s);
+        return b;
+    }
+    if (p == "memory")
+        return used("Memory:", heap_caps_get_total_size(MALLOC_CAP_INTERNAL), heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) + ", " +
+               used("PSRAM", heap_caps_get_total_size(MALLOC_CAP_SPIRAM), heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    if (p == "flash") {
+        uint32_t f = 0;
+        esp_flash_get_size(nullptr, &f);
+        const esp_partition_t* run = esp_ota_get_running_partition();
+        return "Flash: " + size(f) + (run ? ", app slot " + std::string(run->label) + " " + size(run->size) : "");
+    }
+    if (p == "sd") { std::string s = core.sd_status ? core.sd_status() : ""; return s.empty() ? "SD card: none" : s; }
+    if (p == "wifi") {
+#if CONFIG_ETH_USE_OPENETH
+        return "Network: Ethernet (emulator)";
+#else
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return "Wi-Fi: not connected";
+        snprintf(b, sizeof b, "Wi-Fi: %s, %d dBm, channel %d", (char*)ap.ssid, ap.rssi, ap.primary);
+        return b;
+#endif
+    }
+    if (p == "temp") {  // the chip's own sensor: a few degrees over the room once it has run a while
+#if CONFIG_ETH_USE_OPENETH
+        return "";  // QEMU has no sensor: reading it hangs
+#endif
+        static temperature_sensor_handle_t t = nullptr;
+        temperature_sensor_config_t c = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
+        float v = 0;
+        if (!t && temperature_sensor_install(&c, &t) != ESP_OK) return "";
+        bool ok = temperature_sensor_enable(t) == ESP_OK && temperature_sensor_get_celsius(t, &v) == ESP_OK;
+        temperature_sensor_disable(t);
+        if (!ok) return "";
+        snprintf(b, sizeof b, "Temp: %.0f °C", v);
+        return b;
+    }
+    return "";
 }
 
 // ---- the USB console: the same commands as everywhere else -----------------------------------
@@ -368,6 +469,7 @@ extern "C" void app_main() {
     core.now_ms = [] { return (long long)(esp_timer_get_time() / 1000); };
     core.hash_pw = hash_password;
     core.board_status = status;
+    core.sys_part = sys_part;
     core.start_net = net_start;
     core.wifi_apply = [] { do_wifi = true; };
     core.web_apply = [] { do_web = true; };

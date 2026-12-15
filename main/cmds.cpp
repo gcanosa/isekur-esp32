@@ -148,6 +148,27 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
     if (cmd == "about")
         return info("iSekur v" ISEKUR_VERSION " for the ESP32-S3: the lite iSekur, with SSH, the webchat and a bouncer on the board. "
                     "The full iSekur: https://github.com/gcanosa/iSekur");
+    if (cmd == "sysinfo") {
+        static const char* PARTS = " host os cpu load uptime memory flash sd wifi temp ";
+        bool tell = false;
+        std::vector<std::string> want;
+        for (std::string w = word(args); !w.empty(); w = word(args)) {
+            for (auto& ch : w) ch = (char)tolower((unsigned char)ch);
+            if (w == "-say") tell = true;
+            else if (strstr(PARTS, (" " + w + " ").c_str())) want.push_back(w);
+            else return err("sysinfo: no part '" + w + "' (" + trim(PARTS) + ", or -say)");
+        }
+        if (want.empty())
+            for (auto& w : split(opt("sysinfo", "parts"), ' ')) if (!w.empty() && strstr(PARTS, (" " + w + " ").c_str())) want.push_back(w);
+        std::string o, sep = opt("sysinfo", "separator");
+        if (sep.size() >= 2 && sep.front() == '"' && sep.back() == '"') sep = sep.substr(1, sep.size() - 2);  // /set sysinfo.separator " / ": the spaces stay
+        for (auto& w : want)
+            if (std::string p = sys_part ? sys_part(w) : ""; !p.empty()) o += (o.empty() ? "" : sep) + p;
+        if (o.empty()) return err("sysinfo: nothing to show");
+        if (!tell) return info(o);
+        if (!s || b->type == BT::STATUS) return err("sysinfo: -say needs a channel or a private chat");
+        return say(b, o, LK::MSG), true;
+    }
     if (cmd == "servers") {
         if (servers.empty()) return info("No networks: /server host [port] [-tls]");
         static const char* ST[] = {"disconnected", "connecting", "registering", "connected"};

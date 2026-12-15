@@ -43,3 +43,7 @@ CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
 # general.power_save: the CPU slows down when idle (esp_pm), the Wi-Fi sleeps between beacons
 CONFIG_PM_ENABLE=y
+
+# /sysinfo's per-core load: FreeRTOS counts each task's time (a timer read per task switch), 64-bit so it doesn't wrap
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y

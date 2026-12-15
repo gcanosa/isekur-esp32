@@ -84,6 +84,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"topicrotate", "minutes topic | topic ... | off", "Change the topic on a timer", ""},
     {"chanstats", "", "Users, ops, voices, modes and topic", ""},
     {"about", "", "About iSekur", ""},
+    {"sysinfo", "[host|os|cpu|load|uptime|memory|flash|sd|wifi|temp ...] [-say]", "The board on one line; -say sends it to this chat", ""},
     {"help", "[command]", "This list", "h"},
 };
 
@@ -138,6 +139,8 @@ const std::vector<Key> KEYS = {
     {"twilight", "end", "07:00", nullptr, false, "Warmer colors at night", "schedule: night ends"},
     {"twilight", "night", "3400", nullptr, false, "Warmer colors at night", "kelvin at night: 1000 very warm .. 6500 none"},
     {"twilight", "dim", "0", nullptr, false, "Warmer colors at night", "percent darker at night, 0..60"},
+    {"sysinfo", "parts", "host os cpu load uptime memory flash sd wifi temp", nullptr, false, "/sysinfo", "what it shows, in this order"},
+    {"sysinfo", "separator", " | ", nullptr, false, "/sysinfo", "between the parts; in quotes to keep spaces: \" / \""},
     {"server", "host", "", nullptr, false, "Connection"},
     {"server", "port", "6667", nullptr, false, "Connection"},
     {"server", "tls", "false", "true false", false, "Connection"},

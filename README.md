@@ -88,6 +88,7 @@ As in the full iSekur, a `/command` the board doesn't know goes to the server as
 - `/notify add nick`: "nick is online" in the network's tab (MONITOR, or ISON once a minute)
 - `/alias name /command && /command`, with `$1..$9`, `$1-`, `$*`, `$nick`, `$channel`, `$server`
 - `/mute` and `/quiet [smart]` for one tab, `/grep [-all] text`, `/win N`, `/move N`, `/rawlog` (passwords hidden)
+- `/sysinfo` shows the board on one line: name and address, iSekur and ESP-IDF versions, cores and clock, load per core since the last `/sysinfo`, memory and PSRAM, flash, SD card, Wi-Fi, chip temperature. `/sysinfo cpu memory` shows only those; `-say` sends it to the chat. `sysinfo.parts` and `sysinfo.separator` set the default
 - `/perform`, `/autoconnect on|off`, `/servers`, `/cycle`, `/setname`, `/ctcp`
 - For ops: `/halfop`, `/kickban`, `/tempban nick minutes`, `/bans`, `/massop`, `/massvoice` and their `de` forms, `/masskick -yes`, `/lockdown`, `/unlock`, `/topicrotate minutes a | b`, `/chanstats`. Temp bans and topic rotation last while the board runs.
 

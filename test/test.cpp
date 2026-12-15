@@ -368,6 +368,15 @@ int main(int, char** argv) {
         c.exec(raw, "/close"), feed(":x NOTICE me_ :hi\r\n"), assert(s->raw_id == 0);
         c.exec(b, "/win 1"), assert(c.active == c.home);
         c.exec(c.home, "/servers"), assert(last(c.home) == "ex: irc.example.org:6697 tls, connected as me_");
+        c.exec(c.home, "/sysinfo"), assert(c.home->lines.back().kind == LK::ERROR);  // no board here
+        c.sys_part = [](const std::string& p) { return p == "sd" ? std::string() : "P:" + p; };
+        c.exec(c.home, "/sysinfo"), assert(last(c.home) == "P:host | P:os | P:cpu | P:load | P:uptime | P:memory | P:flash | P:wifi | P:temp");
+        c.exec(c.home, "/sysinfo CPU temp"), assert(last(c.home) == "P:cpu | P:temp");
+        c.exec(c.home, "/sysinfo gpu"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.exec(c.home, "/sysinfo -say"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.exec(c.home, "/set sysinfo.separator \" / \""), c.exec(c.home, "/set sysinfo.parts temp cpu");
+        clock += 60000, c.take(s);
+        c.exec(b, "/sysinfo -say"), assert(all(c.take(s)) == "PRIVMSG #auto :P:temp / P:cpu\r\n");
         clock += 60000, c.take(s);
     }
 
