@@ -118,6 +118,15 @@ Clients that speak IRCv3 can log in by SASL PLAIN instead (user `user/network`, 
 
 The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server host port -tls -name x`, then `/set server.x.password user/network:password`. What you say from the bouncer's other clients shows here as yours.
 
+## Backup and restore
+
+    /backup my long passphrase      # settings, networks, passwords, aliases, the board's certificate
+    /restore my long passphrase     # puts it back and starts the board again
+
+The file is locked with the passphrase (scrypt and AES-256-GCM, as `/e2e`); without the passphrase nobody can open it, you included. It goes to the SD card's `backups/` folder when there is one, and can be downloaded from `https://<board>/backup.isebak` (logged in) until the board restarts. `/restore` reads a file sent to the board first (`curl -k -b cookies -H "Origin: https://<board>" --data-binary @file.isebak https://<board>/restore.isebak`, logged in), else the SD card's newest, or `/restore <passphrase> name.isebak`.
+
+It is the desktop iSekur's `.isebak` format: a board's backup restores in iSekur, and iSekur's here (its settings and passwords; plugins and themes are left out). The board's own login, Wi-Fi and SD pins are kept when the backup has none.
+
 ## Logs, on an SD card
 
 Logs go only to an SD card, never the board's own flash, which would wear out and fill up. Tell the board how the card is wired, once:

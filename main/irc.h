@@ -178,6 +178,9 @@ bool e2e_open(const std::string& key, const std::string& sealed, std::string& pl
 std::string hmac256(const std::string& key, const std::string& msg);  // "" if it failed
 std::string sha256(const std::string& msg);
 std::string rnd_bytes(size_t n);
+std::string backup_seal(const std::vector<std::pair<std::string, std::string>>& files, const std::string& key, const std::string& salt);
+std::string backup_salt(const std::string& in);
+bool backup_open(const std::string& in, const std::string& key, std::vector<std::pair<std::string, std::string>>& out, std::string& err);
 std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter);
 struct LogFile { std::string net, name, day, path; long long size = 0; };
 std::vector<Line> log_read(const std::string& path, bool* cut);
@@ -213,6 +216,12 @@ struct Core {
     std::string e2e_out(Buffer* b, const std::string& body);
     bool e2e_in(Server* s, const std::string& to, const std::string& from, bool chan, std::string& text);
     void e2e_cmd(Buffer* b, std::string args);
+    // backup.cpp
+    void backup_cmd(Buffer* b, const std::string& args);
+    void restore_cmd(Buffer* b, const std::string& args);
+    std::string backup_file, restore_file;  // the last /backup made (https://<board>/backup.isebak); a file sent for /restore
+    std::function<std::vector<std::pair<std::string, std::string>>()> board_files;  // what only the board has: its certificate
+    std::function<void(const std::vector<std::pair<std::string, std::string>>&)> board_restore;
     void e2e_ctcp(Server* s, const std::string& nick, const std::string& verb, const std::string& arg);
     void e2e_note(Server* s, const std::string& nick, LK k, const std::string& text);
     void e2e_keep(Server* s);

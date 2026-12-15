@@ -247,6 +247,37 @@ static esp_err_t post_upload(httpd_req_t* r) {
     return answer(r, "200 OK", "{\"ok\":true}");
 }
 
+// /backup's file, to download; a file for /restore, sent here (the page's fetch or curl --data-binary)
+static esp_err_t get_backup(httpd_req_t* r) {
+    if (!authed(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    std::string f;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        f = core.backup_file;
+    }
+    if (f.empty()) return answer(r, "404 Not Found", "{\"error\":\"Make one first: /backup <passphrase>\"}");
+    httpd_resp_set_hdr(r, "Content-Disposition", "attachment; filename=\"isekur-esp32.isebak\"");
+    return answer(r, "200 OK", "application/octet-stream", f.data(), f.size());
+}
+static esp_err_t post_restore(httpd_req_t* r) {
+    if (!authed(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    if (r->content_len < 51 || r->content_len > (256u << 10)) return answer(r, "400 Bad Request", "{\"error\":\"Not an iSekur backup\"}");  // a backup is a few KB
+    std::string data(r->content_len, '\0');
+    for (size_t at = 0; at < data.size();) {
+        int n = httpd_req_recv(r, &data[at], data.size() - at);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n <= 0) return ESP_FAIL;
+        at += n;
+    }
+    if (backup_salt(data).empty()) return answer(r, "400 Bad Request", "{\"error\":\"Not an iSekur backup\"}");
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        core.restore_file = std::move(data);
+        core.print(core.home, LK::INFO, "A backup came in (" + std::to_string(core.restore_file.size()) + " bytes): /restore <passphrase> puts it back");
+    }
+    return answer(r, "200 OK", "{\"ok\":true}");
+}
+
 static esp_err_t ws_before(httpd_req_t* r) {
     if (authed(r) && same_origin(r)) return ESP_OK;
     answer(r, "403 Forbidden", "{}");
@@ -317,7 +348,26 @@ bool certificate(std::string& crt, std::string& key) {
     return ok && keep("web_crt", crt) && keep("web_key", key);
 }
 
-std::string board_crt, board_key;
+std::string board_crt, board_key, new_crt, new_key;
+
+// a restored certificate: used only if it reads and its key is its own (else a bad file would leave no webchat); flash from main
+bool board_cert_check(const std::string& crt, const std::string& key) {
+    mbedtls_x509_crt x;
+    mbedtls_pk_context pk;
+    mbedtls_x509_crt_init(&x), mbedtls_pk_init(&pk);
+    bool ok = !mbedtls_x509_crt_parse(&x, (const unsigned char*)crt.c_str(), crt.size() + 1) &&
+              !mbedtls_pk_parse_key(&pk, (const unsigned char*)key.c_str(), key.size() + 1, nullptr, 0) && !mbedtls_pk_check_pair(&x.pk, &pk);
+    mbedtls_x509_crt_free(&x), mbedtls_pk_free(&pk);
+    return ok;
+}
+void board_cert_keep() {  // main task: what /restore left
+    std::string c, k;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        c.swap(new_crt), k.swap(new_key);
+    }
+    if (!c.empty() && keep("web_crt", c) && keep("web_key", k)) ESP_LOGI(TAG, "the backup's certificate is the board's now");
+}
 void board_cert_load() {
     if (!certificate(board_crt, board_key)) { ESP_LOGE(TAG, "no certificate"); return; }
     mbedtls_x509_crt x;
@@ -359,7 +409,7 @@ void web_start(bool on) {
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
     c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
-    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 18, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 20, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
     c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
     // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
     c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;
@@ -375,6 +425,7 @@ void web_start(bool on) {
     add("/", HTTP_GET, get_page), add("/favicon.ico", HTTP_GET, get_favicon), add("/favicon-32.png", HTTP_GET, get_favicon);
     add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_icon), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
     add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message), add("/upload", HTTP_POST, post_upload);
+    add("/backup.isebak", HTTP_GET, get_backup), add("/restore.isebak", HTTP_POST, post_restore);
     add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
     ESP_LOGI(TAG, "webchat on port %d", port);
 }

@@ -483,6 +483,15 @@ extern "C" void app_main() {
     core.web_apply = [] { do_web = true; };
     core.login_changed = [] { do_web = do_bnc = true; };
     core.reboot = [] { do_reboot = true; };
+    core.board_files = [] { return std::vector<std::pair<std::string, std::string>>{{"bnc.crt", board_crt}, {"bnc.key", board_key}}; };
+    core.board_restore = [](const std::vector<std::pair<std::string, std::string>>& f) {  // under mu
+        std::string c, k;
+        for (auto& [p, d] : f) {
+            if (p == "bnc.crt") c = d;
+            if (p == "bnc.key") k = d;
+        }
+        if (!c.empty() && !k.empty() && board_cert_check(c, k)) new_crt = c, new_key = k;
+    };
     core.ntp_apply = [] { do_ntp = true; };
     core.power_apply = [] { do_power = true; };
     core.bnc_apply = [] { do_bnc = true; };
@@ -577,7 +586,16 @@ extern "C" void app_main() {
             }
             bnc_listen(port);
         }
-        if (do_reboot) vTaskDelay(pdMS_TO_TICKS(500)), esp_restart();
+        if (do_reboot) {  // what came in since the save above (a /restore) is written first
+            std::string last;
+            {
+                std::lock_guard<std::recursive_mutex> l(core.mu);
+                if (core.save) last = ini_write(core.cfg), core.save = false;
+            }
+            if (!last.empty()) keep("conf", last);
+            board_cert_keep();
+            vTaskDelay(pdMS_TO_TICKS(500)), esp_restart();
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }

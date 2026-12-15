@@ -29,6 +29,8 @@ const std::vector<CmdInfo> COMMANDS = {
     {"invite", "nick [#channel]", "Invite someone", ""},
     {"whois", "nick", "Who someone is", "w"},
     {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
+    {"backup", "passphrase", "Settings, networks and passwords in one locked file (SD card, or https://<board>/backup.isebak)", ""},
+    {"restore", "passphrase [file.isebak]", "Put a backup back (this board's or iSekur's) and start again", ""},
     {"away", "[message]", "Mark yourself away; alone: back", ""},
     {"back", "", "No longer away", ""},
     {"raw", "line", "Send a line to the server as it is", "quote"},
@@ -891,6 +893,8 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         if (!saver_start(k.empty() ? opt("screensaver", "saver") : k)) err("No terminal or webchat attached to show it on");
     } else if (cmd == "plugin" || cmd == "plugins") plugin_cmd(b, args);
     else if (cmd == "e2e") e2e_cmd(b, args);
+    else if (cmd == "backup") backup_cmd(b, args);
+    else if (cmd == "restore") restore_cmd(b, args);
     else if (cmd == "log") {
         if (args == "on" || args == "off") return set(b, "general.log " + args);
         if (!args.empty()) return usage();

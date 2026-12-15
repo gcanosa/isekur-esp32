@@ -23,5 +23,8 @@ std::string net_state();                       // {"ip":..,"ssid":..} as JSON, f
 void web_start(bool on);
 bool certificate(std::string& crt, std::string& key);  // web.cpp: the board's own, made once (writes flash: main task only)
 extern std::string board_crt, board_key;               // that one, loaded at start: TLS client certificate (server.tls_cert)
+extern std::string new_crt, new_key;  // what /restore brought, for board_cert_keep() to write
+bool board_cert_check(const std::string& crt, const std::string& key);
+void board_cert_keep();
 void board_cert_load();                                // main task, before the networks start; sets core.cert_fp
 void bnc_listen(int port);                             // bnc.cpp; 0: stop                    // web.cpp

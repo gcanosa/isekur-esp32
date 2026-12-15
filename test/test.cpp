@@ -596,6 +596,31 @@ int main(int, char** argv) {
     // the card taken out: what is waiting fails, logging stops, nothing else breaks
     rmdir(cdir.c_str());
     std::string gone = std::string(card) + "/nope/logs";
+    // /backup, /restore: to the card and back; iSekur's own file, its sealed passwords opened; the board's login kept
+    {
+        int reboots = 0;
+        Ini was = c.cfg;
+        c.reboot = [&] { reboots++; };
+        c.cfg["login"]["user"] = "tester", c.cfg["login"]["hash"] = "pbkdf2$sha256$1$aa$bb", c.cfg["wifi"]["ssid"] = "home";
+        c.exec(c.home, "/backup short"), assert(c.home->lines.back().kind == LK::ERROR && c.backup_file.empty());
+        c.cfg["general"]["nick"] = "before";
+        c.exec(c.home, "/backup correct horse");
+        assert(c.backup_file.rfind("iSEBAK1", 0) == 0 && has(c.home->lines.back().text, "SD card, backups/isekur-"));
+        c.cfg["general"]["nick"] = "after";
+        c.exec(c.home, "/restore wrong-pass"), assert(c.home->lines.back().kind == LK::ERROR && has(c.home->lines.back().text, "wrong passphrase") && !reboots);
+        c.exec(c.home, "/restore correct horse"), assert(reboots == 1 && c.opt("general", "nick") == "before" && c.save);
+        std::string sk(32, 'k'), salt = rnd_bytes(16), conf = "[server.desk]\nhost = irc.example\nsasl_pass = enc:" + e2e_seal(sk, "s3cret", "") +
+            "\nperform = /msg a hi && enc:" + e2e_seal(sk, "/msg NickServ IDENTIFY pw", "") + "\n";
+        c.restore_file = backup_seal({{"isekur.conf", conf}, {"secret.key", sk}, {"plugins/x.lua", "print(1)"}}, e2e_key("deskpass12", salt), salt);
+        c.exec(c.home, "/restore deskpass12");
+        assert(reboots == 2 && c.cfg["server.desk"]["sasl_pass"] == "s3cret" && c.cfg["server.desk"]["perform"] == "/msg a hi && /msg NickServ IDENTIFY pw");
+        assert(c.cfg["login"]["hash"] == "pbkdf2$sha256$1$aa$bb" && c.cfg["wifi"]["ssid"] == "home" && c.restore_file.empty() && !c.cfg.count("server.lan"));
+        std::vector<std::pair<std::string, std::string>> got;
+        std::string err, bad = c.backup_file;
+        bad[bad.size() - 1] ^= 1;
+        assert(!backup_open(bad, e2e_key("correct horse", backup_salt(bad)), got, err) && has(err, "damaged"));
+        c.reboot = nullptr, c.cfg = was;
+    }
     c.card_in(gone), feed(":r!u@h PRIVMSG #auto :lost\r\n"), clock += 1000, c.tick();
     assert(c.log_dir.empty() && c.home->lines.back().kind == LK::ERROR && has(c.web_theme(), "\"logs\":0"));
     feed(":r!u@h PRIVMSG #auto :after\r\n"), clock += 1000, c.tick();
