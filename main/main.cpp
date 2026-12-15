@@ -272,6 +272,23 @@ extern "C" void app_main() {
     core.reboot = [] { do_reboot = true; };
     core.ntp_apply = [] { do_ntp = true; };
     core.clock_status = clock_status;
+    core.kdf = [](const std::string& pass, const std::string& salt, std::function<void(const std::string&)> done) {  // /e2e: scrypt takes seconds and 4 MB
+        struct Job { std::string pass, salt; std::function<void(const std::string&)> done; };
+        auto* j = new Job{pass, salt, done};
+        if (!spawn([](void* a) {
+                Job* j = (Job*)a;
+                long long t0 = core.now_ms();
+                std::string key = e2e_key(j->pass, j->salt);
+                std::fill(j->pass.begin(), j->pass.end(), 0);
+                ESP_LOGI(TAG, "e2e key made in %lld ms", core.now_ms() - t0);
+                {
+                    std::lock_guard<std::recursive_mutex> l(core.mu);
+                    j->done(key);
+                }
+                delete j;
+                finish();
+            }, "kdf", 8192, j)) delete j;
+    };
     fetch_start();
     net_up();  // before the client: its tasks look at the network
     {

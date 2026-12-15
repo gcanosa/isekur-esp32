@@ -241,6 +241,64 @@ int main(int, char** argv) {
     c.exec(c.home, "/plugin set dropzone service imgur"), assert(c.home->lines.back().kind == LK::ERROR);
     c.exec(c.home, "/plugin disable dropzone");
 
+    // e2e: scrypt as RFC 7914 and Python's hashlib say, then two clients talking
+    {
+        std::string k;
+        assert(scrypt("", "", 16, 1, 1, k, 64) && b64(k).rfind(b64(std::string("\x77\xd6\x57\x62\x38\x65\x7b\x20\x3b\x19\xca\x42", 12)), 0) == 0);
+        assert(scrypt("password", "NaCl", 1024, 8, 16, k, 64) && (unsigned char)k[0] == 0xfd && (unsigned char)k[1] == 0xba && (unsigned char)k[63] == 0x40);
+        std::string want = "\xb5\xcf\x3d\x66\x9a\x04\x5a\xc5\xca\xc4\xed\x20\xbe\x9d\xb8\x8a\xc6\xc2\xfd\xa0\x92\xbc\x5e\xad\xcf\x36\x88\x3a\x64\x58\x61\x22";
+        assert(e2e_key("pencil sharpener", "isekur-chan:#x") == want);  // N 2^15: the key a full iSekur makes
+        std::string sealed = e2e_seal(want, "hi", "a"), out;
+        assert(e2e_open(want, sealed, out, "a") && out == "hi" && !e2e_open(want, sealed, out, "b") && !e2e_open(want, sealed.substr(4), out, "a"));
+    }
+    {
+        Core d;
+        d.now_ms = [&] { return clock; };
+        d.init(ini_parse("[general]\nnick = bob\n", false));
+        d.exec(d.home, "/server irc.example.org -name ex -nick bob");
+        Server* ds = d.servers.at(0).get();
+        d.connected(ds), d.feed(ds, ":x 001 bob :hi\r\n", 16);
+        auto pump = [&] {  // what each sends reaches the other, as the server would pass it on
+            for (int i = 0; i < 6; i++) {
+                clock += 60000;
+                for (auto& l : c.take(s)) if (l.rfind("PRIVMSG bob ", 0) == 0) { std::string x = ":me_!u@h " + l; d.feed(ds, x.data(), x.size()); }
+                for (auto& l : d.take(ds)) if (l.rfind("PRIVMSG me_ ", 0) == 0) feed(":bob!u@h " + l);
+            }
+        };
+        c.exec(b, "/e2e bob"), assert(b->lines.back().kind == LK::ERROR);  // a password is needed
+        c.exec(b, "/e2e bob correct horse"), pump();
+        assert(has(ds->status->lines.back().text, "wants an encrypted chat"));  // no tab yet: the network's
+        d.exec(ds->status, "/e2e me_ correct horse"), pump();
+        Buffer* dq = d.find(ds, "me_");
+        Buffer* cq = c.find(s, "bob");
+        assert(c.e2e_on(cq) && d.e2e_on(dq) && has(c.web_buf(cq, false), "\"e2e\":1"));
+        c.exec(cq, "secret plans"), clock += 60000;
+        std::string wire = all(c.take(s));
+        assert(has(wire, "PRIVMSG bob :+iSE2 ") && !has(wire, "secret"));
+        d.feed(ds, (":me_!u@h " + wire).data(), wire.size() + 9);
+        assert(dq->lines.back().text == "secret plans" && dq->lines.back().e2e && cq->lines.back().e2e);
+        feed(":bob!u@h PRIVMSG me_ :" + wire.substr(wire.find("+iSE2")));  // our own line sent back as bob's: refused
+        assert(cq->lines.back().text != "secret plans" && !cq->lines.back().e2e);
+        d.exec(dq, "/e2e off"), pump();
+        assert(!c.e2e_on(cq) && !d.e2e_on(dq));
+        // wrong password: both told
+        c.exec(cq, "/e2e bob one"), pump(), d.exec(dq, "/e2e me_ two"), pump();
+        assert(!c.e2e_on(cq) && has(cq->lines.back().text, "mismatch"));
+        // a channel: the same password opens it, and its key is kept while #auto is in autojoin
+        c.exec(b, "/e2e #auto pencil sharpener"), assert(c.e2e_on(b) && has(c.opt("server.ex", "e2e_keys"), "#auto:" + b64(e2e_key("pencil sharpener", "isekur-chan:#auto"))));
+        clock += 60000, c.take(s), c.exec(b, "/me whispers"), clock += 60000;
+        wire = all(c.take(s));
+        d.exec(ds->status, "/e2e #auto x");  // not joined there
+        assert(ds->status->lines.back().kind == LK::ERROR);
+        std::string body = wire.substr(wire.find("+iSE2"));
+        body.pop_back(), body.pop_back();
+        std::string open;
+        assert(e2e_open(e2e_key("pencil sharpener", "isekur-chan:#auto"), body.substr(6), open, "#auto me_") && open == "\1ACTION whispers\1");
+        c.exec(b, "/e2e off"), assert(!c.e2e_on(b) && c.opt("server.ex", "e2e_keys").empty());
+        for (const char* x : {":bob!u@h PRIVMSG me_ :\1ISEKUR-E2E zz\1\r\n", ":bob!u@h PRIVMSG me_ :\1ISEKUR-E2E-OK zz\1\r\n", ":bob!u@h PRIVMSG me_ :+iSE2 \r\n", ":bob!u@h PRIVMSG #auto :+iSE2 AAAA\r\n"}) feed(x);
+        clock += 60000, c.take(s);
+    }
+
     // logs: only with a card
     c.exec(c.home, "/log on"), assert(c.home->lines.back().kind == LK::ERROR && !c.on("general", "log"));
     for (const char* x : {"/set sd.pins 1,2", "/set sd.pins 1,2,2", "/set sd.pins 1,2,99", "/set sd.pins a,b,c"}) c.exec(c.home, x), assert(c.home->lines.back().kind == LK::ERROR);

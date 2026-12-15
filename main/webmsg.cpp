@@ -16,7 +16,7 @@ std::string Core::web_line(const Line& l) {
     std::string f = opt("general", "timestamp");
     return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
            ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + "}";
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
@@ -29,7 +29,7 @@ std::string Core::web_buf(Buffer* b, bool nicks) {
     Server* s = b->srv;
     std::string o = "{\"t\":\"buf\",\"id\":" + num(b->id) + ",\"name\":" + json_str(b->name) + ",\"type\":\"" + TYPE[(int)b->type] + "\",\"srv\":" + json_str(s ? net_label(s) : "cmd") +
                     ",\"net\":" + json_str(s ? s->name : "") + ",\"topic\":" + json_str(b->topic) + ",\"modes\":" + json_str(b->modes) + ",\"home\":" + (s ? "0" : "1") +
-                    ",\"fold\":0,\"q\":0," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":0,\"e2e\":0,\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
+                    ",\"fold\":0,\"q\":0," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":0,\"e2e\":" + std::string(e2e_on(b) ? "1" : "0") + ",\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
                     ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5,\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
     if (nicks) {
         o += ",\"nicks\":[";

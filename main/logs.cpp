@@ -21,7 +21,7 @@ static std::string log_fmt(const Line& l) {
     std::string who = l.kind == LK::MSG ? "<" + l.nick + "> " : l.kind == LK::ACTION ? "* " + l.nick + " " : l.kind == LK::NOTICE ? "-" + l.nick + "- " : "-!- ";
     std::string t = mirc_strip(l.text);
     for (auto& c : t) if (c == '\n' || c == '\r') c = ' ';
-    return fmt_time(l.ts, "%Y-%m-%d %H:%M:%S") + " " + who + t + "\n";
+    return fmt_time(l.ts, "%Y-%m-%d %H:%M:%S") + " " + who + (l.e2e ? "\xf0\x9f\x94\x92 " : "") + t + "\n";
 }
 
 void Core::log_line(Buffer* b, const Line& l) {

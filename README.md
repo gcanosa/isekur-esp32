@@ -55,10 +55,26 @@ SSH and the webchat don't listen until there is a login. Then, from any of the t
 | preview | `/set preview.enabled on` | A card under links: with pictures and players in the webchat, as a line of text in the terminal. |
 | screensaver | `/plugin enable screensaver` | Matrix, particles or stars after `screensaver.idle` minutes (10) without anyone. `/screensaver [name]` starts one now; any key ends it. |
 | twilight | `/set twilight.enabled on` | Warmer colors at night. `/set twilight.location 52.52,13.40` follows the sun where you are, worked out on the board; without it, `twilight.start` to `twilight.end` in `general.timezone`. `/twilight preview` shows it. |
+| eventshidemgr | `/plugin enable eventshidemgr` | Folds runs of joins, parts, quits and nick changes into one line (`eventshidemgr.joins`... choose which). Alt+E in the terminal, a click in the webchat, shows them. |
+| dropzone | `/plugin enable dropzone` | Drop a file on a webchat tab, or paste a screenshot (up to 5 MB): it goes to litterbox.catbox.moe (the link lasts `dropzone.expire`, 72h), else uguu.se, and the link shows in your tab to copy, or is said there with `dropzone.action send`. The file is on that site, for anyone with the link. |
 
 - The time comes from `general.ntp_server` (pool.ntp.org); `/status` says when it last came. Set your zone for the timestamps and twilight: `/set timezone Berlin` (or `Europe/Berlin`, or a POSIX rule).
 - With preview on, the board asks each linked site for its page, so that site sees your address. It only uses https, and never asks anything inside your network. The pictures load in your browser from their own site.
 - Twilight can't warm colors a theme leaves to your terminal (the `default` theme's chat text).
+
+## Encrypted chats (/e2e)
+
+The same as iSekur's, so the board and a full iSekur talk to each other:
+
+    /e2e nick password          # asks nick; they answer with the same line and password
+    /e2e #channel password      # everyone who types it in #channel reads the others
+    /e2e off [nick|#channel]
+
+Agree on the password some other way. Lines show a 🔒. The server only sees `+iSE2 ...`, but it still sees who talks to whom, and when. Making a key takes a few seconds on the board. The key of a channel in autojoin is kept, so a restart doesn't ask again; a private chat starts over. The terminal keeps no `/e2e` line in its history.
+
+## Autojoin
+
+A channel you join is added to its network's autojoin, and leaving it (`/part`, `/close`) removes it, so a restart rejoins where you were. `/set autojoin_sync off` stops that. `/autojoin` lists them, `/autojoin add|del [#channel [key]]` changes them, `/autojoin snap` writes what each network has open now (`snap here`: this network only).
 
 ## Logs, on an SD card
 

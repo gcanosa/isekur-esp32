@@ -29,6 +29,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"mode", "[target] modes", "Show or change modes", ""},
     {"invite", "nick [#channel]", "Invite someone", ""},
     {"whois", "nick", "Who someone is", "w"},
+    {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
     {"away", "[message]", "Mark yourself away; alone: back", ""},
     {"back", "", "No longer away", ""},
     {"raw", "line", "Send a line to the server as it is", "quote"},
@@ -111,6 +112,7 @@ const std::vector<Key> KEYS = {
     {"server", "umodes", "", nullptr, false, "On connect"},
     {"server", "perform", "", nullptr, false, "On connect"},
     {"server", "autojoin", "", nullptr, false, "On connect"},
+    {"server", "e2e_keys", "", nullptr, true, "On connect"},
 };
 static const Key* key_info(const std::string& sec, const std::string& k) {
     std::string s = sec.rfind("server.", 0) == 0 ? "server" : sec;
@@ -184,6 +186,7 @@ void Core::select(Buffer* b) {
 
 void Core::print(Buffer* b, LK k, const std::string& text, const std::string& nick, bool self) {
     Line l{line_ts ? line_ts : time(nullptr), k, nick, text, self};
+    l.e2e = next_e2e, next_e2e = false;
     bool talk = k == LK::MSG || k == LK::ACTION || k == LK::NOTICE;
     if (talk && !self && b->srv && !b->srv->nick.empty()) {  // our nick, as a word of its own
         std::string t = irc_lower(text), n = irc_lower(b->srv->nick);
@@ -222,6 +225,7 @@ Server* Core::add_server(const std::string& name) {
     if (s->nick.empty()) s->nick = opt("general", "nick");
     s->status = open(s.get(), BT::STATUS, name);
     servers.push_back(s);
+    e2e_load(s.get());
     if (start_net) start_net(s);
     return s.get();
 }
@@ -417,10 +421,12 @@ void Core::message(Server* s, const Msg& m) {
     bool notice = m.cmd == "NOTICE", chan = !to.empty() && s->chantypes.find(to[0]) != std::string::npos;
     bool server = m.prefix.find('!') == std::string::npos && (m.prefix.find('.') != std::string::npos || m.prefix.empty());
     LK k = notice ? LK::NOTICE : LK::MSG;
+    bool locked = !notice && e2e_in(s, to, m.nick, chan, text);
     if (text.size() > 1 && text[0] == 1) {  // CTCP
         text = text.substr(1, text.find(1, 1) == std::string::npos ? std::string::npos : text.find(1, 1) - 1);
         std::string cmd = text.substr(0, text.find(' ')), arg = text.size() > cmd.size() ? text.substr(cmd.size() + 1) : "";
         if (cmd == "ACTION" && !notice) k = LK::ACTION, text = arg;
+        else if (cmd.rfind("ISEKUR-E2E", 0) == 0) { if (!notice && !locked && irc_lower(m.nick) != irc_lower(s->nick)) e2e_ctcp(s, m.nick, cmd, arg); return; }
         else {
             print(s->status, LK::INFO, "CTCP " + std::string(notice ? "reply" : "request") + " from " + m.nick + ": " + text, m.nick);
             std::string r = cmd == "VERSION" ? "iSekur " ISEKUR_VERSION " :: ESP32-S3" : cmd == "PING" ? arg : cmd == "TIME" ? fmt_time(time(nullptr), "%a %d %b %Y %H:%M:%S") : "";
@@ -431,6 +437,7 @@ void Core::message(Server* s, const Msg& m) {
     Buffer* b = server ? s->status : find(s, chan ? to : m.nick);
     if (!b && !chan && !notice && bufs.size() < MAX_BUFS) b = open(s, BT::QUERY, m.nick);
     if (!b) b = s->status, text = chan ? to + ": " + text : text;
+    next_e2e = locked;
     print(b, k, text, m.nick.empty() ? s->name : m.nick);
 }
 
@@ -519,7 +526,8 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
     if (s->state != SS::CONNECTED) { print(b, LK::ERROR, "Not connected to " + s->name + ": that wasn't sent"); return; }
     if (b->type == BT::CHANNEL && !b->joined) { print(b, LK::ERROR, "You're not on " + b->name + ": /join " + b->name); return; }
     for (size_t at = 0; at < text.size();) {
-        size_t e = std::min(text.size(), at + 400 - std::min<size_t>(b->name.size(), 64));
+        bool enc = e2e_on(b);
+        size_t e = std::min(text.size(), at + (enc ? 250 : 400) - std::min<size_t>(b->name.size(), 64));  // sealed it grows by a third
         if (e < text.size()) {  // a long one goes in parts, cut at a space or at least between characters
             size_t sp = text.rfind(' ', e);
             if (sp != std::string::npos && sp > at + 100) e = sp + 1;
@@ -527,7 +535,11 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
         }
         std::string p = text.substr(at, e - at);
         at = e;
-        send(s, (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + (k == LK::ACTION ? "\1ACTION " + p + "\1" : p));
+        std::string body = k == LK::ACTION ? "\1ACTION " + p + "\1" : p;
+        if (enc && k != LK::NOTICE) body = e2e_out(b, body);
+        if (body == "+iSE2 ") return print(b, LK::ERROR, "Couldn't encrypt that: not sent");
+        send(s, (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + body);
+        next_e2e = enc && k != LK::NOTICE;
         print(b, k, p, s->nick, true);
     }
 }
@@ -687,6 +699,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         if (!k.empty() && (" random " + std::string(ci->usage)).find(k) == std::string::npos) return usage();
         if (!saver_start(k.empty() ? opt("screensaver", "saver") : k)) err("No terminal or webchat attached to show it on");
     } else if (cmd == "plugin" || cmd == "plugins") plugin_cmd(b, args);
+    else if (cmd == "e2e") e2e_cmd(b, args);
     else if (cmd == "log") {
         if (args == "on" || args == "off") return set(b, "general.log " + args);
         if (!args.empty()) return usage();
@@ -786,6 +799,7 @@ bool Core::autojoin_edit(Server* s, const std::string& chan, const std::string& 
     std::string o;
     for (auto& [ch, k] : l) o += (o.empty() ? "" : ",") + ch + (k.empty() ? "" : " " + k);
     v = o, save = true;
+    e2e_keep(s);  // a channel's key is kept while it is in autojoin
     return true;
 }
 

@@ -89,6 +89,7 @@ void Tui::chat(int x, int y0, int x1, int y1) {
             else nick = MARK[(int)l.kind];
             if (l.kind == LK::ACTION) text = l.nick + " " + text;
         }
+        if (l.e2e) text = "\xf0\x9f\x94\x92 " + text;
         // the text as cells, then cut into rows at spaces
         std::vector<Cell> cells;
         mirc_walk(text, st, [&](uint32_t cp, const Style& a) {
@@ -364,7 +365,7 @@ void Tui::enter_key() {
     cur = hist_at = 0, bottom = -1;
     if (trim(l).empty()) return;
     std::string t = trim(l);
-    bool secret = t.rfind("/login", 0) == 0 || t.rfind("/passwd", 0) == 0 || t.rfind("/wifi", 0) == 0 || t.find("pass") != std::string::npos || irc_lower(t).find("identify") != std::string::npos;
+    bool secret = t.rfind("/login", 0) == 0 || t.rfind("/passwd", 0) == 0 || t.rfind("/wifi", 0) == 0 || irc_lower(t).rfind("/e2e", 0) == 0 || t.find("pass") != std::string::npos || irc_lower(t).find("identify") != std::string::npos;
     if (!secret && (hist.empty() || hist.back() != l)) hist.push_back(l);
     if (hist.size() > 100) hist.pop_front();
     if (t == "/detach" || t == "/exit") { quit = true; return; }

@@ -60,7 +60,7 @@ time_t parse_server_time(const std::string& iso);
 
 // ---- core.cpp --------------------------------------------------------------
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; std::string em = {}; std::vector<std::string> cards = {}; };  // em, cards: its previews, for the webchat (JSON) and the terminal
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; };  // em, cards: its previews, for the webchat (JSON) and the terminal
 enum class BT { STATUS, CHANNEL, QUERY };
 enum class SS { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED };
 struct Nick { std::string nick, prefix; bool away = false; };
@@ -93,6 +93,9 @@ struct Server {
     long long tokens_at = 0, retry_at = 0, up_at = 0, rx_at = 0, ping_at = 0, ctcp_at = 0;  // ms
     int fails = 0, lag_ms = 0, nick_tries = 0;
     bool away = false, auto_away = false;  // auto_away: autoaway said so
+    struct E2E { std::string nick, salt, key; bool mine = false, ok = false; std::string pend; };  // /e2e with one nick; mine: we invited
+    std::map<std::string, E2E> e2e;                // irc_lower(nick) ->
+    std::map<std::string, std::string> chan_e2e;   // irc_lower(#chan) -> key
     std::string inbuf;
 };
 struct CmdInfo { const char *name, *usage, *summary, *aliases; };
@@ -123,6 +126,10 @@ struct Plugin { const char *name, *desc; };      // iSekur's plugins that are bu
 extern const std::vector<Plugin> PLUGINS;
 int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 4 mode set, 5 kicked, 6 topic changed; -1 none
 struct Upload { int buf = 0; std::string name, data, services, expire; std::string url = {}, err = {}, host = {}; };  // dropzone: a file to a host; url or err come back
+bool scrypt(const std::string& pass, const std::string& salt, uint32_t N, uint32_t r, uint32_t p, std::string& out, size_t len);  // e2e.cpp
+std::string e2e_key(const std::string& pass, const std::string& salt);
+std::string e2e_seal(const std::string& key, const std::string& plain, const std::string& aad);
+bool e2e_open(const std::string& key, const std::string& sealed, std::string& plain, const std::string& aad);
 struct LogFile { std::string net, name, day, path; long long size = 0; };
 std::vector<Line> log_read(const std::string& path, bool* cut);
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
@@ -146,6 +153,19 @@ struct Core {
     std::function<long long()> now_ms;
     std::function<void(const Fetch&)> fetch;  // gets url, then calls fetched()
     std::function<void(Upload&&)> upload;     // sends it, then calls uploaded()
+    // e2e.cpp; kdf: scrypt in a task of the board's, then done(key) under mu; unset: at once
+    std::function<void(const std::string& pass, const std::string& salt, std::function<void(const std::string&)> done)> kdf;
+    using E2E = Server::E2E;
+    bool e2e_on(const Buffer* b) const;
+    std::string e2e_out(Buffer* b, const std::string& body);
+    bool e2e_in(Server* s, const std::string& to, const std::string& from, bool chan, std::string& text);
+    void e2e_cmd(Buffer* b, std::string args);
+    void e2e_ctcp(Server* s, const std::string& nick, const std::string& verb, const std::string& arg);
+    void e2e_note(Server* s, const std::string& nick, LK k, const std::string& text);
+    void e2e_keep(Server* s);
+    void e2e_load(Server* s);
+    void make_key(Server* s, const std::string& pass, const std::string& salt, std::function<void(Server*, const std::string&)> then);
+    bool next_e2e = false;  // print(): the line came or goes encrypted
     bool uploading = false;
     std::string drop_check(int buf, size_t size);         // "" or why not
     void drop_take(int buf, const std::string& name, std::string&& data);
