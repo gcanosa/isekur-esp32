@@ -521,6 +521,7 @@ extern "C" void app_main() {
     };
     fetch_start();
     net_up();  // before the client: its tasks look at the network
+    board_cert_load();  // the networks may want it (server.tls_cert)
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);
         core.init(ini_parse(kept("conf"), false));

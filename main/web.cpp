@@ -317,6 +317,21 @@ bool certificate(std::string& crt, std::string& key) {
     return ok && keep("web_crt", crt) && keep("web_key", key);
 }
 
+std::string board_crt, board_key;
+void board_cert_load() {
+    if (!certificate(board_crt, board_key)) { ESP_LOGE(TAG, "no certificate"); return; }
+    mbedtls_x509_crt x;
+    mbedtls_x509_crt_init(&x);
+    if (!mbedtls_x509_crt_parse(&x, (const unsigned char*)board_crt.c_str(), board_crt.size() + 1)) {
+        std::string h = sha256(std::string((const char*)x.raw.p, x.raw.len)), fp;
+        char b[4];
+        for (unsigned char ch : h) snprintf(b, sizeof b, "%02x", ch), fp += b;
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        core.cert_fp = fp;
+    }
+    mbedtls_x509_crt_free(&x);
+}
+
 void web_start(bool on) {
     if (!on) {
         httpd_handle_t h;

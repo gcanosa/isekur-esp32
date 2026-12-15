@@ -57,10 +57,13 @@ std::string irc_lower(const std::string& s);
 std::string b64(const std::string& s);
 std::string fmt_time(time_t t, const std::string& fmt);
 time_t parse_server_time(const std::string& iso);
+std::string iso_time(time_t t, const char* frac = ".000Z");  // 2026-12-15T07:30:09.000Z
+std::string unb64(const std::string& s);
+std::string escape_tag(const std::string& v);
 
 // ---- core.cpp --------------------------------------------------------------
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; };  // em, cards: its previews, for the webchat (JSON) and the terminal
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; };  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
 enum class BT { STATUS, CHANNEL, QUERY };
 enum class SS { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED };
 struct Nick { std::string nick, prefix; bool away = false; time_t spoke = 0; };  // spoke: /quiet smart
@@ -79,6 +82,9 @@ struct Buffer {
     bool naming = false;                // a NAMES list is coming in
     bool web_dirty = false, web_nicks = false;
     bool muted = false;  // /mute: nothing lights up
+    std::map<std::string, long long> typing;  // +typing: irc_lower(nick) -> until when (ms)
+    time_t read_sent = 0;                     // draft/read-marker: the last MARKREAD we sent
+    long long join_id = 0;                    // the "You have joined" line: history goes above it
     char quiet = 0;      // /quiet: 0 shows joins and the rest, 'a' hides them, 's' but for who spoke lately
 };
 struct Server {
@@ -110,6 +116,17 @@ struct Server {
     bool listing = false, list_rev = false;
     char list_sort = 'u';         // 'u' users, 'n' name
     std::string list_filter;
+    std::set<std::string> join_focus;  // irc_lower(#chan) of a /join typed: its JOIN takes focus
+    // ircv3.cpp
+    struct Hist { std::string target; std::vector<Line> lines; };
+    std::map<std::string, Hist> hist;        // open chathistory batches, by id
+    time_t hist_since = 0;                   // the newest line we had when it dropped: CHATHISTORY TARGETS asks from there
+    int hist_max = 0;                        // 005 CHATHISTORY=n
+    std::string tagdeny;                     // 005 CLIENTTAGDENY
+    long long typing_at = 0;                 // the last +typing=active we sent
+    std::string typing_to;                   // and where
+    std::map<std::string, std::string> cap_vals;  // CAP LS values: "sasl" -> "PLAIN,SCRAM-SHA-256"
+    std::string sasl_mech, scram_bare, scram_server_sig, scram_nonce;  // the SASL exchange under way
 };
 struct TempBan { std::string net, chan, mask; time_t at; };
 struct Rotate { std::string net, chan; std::vector<std::string> topics; int every; size_t i; long long next; };
@@ -155,6 +172,10 @@ bool scrypt(const std::string& pass, const std::string& salt, uint32_t N, uint32
 std::string e2e_key(const std::string& pass, const std::string& salt);
 std::string e2e_seal(const std::string& key, const std::string& plain, const std::string& aad);
 bool e2e_open(const std::string& key, const std::string& sealed, std::string& plain, const std::string& aad);
+std::string hmac256(const std::string& key, const std::string& msg);  // "" if it failed
+std::string sha256(const std::string& msg);
+std::string rnd_bytes(size_t n);
+std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter);
 struct LogFile { std::string net, name, day, path; long long size = 0; };
 std::vector<Line> log_read(const std::string& path, bool* cut);
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
@@ -247,6 +268,22 @@ struct Core {
     void chan_timers();
     void raw_show(Server* s, const char* dir, std::string l);
     void list_table(Server* s);
+    // ircv3.cpp: history, replies, reactions, typing, redaction, read markers, SASL SCRAM/EXTERNAL, soju's networks
+    std::vector<Line>* hist_into = nullptr;  // print(): a chathistory batch is being read, its lines go here
+    std::string cur_msgid;                   // the msgid of the line being read
+    std::string say_tags, say_prefix;        // say(): client tags on what goes (+draft/reply), and before it as shown
+    std::string cert_fp;                     // the board's client certificate, SHA-256 hex (server.tls_cert); "" none
+    bool v3_line(Server* s, const Msg& m);   // BATCH, TAGMSG, REDACT, MARKREAD, CHATHISTORY, BOUNCER: true if it was one
+    void v3_registered(Server* s);           // after 001
+    void hist_fetch(Server* s, Buffer* b);
+    void mark_read(Buffer* b);
+    void typed(Buffer* b, const std::string& text);  // the input line changed: +typing
+    bool tag_ok(Server* s, const char* tag) const;   // the server takes this client tag
+    Line* by_msgid(Buffer* b, const std::string& id);
+    std::string quote_of(Buffer* b, const std::string& msgid);  // "↪ bob: what he said" before a reply
+    std::string sasl_pick(Server* s);        // the mechanism to use: "" none
+    void sasl_step(Server* s, const std::string& in);
+    bool v3_cmd(Buffer* b, const std::string& cmd, std::string args);
     void plugin_cmd(Buffer* b, std::string args);
     Panel panel(const std::string& plugin);
     std::string plugins_json(Buffer* b);

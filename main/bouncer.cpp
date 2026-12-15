@@ -3,13 +3,7 @@
 #include "irc.h"
 #include <algorithm>
 
-static std::string iso(time_t t) {  // server-time: 2026-12-15T07:30:09.000Z
-    tm g;
-    gmtime_r(&t, &g);
-    char b[32];
-    strftime(b, sizeof b, "%Y-%m-%dT%H:%M:%S.000Z", &g);
-    return b;
-}
+static std::string iso(time_t t) { return iso_time(t); }
 
 void Core::bnc_put(BncClient& c, const std::string& l) {
     if (c.done) return;
@@ -25,6 +19,8 @@ void Core::bnc_from_server(Server* s, const std::string& raw, const Msg& m) {  /
     const std::string& c = m.cmd;
     if (c == "PING" || c == "PONG" || c == "CAP" || c == "AUTHENTICATE" || (c.size() == 3 && c >= "001" && c <= "005")) return;  // the board's own business
     if ((c == "PRIVMSG" || c == "NOTICE") && m.p(1).rfind("+iSE2 ", 0) == 0) return;  // message() passes it on opened
+    if (c == "BATCH" || c == "TAGMSG" || c == "REDACT" || c == "MARKREAD" || c == "CHATHISTORY" || c == "BOUNCER") return;  // the clients didn't ask for these
+    if (auto bt = m.tags.find("batch"); bt != m.tags.end() && s->hist.count(bt->second)) return;  // history the board asked for
     std::string l = raw[0] == '@' ? raw.substr(std::min(raw.size(), raw.find(' ') + 1)) : raw;
     auto t = m.tags.find("time");
     bnc_relay(s, l, t == m.tags.end() ? "" : t->second);

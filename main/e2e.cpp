@@ -46,6 +46,27 @@ static std::string hmac(const std::string& key, const std::string& msg) {  // SH
 #endif
     return std::string((char*)out, 32);
 }
+std::string hmac256(const std::string& key, const std::string& msg) { return hmac(key, msg); }
+std::string rnd_bytes(size_t n) { return rnd(n); }
+std::string sha256(const std::string& msg) {
+    unsigned char out[32];
+#ifdef ESP_PLATFORM
+    size_t n = 0;
+    if (psa_hash_compute(PSA_ALG_SHA_256, (const uint8_t*)msg.data(), msg.size(), out, sizeof out, &n) != PSA_SUCCESS) return "";
+#else
+    unsigned n = 0;
+    if (!EVP_Digest(msg.data(), msg.size(), out, &n, EVP_sha256(), nullptr)) return "";
+#endif
+    return std::string((char*)out, 32);
+}
+std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter) {  // one 32-byte block, as SCRAM wants
+    std::string u = hmac(pass, salt + std::string("\0\0\0\1", 4)), t = u;
+    for (uint32_t i = 1; i < iter && !u.empty(); i++) {
+        u = hmac(pass, u);
+        for (size_t k = 0; k < u.size(); k++) t[k] ^= u[k];
+    }
+    return u.empty() ? "" : t;
+}
 static bool gcm(bool seal, const std::string& key, const std::string& nonce, const std::string& aad, const std::string& in, std::string& out) {  // seal: in -> ct|tag; else ct|tag -> plain
     if (key.size() != 32 || (!seal && in.size() < 16)) return false;
 #ifdef ESP_PLATFORM
@@ -148,19 +169,6 @@ std::string e2e_key(const std::string& pass, const std::string& salt) {
     return scrypt(pass, salt, 1 << 15, 8, 1, k, 32) ? k : "";
 }
 
-static std::string unb64(const std::string& s) {
-    std::string o;
-    uint32_t v = 0;
-    int n = 0;
-    for (char c : s) {
-        const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        const char* p = c ? strchr(T, c) : nullptr;
-        if (!p) { if (c == '=') break; continue; }
-        v = v << 6 | (uint32_t)(p - T);
-        if ((n += 6) >= 8) n -= 8, o += (char)(v >> n & 255);
-    }
-    return o;
-}
 std::string e2e_seal(const std::string& key, const std::string& plain, const std::string& aad) {
     std::string nonce = rnd(12), ct;
     return gcm(true, key, nonce, aad, plain, ct) ? b64(nonce + ct) : "";

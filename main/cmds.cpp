@@ -51,6 +51,11 @@ bool Core::hilight_word(Server* s, const std::string& text) {  // hilight_words:
 void Core::chan_timers() {  // once a second
     time_t t = time(nullptr);
     long long now = now_ms();
+    for (auto& b : bufs)
+        for (auto it = b->typing.begin(); it != b->typing.end();)
+            if (it->second <= now) it = b->typing.erase(it), changed(b.get());
+            else ++it;
+    if (attached()) mark_read(active);
     for (size_t i = 0; i < tempbans.size();) {
         auto& x = tempbans[i];
         Server* s = by_name(x.net);
@@ -130,6 +135,7 @@ bool Core::alias_run(Buffer* b, const std::string& name, const std::string& args
 }
 
 bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
+    if (v3_cmd(b, cmd, args)) return true;
     Server* s = b->srv;
     std::string sec = s ? "server." + s->name : "";
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); return true; };

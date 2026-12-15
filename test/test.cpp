@@ -395,6 +395,76 @@ int main(int, char** argv) {
         clock += 60000, c.take(s);
     }
 
+    // IRCv3 (ircv3.cpp)
+    {
+        auto by_name = [&](const std::string& n) -> Server* { for (auto& x : c.servers) if (x->name == n) return x.get(); return nullptr; };
+        auto last = [](Buffer* x) { return x->lines.back().text; };
+        auto in = [&](Server* x, const std::string& t) { c.feed(x, t.data(), t.size()); };
+        clock += 60000, c.take(s);
+        for (auto k : {"draft/chathistory", "batch", "message-tags", "draft/read-marker", "draft/message-redaction"}) s->caps.insert(k);
+        feed(":me_!u@h JOIN #hist\r\n");
+        Buffer* hb = c.find(s, "#hist");
+        assert(has(all(c.take(s)), "CHATHISTORY LATEST #hist * 50\r\n"));
+        feed(":x BATCH +h1 chathistory #hist\r\n@batch=h1;time=2026-12-01T10:00:00.000Z;msgid=a1 :bob!u@h PRIVMSG #hist :old one\r\n");
+        assert(last(hb) == "You have joined #hist");  // not until the batch ends
+        feed(":x BATCH -h1\r\n");
+        assert(hb->lines.size() == 2 && hb->lines[0].text == "old one" && hb->lines[0].msgid == "a1" && last(hb) == "You have joined #hist");
+        feed(":x BATCH +h2 chathistory #hist\r\n@batch=h2;time=2026-12-01T10:00:00.000Z;msgid=a1 :bob!u@h PRIVMSG #hist :old one\r\n:x BATCH -h2\r\n");
+        assert(hb->lines.size() == 2);  // the same one again: left out
+        feed("@msgid=m5 :bob!u@h PRIVMSG #hist :question\r\n");
+        c.exec(hb, "/reply answer"), clock += 60000;
+        assert(all(c.take(s)) == "@+draft/reply=m5 PRIVMSG #hist :answer\r\n" && has(last(hb), "bob: “question”") && has(last(hb), "answer"));
+        feed("@+draft/reply=m5;msgid=m6 :carol!u@h PRIVMSG #hist :me too\r\n"), assert(has(last(hb), "↪ bob") && has(last(hb), "me too"));
+        c.exec(hb, "/react \U0001F44D bob"), assert(all(c.take(s)) == "@+draft/react=\U0001F44D;+draft/reply=m5 TAGMSG #hist\r\n");
+        feed("@+draft/react=\U0001F389;+draft/reply=m5 :carol!u@h TAGMSG #hist\r\n"), assert(has(last(hb), "carol reacted \U0001F389 to bob's message"));
+        hb->nicks["carol"] = {"carol", ""};
+        feed("@+typing=active :carol!u@h TAGMSG #hist\r\n"), assert(hb->typing.count("carol") && has(c.web_buf(hb, false), "\"typing\":[\"carol\"]"));
+        feed(":carol!u@h PRIVMSG #hist :done typing\r\n"), assert(hb->typing.empty());
+        feed("@+typing=active :carol!u@h TAGMSG #hist\r\n"), clock += 7000, c.chan_timers(), assert(hb->typing.empty());  // runs out
+        feed(":bob!u@h REDACT #hist m5 :oops\r\n"), assert(has(c.by_msgid(hb, "m5")->text, "[message deleted: oops]"));
+        c.exec(hb, "/redact"), assert(hb->lines.back().kind == LK::ERROR);  // ours had no msgid (no echo-message)
+        assert(has(all(c.take(s)), "MARKREAD #hist timestamp=")), c.typed(hb, "hel"), c.typed(hb, "hell"), clock += 60000;
+        { auto o = all(c.take(s)); if (o != "@+typing=active TAGMSG #hist\r\n") printf("GOT [%s]\n", o.c_str()); assert(o == "@+typing=active TAGMSG #hist\r\n"); }  // once, not per key
+        s->tagdeny = "*", c.typed(hb, ""), c.typed(hb, "x"), clock += 60000, assert(c.take(s).empty()), s->tagdeny.clear();
+        c.select(c.home), feed(":bob!u@h PRIVMSG #hist :unread\r\n"), assert(hb->activity);
+        feed(":x MARKREAD #hist timestamp=" + iso_time(time(nullptr) + 5) + "\r\n"), assert(!hb->activity && !hb->unread);  // read on another client
+        c.select(hb), clock += 60000, assert(c.take(s).empty());  // the server's marker is newer: nothing to send
+
+        // SASL SCRAM-SHA-256, RFC 7677's example
+        c.exec(c.home, "/server scram.example 6697 -tls -name sc -nick user"), c.exec(c.home, "/set server.sc.sasl_user user"), c.exec(c.home, "/set server.sc.sasl_pass pencil");
+        Server* sc = by_name("sc");
+        c.connected(sc), c.take(sc);
+        in(sc, ":x CAP * LS :sasl=PLAIN,SCRAM-SHA-256\r\n"), assert(all(c.take(sc)) == "CAP REQ :sasl\r\n");
+        in(sc, ":x CAP * ACK :sasl\r\n"), assert(all(c.take(sc)) == "AUTHENTICATE SCRAM-SHA-256\r\n");
+        in(sc, "AUTHENTICATE +\r\n"), assert(has(unb64(all(c.take(sc)).substr(13)), "n,,n=user,r="));
+        sc->scram_nonce = "rOprNGfwEbeRWgbNEkqO", sc->scram_bare = "n=user,r=rOprNGfwEbeRWgbNEkqO";
+        in(sc, "AUTHENTICATE " + b64("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096") + "\r\n");
+        assert(all(c.take(sc)) == "AUTHENTICATE " + b64("c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=") + "\r\n");
+        in(sc, "AUTHENTICATE " + b64("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=") + "\r\n"), assert(all(c.take(sc)) == "AUTHENTICATE +\r\n");
+        c.connected(sc), c.take(sc), in(sc, ":x CAP * LS :sasl=SCRAM-SHA-256\r\n:x CAP * ACK :sasl\r\nAUTHENTICATE +\r\n"), c.take(sc);
+        sc->scram_nonce = "rOprNGfwEbeRWgbNEkqO", sc->scram_bare = "n=user,r=rOprNGfwEbeRWgbNEkqO";
+        in(sc, "AUTHENTICATE " + b64("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096") + "\r\n"), c.take(sc);
+        in(sc, "AUTHENTICATE " + b64("v=AAAA") + "\r\n"), assert(all(c.take(sc)) == "AUTHENTICATE *\r\n");  // a server that doesn't know the password
+        c.connected(sc), c.take(sc), in(sc, ":x CAP * LS :sasl=PLAIN\r\n:x CAP * ACK :sasl\r\n"), assert(all(c.take(sc)) == "CAP REQ :sasl\r\nAUTHENTICATE PLAIN\r\n");
+        c.exec(c.home, "/set server.sc.sasl_mech external"), c.connected(sc), c.take(sc), in(sc, ":x CAP * LS :sasl=PLAIN\r\n");
+        assert(all(c.take(sc)) == "CAP END\r\n");  // external without a certificate: no SASL
+
+        // soju: one login, its networks appear
+        c.exec(c.home, "/server soju.example 6697 -tls -name so"), c.exec(c.home, "/set server.so.sasl_pass pw");
+        Server* so = by_name("so");
+        c.connected(so), c.take(so);
+        in(so, ":x CAP * LS :soju.im/bouncer-networks sasl\r\n:x CAP * ACK :soju.im/bouncer-networks sasl\r\nAUTHENTICATE +\r\n:x 903 me :ok\r\n:x 001 me :hi\r\n");
+        assert(has(all(c.take(so)), "BOUNCER LISTNETWORKS\r\n"));
+        in(so, ":x BOUNCER NETWORK 7 name=libera;host=irc.libera.chat;state=connected\r\n");
+        Server* kid = by_name("so/libera");
+        assert(kid && c.opt("server.so/libera", "bouncer_netid") == "7" && c.opt("server.so/libera", "sasl_pass") == "pw");
+        c.connected(kid), c.take(kid), in(kid, ":x CAP * LS :sasl\r\n:x CAP * ACK :sasl\r\nAUTHENTICATE +\r\n:x 903 me :ok\r\n");
+        assert(has(all(c.take(kid)), "BOUNCER BIND 7\r\nCAP END\r\n"));
+        in(so, ":x BOUNCER NETWORK 7 *\r\n"), assert(!by_name("so/libera") && !c.cfg.count("server.so/libera"));
+        for (auto n : {"sc", "so"}) c.exec(c.home, std::string("/server del ") + n);
+        c.select(b), clock += 60000, c.take(s);
+    }
+
     // dropzone
     std::vector<Upload> ups;
     c.upload = [&](Upload&& u) { ups.push_back(std::move(u)); };

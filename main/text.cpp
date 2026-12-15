@@ -336,6 +336,31 @@ const std::string& Msg::p(size_t i) const {
     static const std::string empty;
     return i < params.size() ? params[i] : empty;
 }
+std::string iso_time(time_t t, const char* frac) {  // server-time: 2026-12-15T07:30:09.000Z
+    tm g;
+    gmtime_r(&t, &g);
+    char b[40];
+    strftime(b, sizeof b, "%Y-%m-%dT%H:%M:%S", &g);
+    return b + std::string(frac);
+}
+std::string escape_tag(const std::string& v) {
+    std::string o;
+    for (char c : v) o += c == ';' ? "\\:" : c == ' ' ? "\\s" : c == '\\' ? "\\\\" : c == '\r' ? "\\r" : c == '\n' ? "\\n" : std::string(1, c);
+    return o;
+}
+std::string unb64(const std::string& s) {
+    std::string o;
+    uint32_t v = 0;
+    int n = 0;
+    for (char c : s) {
+        const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const char* p = c ? strchr(T, c) : nullptr;
+        if (!p) { if (c == '=') break; continue; }
+        v = v << 6 | (uint32_t)(p - T);
+        if ((n += 6) >= 8) n -= 8, o += (char)(v >> n & 255);
+    }
+    return o;
+}
 static std::string unescape_tag(const std::string& v) {
     std::string o;
     for (size_t i = 0; i < v.size(); i++) {

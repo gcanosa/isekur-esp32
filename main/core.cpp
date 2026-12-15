@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 
-static const size_t MAX_SERVERS = 4;  // each has a task and a TLS session
+static const size_t MAX_SERVERS = 6;  // each has a task and a TLS session (both in PSRAM)
 static const size_t MAX_SENDQ = 200;
 
 const std::vector<CmdInfo> COMMANDS = {
@@ -85,6 +85,10 @@ const std::vector<CmdInfo> COMMANDS = {
     {"topicrotate", "minutes topic | topic ... | off", "Change the topic on a timer", ""},
     {"chanstats", "", "Users, ops, voices, modes and topic", ""},
     {"about", "", "About iSekur", ""},
+    {"reply", "[nick] text", "Answer the last message here (or that nick's)", ""},
+    {"react", "emoji [nick]", "React to the last message here (or that nick's)", ""},
+    {"redact", "[reason]", "Delete your last message here", ""},
+    {"certfp", "", "The board's client certificate, for CertFP and SASL EXTERNAL", ""},
     {"sysinfo", "[host|os|cpu|load|uptime|memory|flash|sd|wifi|temp ...] [-say]", "The board on one line; -say sends it to this chat", ""},
     {"help", "[command]", "This list", "h"},
 };
@@ -92,6 +96,7 @@ const std::vector<CmdInfo> COMMANDS = {
 static const char ONOFF[] = "on off";
 const std::vector<Key> KEYS = {
     {"general", "nick", "isekur", nullptr, false, "You"},
+    {"general", "send_typing", "on", ONOFF, false, "You", "tell others when you are typing (+typing, where the server takes it)"},
     {"general", "altnick", "", nullptr, false, "You"},
     {"general", "user", "", nullptr, false, "You"},
     {"general", "realname", "iSekur user", nullptr, false, "You"},
@@ -156,6 +161,11 @@ const std::vector<Key> KEYS = {
     {"server", "perform", "", nullptr, false, "On connect"},
     {"server", "autojoin", "", nullptr, false, "On connect"},
     {"server", "hilight_words", "", nullptr, false, "Chat", "words that light up besides your nick (/hilight)"},
+    {"server", "history_fetch", "50", nullptr, false, "Chat", "lines of chathistory a tab gets at join (0: none), where the server keeps them"},
+    {"server", "sasl_mech", "auto", "auto plain scram external", false, "Login", "auto: SCRAM-SHA-256 where offered, else PLAIN; external: the board's client certificate"},
+    {"server", "tls_cert", "off", "on off", false, "Login", "show the board's client certificate (CertFP, SASL EXTERNAL); /certfp"},
+    {"server", "bouncer_of", "", nullptr, false, "Connection", "soju: the network this one came from"},
+    {"server", "bouncer_netid", "", nullptr, false, "Connection", "soju: its network id"},
     {"server", "notify", "", nullptr, false, "Chat", "nicks to tell you about (/notify)"},
     {"server", "ignore", "", nullptr, false, "Chat", "masks ignored here (/ignore)"},
     {"server", "mute", "", nullptr, false, "Chat", "muted tabs (/mute)"},
@@ -246,7 +256,7 @@ void Core::close(Buffer* b) {
 }
 void Core::select(Buffer* b) {
     active = b, b->activity = b->unread = 0;
-    changed(b);
+    changed(b), mark_read(b);
     if (cast) cast(web_buf(b, false)), cast("{\"t\":\"active\",\"buf\":" + std::to_string(b->id) + "}");
 }
 
@@ -262,10 +272,12 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
         if (!l.hilight) l.hilight = hilight_word(b->srv, text);
     }
     if (b->muted) l.hilight = false;
+    l.msgid = cur_msgid;
     if (b->quiet && !self && (k == LK::JOIN || k == LK::PART || k == LK::QUIT || k == LK::NICK || k == LK::MODE)) {
         auto it = b->nicks.find(irc_lower(nick));
         if (b->quiet == 'a' || it == b->nicks.end() || time(nullptr) - it->second.spoke > 300) return;  // ponytail: a quit is printed after the nick left the list, so smart hides those
     }
+    if (hist_into) { hist_into->push_back(std::move(l)); return; }  // chathistory: put in place when its batch ends
     if (b != active && !self) {
         int a = l.hilight || (talk && b->type == BT::QUERY && !b->muted) ? 3 : talk ? 2 : 1;
         if (talk) b->unread++;
@@ -359,7 +371,13 @@ void Core::connected(Server* s) {
 }
 void Core::disconnected(Server* s, const std::string& why) {
     if (s->state == SS::CONNECTED && now_ms() - s->up_at > 60000) s->fails = 0;
-    s->state = SS::DISCONNECTED, s->sendq.clear(), s->inbuf.clear();
+    s->state = SS::DISCONNECTED, s->sendq.clear(), s->inbuf.clear(), s->hist.clear(), s->typing_at = 0;
+    for (auto& b : bufs)
+        if (b->srv == s) {
+            b->typing.clear();
+            for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it)
+                if ((it->kind == LK::MSG || it->kind == LK::ACTION || it->kind == LK::NOTICE) && it->ts > 1700000000) { s->hist_since = std::max(s->hist_since, it->ts); break; }
+        }
     long wait = std::min(300, 5 << std::min(s->fails++, 6));
     s->retry_at = now_ms() + wait * 1000;
     if (s->dead) return;
@@ -383,6 +401,9 @@ void Core::feed(Server* s, const char* d, size_t n) {
         Msg m;
         if (!irc_parse(l, m)) continue;
         line_ts = m.tags.count("time") ? parse_server_time(m.tags["time"]) : 0;
+        cur_msgid = m.tags.count("msgid") ? m.tags["msgid"] : "";
+        if (auto bt = m.tags.find("batch"); bt != m.tags.end())
+            if (auto h = s->hist.find(bt->second); h != s->hist.end() && h->second.lines.size() < 500) hist_into = &h->second.lines;
         // our own line back (echo-message): the bouncer client that sent it doesn't get it again
         if ((m.cmd == "PRIVMSG" || m.cmd == "NOTICE") && !m.nick.empty() && irc_lower(m.nick) == irc_lower(s->nick)) {
             std::string k = irc_lower(m.p(0)) + " " + m.p(1);
@@ -392,7 +413,7 @@ void Core::feed(Server* s, const char* d, size_t n) {
         bnc_from_server(s, l, m);
         line(s, m);
         bnc_from = 0;
-        line_ts = 0;
+        line_ts = 0, cur_msgid.clear(), hist_into = nullptr;
     }
     s->inbuf.erase(0, at);
     if (s->inbuf.size() > 16384) s->inbuf.clear();  // no line is that long
@@ -400,7 +421,13 @@ void Core::feed(Server* s, const char* d, size_t n) {
 
 // znc.in/self-message: a bouncer (ZNC, soju, iSekur's) sends what you say from its other clients
 // echo-message: ours come back from the server, as sent (soju, iSekur's bouncer, most networks): shown then, once
-static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-prefix", "away-notify", "znc.in/self-message", "echo-message"};
+// message-tags, batch, chathistory, redaction, read-marker, soju's networks: ircv3.cpp
+static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-prefix", "away-notify", "znc.in/self-message", "echo-message", "message-tags", "batch",
+                                                "draft/chathistory", "chathistory", "draft/message-redaction", "draft/read-marker", "soju.im/bouncer-networks", "setname"};
+static void cap_end(Core& c, Server* s) {  // soju: a connection for one of its networks says which before registering
+    if (std::string id = c.opt("server." + s->name, "bouncer_netid"); !id.empty()) c.send(s, "BOUNCER BIND " + id);
+    c.send(s, "CAP END");
+}
 
 void Core::line(Server* s, const Msg& m) {
     const std::string &c = m.cmd, sec = "server." + s->name;
@@ -408,32 +435,39 @@ void Core::line(Server* s, const Msg& m) {
     std::string host = m.prefix.find('!') == std::string::npos ? "" : " (" + m.prefix.substr(m.prefix.find('!') + 1) + ")";
     auto because = [&](size_t i) { return m.p(i).empty() ? "" : " (" + m.p(i) + ")"; };
     if (c.size() == 3 && isdigit((unsigned char)c[0])) { numeric(s, m); return; }
+    if (v3_line(s, m)) return;
     if (c == "PING") send(s, "PONG :" + m.last());
     else if (c == "PONG") { if (s->ping_at) s->lag_ms = (int)(now_ms() - s->ping_at), s->ping_at = 0; }
     else if (c == "CAP") {
         if (m.p(1) == "LS") {
-            for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps_ls.insert(w.substr(0, w.find('=')));
+            for (auto& w : split(m.last(), ' '))
+                if (!w.empty()) s->caps_ls.insert(w.substr(0, w.find('='))), s->cap_vals[w.substr(0, w.find('='))] = w.find('=') == std::string::npos ? "" : w.substr(w.find('=') + 1);
             if (m.p(2) == "*" && m.params.size() > 3) return;  // more to come
             std::string req;
             for (auto& w : WANT_CAPS)
-                if (s->caps_ls.count(w) && (w != "sasl" || !opt(sec, "sasl_pass").empty())) req += (req.empty() ? "" : " ") + w;
-            send(s, req.empty() ? "CAP END" : "CAP REQ :" + req);
+                if (s->caps_ls.count(w) && (w != "sasl" || !sasl_pick(s).empty())) req += (req.empty() ? "" : " ") + w;
+            if (req.empty()) cap_end(*this, s);
+            else send(s, "CAP REQ :" + req);
         } else if (m.p(1) == "ACK") {
             for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps.insert(w);
-            send(s, s->caps.count("sasl") ? "AUTHENTICATE PLAIN" : "CAP END");
-        } else if (m.p(1) == "NAK") send(s, "CAP END");
-    } else if (c == "AUTHENTICATE" && m.p(0) == "+") {
-        std::string u = opt(sec, "sasl_user").empty() ? s->nick : opt(sec, "sasl_user"), a = b64(u + '\0' + u + '\0' + opt(sec, "sasl_pass"));
-        for (size_t i = 0; i <= a.size(); i += 400) send(s, "AUTHENTICATE " + (i == a.size() ? "+" : a.substr(i, 400)));
-    } else if (c == "PRIVMSG" || c == "NOTICE") message(s, m);
+            s->sasl_mech = s->caps.count("sasl") ? sasl_pick(s) : "", s->scram_bare.clear(), s->scram_server_sig.clear();
+            if (s->sasl_mech.empty()) cap_end(*this, s);
+            else send(s, "AUTHENTICATE " + s->sasl_mech);
+        } else if (m.p(1) == "NAK") cap_end(*this, s);
+    } else if (c == "AUTHENTICATE") sasl_step(s, m.p(0));
+    else if (c == "PRIVMSG" || c == "NOTICE") message(s, m);
     else if (c == "JOIN") {
         Buffer* b = find(s, m.p(0));
         if (me) {
+            bool asked = s->join_focus.erase(irc_lower(m.p(0)));
             if (!b) select(b = open(s, BT::CHANNEL, m.p(0)));
+            else if (asked) select(b);  // a tab kept after /part, joined again by hand
             b->joined = b->want = true, b->nicks.clear();
             if (on("general", "autojoin_sync")) autojoin_edit(s, b->name, b->key, true);
             print(b, LK::JOIN, "You have joined " + b->name, m.nick, true);
+            b->join_id = b->lines.back().id;
             send(s, "MODE " + b->name);
+            hist_fetch(s, b);
         } else if (b) print(b, LK::JOIN, m.nick + host + " has joined " + b->name, m.nick);
         if (b) b->nicks[irc_lower(m.nick)] = {m.nick, ""}, changed(b, true);
     } else if (c == "PART" || c == "KICK") {
@@ -534,7 +568,7 @@ void Core::message(Server* s, const Msg& m) {
         text = text.substr(1, text.find(1, 1) == std::string::npos ? std::string::npos : text.find(1, 1) - 1);
         std::string cmd = text.substr(0, text.find(' ')), arg = text.size() > cmd.size() ? text.substr(cmd.size() + 1) : "";
         if (cmd == "ACTION" && !notice) k = LK::ACTION, text = arg;
-        else if (self) return;  // our own request or reply, from another client: nothing to answer
+        else if (self || hist_into) return;  // our own request or reply, from another client, or history: nothing to answer
         else if (cmd.rfind("ISEKUR-E2E", 0) == 0) { if (!notice && !locked && irc_lower(m.nick) != irc_lower(s->nick)) e2e_ctcp(s, m.nick, cmd, arg); return; }
         else {
             print(s->status, LK::INFO, "CTCP " + std::string(notice ? "reply" : "request") + " from " + m.nick + ": " + text, m.nick);
@@ -548,6 +582,9 @@ void Core::message(Server* s, const Msg& m) {
     if (!b && !chan && !notice && bufs.size() < MAX_BUFS && irc_lower(with) != irc_lower(s->nick)) b = open(s, BT::QUERY, with);
     if (!b) b = s->status, text = chan ? to + ": " + text : text;
     if (chan) if (auto it = b->nicks.find(irc_lower(m.nick)); it != b->nicks.end()) it->second.spoke = time(nullptr);
+    if (b->typing.erase(irc_lower(m.nick))) changed(b);  // it was said: no longer typing
+    for (const char* t : {"+draft/reply", "+reply"})
+        if (auto r = m.tags.find(t); r != m.tags.end()) { text = quote_of(b, r->second) + text; break; }
     next_e2e = locked;
     print(b, k, text, m.nick.empty() ? s->name : m.nick, self);
 }
@@ -570,6 +607,7 @@ void Core::numeric(Server* s, const Msg& m) {
             p = e == std::string::npos ? "" : p.substr(e + 2);
             if (!c.empty()) exec(s->status, c[0] == '/' ? c : "/" + c);
         }
+        v3_registered(s);
         std::set<std::string> done;
         for (auto& x : bufs)
             if (x->srv == s && x->type == BT::CHANNEL && x->want) done.insert(irc_lower(x->name)), send(s, "JOIN " + x->name + (x->key.empty() ? "" : " " + x->key));
@@ -587,6 +625,8 @@ void Core::numeric(Server* s, const Msg& m) {
             size_t par = v.find(')');
             if (k == "NETWORK") s->network = v;
             else if (k == "MONITOR") s->monitor = true;
+            else if (k == "CHATHISTORY") s->hist_max = atoi(v.c_str());
+            else if (k == "CLIENTTAGDENY") s->tagdeny = v;
             else if (k == "CHANTYPES" && !v.empty()) s->chantypes = v;
             else if (k == "CHANMODES") s->chanmodes = v;
             else if (k == "PREFIX" && v[0] == '(' && par != std::string::npos) s->prefix_modes = v.substr(1, par - 1), s->prefix_chars = v.substr(par + 1);
@@ -625,8 +665,8 @@ void Core::numeric(Server* s, const Msg& m) {
             return;
         }
         break;
-    case 902: case 904: case 905: case 906: case 908: if (n != 908) send(s, "CAP END"); break;
-    case 903: send(s, "CAP END"); break;
+    case 902: case 904: case 905: case 906: case 908: if (n != 908) cap_end(*this, s); break;
+    case 903: cap_end(*this, s); break;
     }
     // what's left is text: an error or a whois goes where you're looking, the rest to the network's tab
     if (n == 321) { s->list.clear(), s->list_seen = 0, s->listing = true; return; }
@@ -668,7 +708,8 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
         std::string body = k == LK::ACTION ? "\1ACTION " + p + "\1" : p;
         if (enc && k != LK::NOTICE) body = e2e_out(b, body);
         if (body == "+iSE2 ") return print(b, LK::ERROR, "Couldn't encrypt that: not sent");
-        send(s, (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + body);
+        send(s, (say_tags.empty() ? "" : "@" + say_tags + " ") + (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + body);
+        s->typing_at = 0;  // said: the typing is over
         if (s->caps.count("echo-message")) {  // it comes back: shown and passed on then
             s->echo_wait.push_back({irc_lower(b->name) + " " + body, bnc_from});
             if (s->echo_wait.size() > 50) s->echo_wait.pop_front();
@@ -676,7 +717,7 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
         }
         bnc_relay(s, ":" + s->nick + "!isekur@isekur " + (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + (k == LK::ACTION ? "\1ACTION " + p + "\1" : p));
         next_e2e = enc && k != LK::NOTICE;
-        print(b, k, p, s->nick, true);
+        print(b, k, say_prefix + p, s->nick, true);
     }
 }
 
@@ -736,6 +777,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         if (o && o->joined) return select(o);
         if (bufs.size() >= MAX_BUFS) return err("Too many tabs: /close some");
         if (o) o->key = args;
+        s->join_focus.insert(irc_lower(ch));  // a /join of ours takes focus when it's done; autojoin's don't
         send(s, "JOIN " + ch + (args.empty() ? "" : " " + args));
     } else if (cmd == "part") {
         std::string ch = chan(trim(args)) ? word(args) : b->name;

@@ -238,6 +238,11 @@ std::string Tui::render() {
     std::string l = now + "  " + (s ? s->nick + (s->umodes.empty() ? "" : " (+" + s->umodes + ")") + " on " + net_label(s) + STATE[(int)s->state] + (s->away ? "  [away]" : "") : "/help");
     if (b->type == BT::CHANNEL) l += "  " + b->name + (b->modes.empty() ? "" : " (+" + b->modes + ")");
     if (s && s->lag_ms > 1000) l += "  lag " + std::to_string(s->lag_ms / 1000) + "s";
+    if (!b->typing.empty()) {  // +typing
+        std::string who;
+        for (auto& [k, until] : b->typing) { auto it = b->nicks.find(k); who += (who.empty() ? "" : ", ") + (it != b->nicks.end() ? it->second.nick : b->type == BT::QUERY ? b->name : k); }
+        l += "  " + who + (b->typing.size() > 1 ? " are typing\u2026" : " is typing\u2026");
+    }
     int sx = put(1, h - 2, w, l, stat);
     for (size_t i = 0; i < c.bufs.size(); i++)
         if (c.bufs[i]->activity > 1) sx = put(sx + 2, h - 2, w, std::to_string(i + 1) + ":" + c.bufs[i]->name, over(T.get(c.bufs[i]->activity == 3 ? "tab_hilight" : "status_hi"), stat));
@@ -263,6 +268,8 @@ void Tui::input(const char* d, size_t n) {
     bool asleep = !c.saver.empty();
     c.poke();
     if (asleep) return;  // that key only woke it
+    std::string was = line;
+    Buffer* at = c.active;
     for (size_t i = 0; i < n; i++) {
         char ch = d[i];
         if (dlg && esc.empty() && ch != 0x1b && saved.empty() && (unsigned char)ch < 0x80) { dialog(std::string(1, ch)); continue; }
@@ -289,6 +296,7 @@ void Tui::input(const char* d, size_t n) {
         }
     }
     if (dlg && esc == "\x1b") esc.clear(), dialog("\x1b");  // ponytail: a lone Esc at the end of what came is the key, not the start of a sequence
+    if (line != was && c.active == at) c.typed(at, line);  // +typing
     seen = ~c.ver;  // draw the input line again
 }
 

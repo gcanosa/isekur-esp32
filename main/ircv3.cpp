@@ -1,0 +1,330 @@
+// IRCv3 beyond the basics, as the full iSekur does it: chathistory (a channel's last lines at join, what was said while
+// the board was away), replies, reactions, +typing, message redaction, read markers shared between your clients,
+// SASL SCRAM-SHA-256 and EXTERNAL, and soju's network list (one login, every network).
+#include "irc.h"
+#include <algorithm>
+#include <cstring>
+
+static const size_t PAGE = 100;  // what the webchat gets of a tab redrawn
+
+static std::string plain(const std::string& s) {
+    std::string o;
+    mirc_walk(s, {}, [&](uint32_t c, const Style&) { utf8_put(o, c); });
+    return o;
+}
+static std::string snippet(const std::string& text) {  // a short quote: no colors, 40 characters
+    std::string p = plain(text), o;
+    size_t i = 0, n = 0;
+    while (i < p.size() && n < 40) {
+        size_t a = i;
+        utf8_next(p, i);
+        o += p.substr(a, i - a), n++;
+    }
+    return "“" + o + (i < p.size() ? "…" : "") + "”";
+}
+static bool talk(const Line& l) { return l.kind == LK::MSG || l.kind == LK::ACTION || l.kind == LK::NOTICE; }
+static time_t newest_talk(const Buffer* b) {
+    for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it)
+        if (talk(*it) && it->ts > 1700000000) return it->ts;
+    return 0;
+}
+static void redraw(Core& c, Buffer* b) {  // the webchat gets the tab again
+    c.ver++;
+    if (c.cast) c.cast(c.web_lines(b, "lines", b->lines.size() - std::min(b->lines.size(), PAGE), b->lines.size()));
+}
+
+bool Core::tag_ok(Server* s, const char* tag) const {  // 005 CLIENTTAGDENY: "*,-typing" all but typing; "draft/react" just that
+    if (!s->caps.count("message-tags")) return false;
+    auto base = [](std::string t) { if (t.rfind("draft/", 0) == 0) t.erase(0, 6); return t; };
+    bool all = false, listed = false, except = false;
+    for (auto& w : split(s->tagdeny, ',')) {
+        if (w == "*") all = true;
+        else if (!w.empty() && w[0] == '-' && base(w.substr(1)) == base(tag)) except = true;
+        else if (base(w) == base(tag)) listed = true;
+    }
+    return !(listed || (all && !except));
+}
+Line* Core::by_msgid(Buffer* b, const std::string& id) {
+    if (!b || id.empty()) return nullptr;
+    for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it) if (it->msgid == id) return &*it;
+    return nullptr;
+}
+std::string Core::quote_of(Buffer* b, const std::string& msgid) {
+    Line* l = by_msgid(b, msgid);
+    return "\x03" "14↪ " + (l ? (l->self ? std::string("you") : l->nick) + ": " + snippet(l->text) : std::string("an earlier message")) + "\x0f ";
+}
+
+// ---- history -----------------------------------------------------------------------------------
+void Core::hist_fetch(Server* s, Buffer* b) {
+    if (!s->caps.count("draft/chathistory") && !s->caps.count("chathistory")) return;
+    int n = std::clamp(atoi(opt("server." + s->name, "history_fetch").c_str()), 0, 500);
+    if (s->hist_max > 0) n = std::min(n, s->hist_max);
+    if (!n || b->type == BT::STATUS || b->name[0] == '*') return;
+    time_t t = newest_talk(b);  // what came since then, else the latest
+    send(s, "CHATHISTORY " + (t ? "AFTER " + b->name + " timestamp=" + iso_time(t) : "LATEST " + b->name + " *") + " " + std::to_string(n));
+}
+// a batch is over: its lines go in by time, the ones the tab has already left out, never logged (they were, or happened while the board was away)
+static void hist_merge(Core& c, Server* s, Server::Hist&& h) {
+    Buffer* b = c.find(s, h.target);
+    if (!b && !s->chantypes.empty() && s->chantypes.find(h.target[0]) == std::string::npos && c.bufs.size() < MAX_BUFS && !h.lines.empty())
+        b = c.open(s, BT::QUERY, h.target);
+    if (!b) return;
+    std::set<std::string> ids;
+    for (auto& l : b->lines) if (!l.msgid.empty()) ids.insert(l.msgid);
+    auto same = [&](const Line& n) {
+        if (!n.msgid.empty()) return ids.count(n.msgid) > 0;
+        return std::any_of(b->lines.begin(), b->lines.end(), [&](const Line& l) { return l.ts == n.ts && l.nick == n.nick && l.text == n.text; });
+    };
+    size_t added = 0;
+    bool news = false, hi = false;
+    time_t last = newest_talk(b);
+    std::stable_sort(h.lines.begin(), h.lines.end(), [](auto& a, auto& z) { return a.ts < z.ts; });
+    for (auto& n : h.lines) {
+        if (same(n)) continue;
+        auto at = b->lines.end();
+        while (at != b->lines.begin() && std::prev(at)->ts > n.ts) --at;
+        if (n.ts > last && talk(n) && !n.self) news = true, hi |= n.hilight;
+        if (!n.msgid.empty()) ids.insert(n.msgid);
+        b->lines.insert(at, std::move(n)), added++;
+    }
+    if (!added) return;
+    b->added += added;
+    size_t max = std::clamp(atoi(c.opt("general", "scrollback").c_str()), 50, 1000);
+    while (b->lines.size() > max) b->lines.pop_front();
+    if (news && b != c.active) b->activity = std::max(b->activity, hi || b->type == BT::QUERY ? 3 : 2), b->unread++;
+    b->web_dirty = true, redraw(c, b);
+}
+
+// ---- what came in ------------------------------------------------------------------------------
+bool Core::v3_line(Server* s, const Msg& m) {
+    const std::string& c = m.cmd;
+    auto tagv = [&](const char* name) {  // a client tag, final or draft: "reply" -> +reply or +draft/reply
+        auto t = m.tags.find(std::string("+") + name);
+        if (t == m.tags.end()) t = m.tags.find(std::string("+draft/") + name);
+        return t == m.tags.end() ? std::string() : t->second;
+    };
+    bool self = !m.nick.empty() && irc_lower(m.nick) == irc_lower(s->nick);
+    auto chat_of = [&](std::string t) -> Buffer* {
+        while (t.size() > 1 && s->prefix_chars.find(t[0]) != std::string::npos) t.erase(0, 1);  // @#chan
+        bool chan = !t.empty() && s->chantypes.find(t[0]) != std::string::npos;
+        return find(s, chan || self ? t : m.nick);
+    };
+    if (c == "BATCH") {
+        const std::string& ref = m.p(0);
+        if (ref.size() < 2) return true;
+        std::string id = ref.substr(1);
+        if (ref[0] == '+' && m.p(1).find("chathistory") != std::string::npos && m.p(1) != "draft/chathistory-targets" && m.p(1) != "chathistory-targets") {
+            if (s->hist.size() < 8) s->hist[id] = {m.p(2), {}};
+        } else if (ref[0] == '-') {
+            if (auto h = s->hist.find(id); h != s->hist.end()) {
+                Server::Hist x = std::move(h->second);
+                s->hist.erase(h);
+                hist_merge(*this, s, std::move(x));
+            }
+        }
+        return true;
+    }
+    if (c == "CHATHISTORY") {  // a TARGETS reply: someone wrote while we were away
+        const std::string& who = m.p(1);
+        if (m.p(0) != "TARGETS" || who.empty() || who[0] == '*' || s->chantypes.find(who[0]) != std::string::npos) return true;
+        Buffer* b = find(s, who);
+        if (!b && bufs.size() < MAX_BUFS) b = open(s, BT::QUERY, who);
+        if (b) hist_fetch(s, b);
+        return true;
+    }
+    if (c == "TAGMSG") {
+        Buffer* b = chat_of(m.p(0));
+        if (!b) return true;
+        if (auto ty = m.tags.find("+typing"); ty != m.tags.end() && !self && !hist_into) {
+            if (ty->second == "active") b->typing[irc_lower(m.nick)] = now_ms() + 6000;
+            else b->typing.erase(irc_lower(m.nick));
+            changed(b);
+        }
+        if (std::string r = tagv("react"); !r.empty()) {
+            Line* t = by_msgid(b, tagv("reply"));
+            std::string to = !t ? "" : " to " + (t->self ? std::string("your") : t->nick + "'s") + " message " + snippet(t->text);
+            if (r.size() > 64) r.resize(64);
+            print(b, LK::INFO, (self ? std::string("You") : m.nick) + " reacted " + r + to, m.nick, self);
+        }
+        return true;
+    }
+    if (c == "REDACT") {  // draft/message-redaction: REDACT target msgid [:reason]
+        Buffer* b = chat_of(m.p(0));
+        Line* l = by_msgid(b, m.p(1));
+        if (!l) return true;
+        bool own = irc_lower(l->nick) == irc_lower(m.nick);
+        // the log keeps the message as it was said: a deleted message can't hide abuse from the one who logs it
+        log_line(b, Line{time(nullptr), LK::INFO, "", m.nick + " deleted " + (own ? "their" : l->nick + "'s") + " message " + snippet(l->text)});
+        l->text = "\x1d\x03" "14[message deleted" + (own ? std::string() : " by " + m.nick) + (m.p(2).empty() ? "" : ": " + m.p(2)) + "]\x0f";
+        l->hilight = false, l->em.clear(), l->cards.clear();
+        redraw(*this, b);
+        return true;
+    }
+    if (c == "MARKREAD") {  // draft/read-marker: read up to then on some client of ours
+        Buffer* b = find(s, m.p(0));
+        time_t t = b && m.p(1).rfind("timestamp=", 0) == 0 ? parse_server_time(m.p(1).substr(10)) : 0;
+        if (!t) return true;
+        b->read_sent = std::max(b->read_sent, t);
+        if (t >= newest_talk(b) && (b->activity || b->unread)) b->activity = b->unread = 0, changed(b);
+        return true;
+    }
+    if (c == "BOUNCER") {  // soju.im/bouncer-networks: NETWORK id name=..;host=.. (or * when it's gone)
+        if (m.p(0) != "NETWORK" || !opt("server." + s->name, "bouncer_netid").empty()) return true;
+        const std::string& id = m.p(1);
+        Server* child = nullptr;
+        for (auto& x : servers) if (opt("server." + x->name, "bouncer_of") == s->name && opt("server." + x->name, "bouncer_netid") == id) child = x.get();
+        if (m.p(2) == "*") {  // deleted in soju
+            if (child) {
+                print(s->status, LK::INFO, "soju: " + child->name + " is gone");
+                cfg.erase("server." + child->name), save = true, drop_server(child);
+            }
+            return true;
+        }
+        std::map<std::string, std::string> a;
+        for (auto& kv : split(m.p(2), ';')) {
+            size_t eq = kv.find('=');
+            Msg t;  // the values are tag-escaped
+            irc_parse("@x=" + (eq == std::string::npos ? "" : kv.substr(eq + 1)) + " X", t);
+            a[kv.substr(0, eq)] = t.tags["x"];
+        }
+        if (child) return true;  // known; its state comes over its own connection
+        std::string nm;
+        for (char ch : a["name"].empty() ? "net" + id : a["name"]) nm += isalnum((unsigned char)ch) || ch == '-' || ch == '_' ? ch : '_';
+        nm = s->name + "/" + nm.substr(0, 24);
+        if (by_name(nm)) return true;
+        std::string ps = "server." + s->name, cs = "server." + nm;
+        for (const char* k : {"host", "port", "tls", "tls_verify", "nick", "sasl_user", "sasl_pass", "sasl_mech", "password", "tls_cert"})
+            if (auto it = cfg[ps].find(k); it != cfg[ps].end()) cfg[cs][k] = it->second;
+        cfg[cs]["bouncer_of"] = s->name, cfg[cs]["bouncer_netid"] = id, save = true;
+        if (Server* x = add_server(nm)) {
+            x->want = true;
+            print(s->status, LK::INFO, "soju: " + nm + " (" + a["host"] + ") added; /server del " + nm + " leaves it out here");
+        } else cfg.erase(cs);
+        return true;
+    }
+    return false;
+}
+
+void Core::v3_registered(Server* s) {  // after 001
+    if (s->caps.count("soju.im/bouncer-networks") && opt("server." + s->name, "bouncer_netid").empty()) send(s, "BOUNCER LISTNETWORKS");
+    if ((s->caps.count("draft/chathistory") || s->caps.count("chathistory")) && clock_ok) {  // private chats that had news while we were away
+        time_t now = time(nullptr), since = s->hist_since ? s->hist_since : now - 86400;
+        send(s, "CHATHISTORY TARGETS timestamp=" + iso_time(since) + " timestamp=" + iso_time(now + 60) + " 50");
+    }
+}
+
+// ---- what goes out -----------------------------------------------------------------------------
+void Core::mark_read(Buffer* b) {
+    Server* s = b ? b->srv : nullptr;
+    if (!s || s->state != SS::CONNECTED || !s->caps.count("draft/read-marker") || b->type == BT::STATUS || b->name[0] == '*') return;
+    time_t t = newest_talk(b);
+    if (t > b->read_sent) b->read_sent = t, send(s, "MARKREAD " + b->name + " timestamp=" + iso_time(t, ".999Z"));
+}
+void Core::typed(Buffer* b, const std::string& text) {
+    Server* s = b ? b->srv : nullptr;
+    if (!s || s->state != SS::CONNECTED || b->type == BT::STATUS || b->name[0] == '*' || !on("general", "send_typing") || !tag_ok(s, "typing")) return;
+    bool empty = text.empty() || text[0] == '/';
+    long long now = now_ms();
+    if (empty) {
+        if (s->typing_at && s->typing_to == b->name) send(s, "@+typing=done TAGMSG " + b->name);
+        s->typing_at = 0;
+    } else if (now - s->typing_at > 3000 || s->typing_to != b->name) s->typing_at = now, s->typing_to = b->name, send(s, "@+typing=active TAGMSG " + b->name);
+}
+
+// ---- SASL: PLAIN, SCRAM-SHA-256, EXTERNAL --------------------------------------------------------
+std::string Core::sasl_pick(Server* s) {
+    std::string sec = "server." + s->name, want = opt(sec, "sasl_mech"), offered = s->cap_vals["sasl"];
+    bool pass = !opt(sec, "sasl_pass").empty();
+    auto has = [&](const char* m) { return offered.empty() ? strcmp(m, "PLAIN") == 0 : ("," + offered + ",").find(std::string(",") + m + ",") != std::string::npos; };
+    if (want == "external") return on(sec, "tls_cert") ? "EXTERNAL" : "";
+    if (!pass) return "";
+    if (want == "plain") return "PLAIN";
+    if (want == "scram") return "SCRAM-SHA-256";
+    return has("SCRAM-SHA-256") ? "SCRAM-SHA-256" : "PLAIN";  // auto: the one that never sends the password
+}
+void Core::sasl_step(Server* s, const std::string& in) {
+    std::string sec = "server." + s->name, u = opt(sec, "sasl_user").empty() ? s->nick : opt(sec, "sasl_user"), p = opt(sec, "sasl_pass");
+    auto out = [&](const std::string& raw) {
+        std::string a = b64(raw);
+        for (size_t i = 0; i <= a.size(); i += 400) send(s, "AUTHENTICATE " + (i == a.size() ? "+" : a.substr(i, 400)));
+    };
+    auto fail = [&](const std::string& why) { print(s->status, LK::ERROR, "SASL: " + why), send(s, "AUTHENTICATE *"); };
+    if (s->sasl_mech == "PLAIN") { if (in == "+") out(u + '\0' + u + '\0' + p); return; }
+    if (s->sasl_mech == "EXTERNAL") { if (in == "+") send(s, "AUTHENTICATE +"); return; }
+    if (s->sasl_mech != "SCRAM-SHA-256") return;
+    if (in == "+" && s->scram_bare.empty()) {  // client-first
+        std::string name;
+        for (char ch : u) name += ch == '=' ? "=3D" : ch == ',' ? "=2C" : std::string(1, ch);
+        s->scram_nonce = b64(rnd_bytes(18)), s->scram_bare = "n=" + name + ",r=" + s->scram_nonce;
+        return out("n,," + s->scram_bare);
+    }
+    std::string msg = unb64(in);
+    std::map<char, std::string> f;
+    for (auto& kv : split(msg, ',')) if (kv.size() > 1 && kv[1] == '=') f[kv[0]] = kv.substr(2);
+    if (!s->scram_server_sig.empty()) {  // server-final: it proves it knew the password too
+        if (f['v'] != s->scram_server_sig) return fail("the server's proof is wrong: not logged in");
+        s->scram_server_sig.clear();
+        return send(s, "AUTHENTICATE +");
+    }
+    long iter = atol(f['i'].c_str());
+    if (f['r'].rfind(s->scram_nonce, 0) != 0 || f['s'].empty()) return fail("the server's answer doesn't fit");
+    if (iter < 1 || iter > 100000) return fail("the server wants " + std::to_string(iter) + " rounds: too many for the board");
+    std::string salted = pbkdf2_sha256(p, unb64(f['s']), (uint32_t)iter), ck = hmac256(salted, "Client Key");
+    std::string final_wo = "c=biws,r=" + f['r'], auth = s->scram_bare + "," + msg + "," + final_wo, sig = hmac256(sha256(ck), auth);
+    if (salted.empty() || ck.empty() || sig.empty()) return fail("couldn't compute the proof");
+    std::string proof = ck;
+    for (size_t i = 0; i < proof.size(); i++) proof[i] ^= sig[i];
+    s->scram_server_sig = b64(hmac256(hmac256(salted, "Server Key"), auth));
+    out(final_wo + ",p=" + b64(proof));
+}
+
+// ---- /reply, /react, /redact ---------------------------------------------------------------------
+bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
+    if (cmd == "certfp") {
+        if (cert_fp.empty()) return print(b, LK::ERROR, "The board has no certificate"), true;
+        print(b, LK::INFO, "The board's certificate, SHA-256: " + cert_fp);
+        print(b, LK::INFO, "To log in with it: /set server.<name>.tls_cert on, /reconnect, then /msg NickServ CERT ADD " + cert_fp +
+                               " (Libera, OFTC...). /set server.<name>.sasl_mech external then logs in by it alone");
+        return true;
+    }
+    if (cmd != "reply" && cmd != "react" && cmd != "redact") return false;
+    Server* s = b->srv;
+    auto err = [&](const std::string& e) { print(b, LK::ERROR, e); return true; };
+    if (!s || b->type == BT::STATUS) return err("Only in a channel or a private chat");
+    if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
+    // the message it's about: the last one here, or the last by that nick
+    auto pick = [&](const std::string& nick, bool mine) -> Line* {
+        for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it)
+            if (talk(*it) && !it->msgid.empty() && (mine ? it->self : !it->self && (nick.empty() || irc_lower(it->nick) == irc_lower(nick)))) return &*it;
+        return nullptr;
+    };
+    if (cmd == "redact") {
+        if (!s->caps.count("draft/message-redaction")) return err(s->name + " doesn't let messages be deleted");
+        Line* l = pick("", true);
+        if (!l) return err("No message of yours here to delete");
+        send(s, "REDACT " + b->name + " " + l->msgid + (trim(args).empty() ? "" : " :" + trim(args)));
+        return true;
+    }
+    if (!tag_ok(s, cmd == "reply" ? "draft/reply" : "draft/react")) return err(s->name + " doesn't take " + (cmd == "reply" ? "replies" : "reactions"));
+    std::string first = word(args), nick;
+    if (cmd == "reply") {
+        if (!first.empty() && b->nicks.count(irc_lower(first)) && !trim(args).empty()) nick = first;
+        else args = trim(first + " " + args);
+        if (trim(args).empty()) return err("Usage: /reply [nick] text");
+    } else {
+        if (first.empty()) return err("Usage: /react emoji [nick]");
+        nick = word(args);
+    }
+    Line* l = pick(nick, false);
+    if (!l) return err(nick.empty() ? "Nothing here to answer (only messages with an id: the server gives them)" : "No message from " + nick + " here");
+    std::string id = l->msgid;
+    if (cmd == "react") {
+        send(s, "@+draft/react=" + escape_tag(first) + ";+draft/reply=" + escape_tag(id) + " TAGMSG " + b->name);
+        if (!s->caps.count("echo-message")) print(b, LK::INFO, "You reacted " + first + " to " + (l->nick) + "'s message " + snippet(l->text), s->nick, true);
+        return true;
+    }
+    say_tags = "+draft/reply=" + escape_tag(id), say_prefix = quote_of(b, id);
+    say(b, args, LK::MSG);
+    say_tags.clear(), say_prefix.clear();
+    return true;
+}

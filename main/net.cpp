@@ -59,13 +59,14 @@ static void task(void* arg) {
     for (;;) {
         std::string host;
         int port;
-        bool tls, verify;
+        bool tls, verify, cert = false;
         unsigned gen;
         {
             std::unique_lock<std::recursive_mutex> l(core.mu);
             if (s->dead) break;
             std::string sec = "server." + s->name;
             host = core.opt(sec, "host"), port = atoi(core.opt(sec, "port").c_str()), tls = core.on(sec, "tls"), verify = core.on(sec, "tls_verify"), gen = s->gen;
+            cert = tls && core.on(sec, "tls_cert") && !board_crt.empty();
             // certificates have dates: no TLS before the clock is set
             bool clock = !tls || !verify || time(nullptr) > 1700000000;
             if (!s->want || host.empty() || core.now_ms() < s->retry_at || !clock || !esp_netif_get_default_netif() || !esp_netif_is_netif_up(esp_netif_get_default_netif())) { l.unlock(), nap(200); continue; }
@@ -76,6 +77,9 @@ static void task(void* arg) {
         cfg.timeout_ms = 15000, cfg.is_plain_tcp = !tls;
         if (tls && verify) cfg.crt_bundle_attach = esp_crt_bundle_attach;
         else cfg.skip_common_name = true;
+        if (cert)  // the board's own: CertFP, SASL EXTERNAL
+            cfg.clientcert_buf = (const unsigned char*)board_crt.c_str(), cfg.clientcert_bytes = board_crt.size() + 1,
+            cfg.clientkey_buf = (const unsigned char*)board_key.c_str(), cfg.clientkey_bytes = board_key.size() + 1;
         esp_tls_t* t = esp_tls_init();
         int fd = -1;
         std::string why;
