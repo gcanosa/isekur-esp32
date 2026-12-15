@@ -1,6 +1,7 @@
 // The IRC client: networks, tabs and commands. Everything here runs under Core::mu.
 #include "irc.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -48,14 +49,15 @@ const std::vector<CmdInfo> COMMANDS = {
     {"reconnect", "[name]", "Connect again", ""},
     {"autojoin", "[add|del [#channel [key]]] | snap [here]", "The channels joined at every connect (kept in the settings)", ""},
     {"set", "[section.key [value]]", "Show or change a setting (\"\" clears it)", ""},
-    {"theme", "[name]", "Show or change the theme", ""},
+    {"theme", "[name] | available | install name | update [name] | remove name", "Show or change the theme; more from the community catalog", ""},
     {"clear", "", "Empty this tab", ""},
     {"screensaver", "[matrix|particles|stars]", "Start a screensaver; any key ends it", ""},
     {"twilight", "[preview | off [minutes] | auto | 1000..6500]", "Warmer colors at night", ""},
     {"plugin", "[name [args]] | enable|disable name | set name key [value]", "Autoaway, previews, screensaver, twilight: on, off, their settings", "plugins"},
     {"log", "[on|off]", "Log channels and private chats to the SD card", ""},
     {"logs", "", "Browse and search the logs (the webchat's window)", ""},
-    {"web", "on|off", "Start or stop the webchat", ""},
+    {"web", "[status|start|stop|restart]", "The webchat: how it is, or start, stop, restart it", ""},
+    {"bnc", "[status|start|stop|restart|password]", "The bouncer: who is on, start, stop, restart it, its own password", ""},
     {"login", "user password", "The login for SSH and the webchat", "passwd"},
     {"wifi", "scan | \"network\" [\"password\"]", "The Wi-Fi: alone, where the board is; scan lists the networks", ""},
     {"status", "", "The board: address, memory, uptime", ""},
@@ -155,6 +157,21 @@ const std::vector<Key> KEYS = {
     {"general", "show_guide", "on", ONOFF, false, "Console", "the first steps (/guide) open at the first start, while no network is set"},
     {"general", "statusbar", "", nullptr, false, "Console", "what the status bar shows at its right: up cpu mem temp lag (/statusbar)"},
     {"general", "mouse", "on", ONOFF, false, "Console", "the mouse in the SSH console: a click opens a tab, the wheel scrolls (Shift+drag still selects text)"},
+    {"general", "tab_bar_position", "left", "left right top", false, "Console", "the console's tabs: a list down the left or right, or a row at the top"},
+    {"general", "tab_bar_width", "", nullptr, false, "Console", "the console's side tab list width, 10 to 60 columns (empty: the theme's, 20)"},
+    {"general", "nicklist_width", "", nullptr, false, "Console", "the console's user list width, 8 to 40 columns (empty: the theme's, 18)"},
+    {"general", "nick_width", "", nullptr, false, "Console", "the console's nick column, 0 to 20; longer nicks are cut (empty: the theme's, 12; 0: no column, mIRC style)"},
+    {"general", "colors", "truecolor", "truecolor 256", false, "Console", "256 for a terminal without 24-bit color (the colors come out wrong or plain)"},
+    {"general", "cursor", "blink", "blink block off", false, "Console", "the console's text cursor: blinking, a steady block, or none"},
+    {"general", "complete_suffix", ":", nullptr, false, "Console", "Tab on a nick at the start of a line adds this and a space: \"bob: hi\"; off: just \"bob hi\""},
+    {"general", "paste_confirm", "5", nullptr, false, "Console", "a paste of more lines than this asks first (y sends); 0: never asks. Each line goes as a message"},
+    {"general", "bell_notifications", "on", ONOFF, false, "Console", "ring the terminal's bell for private messages, mentions of your nick and invites"},
+    {"general", "e2e_effect", "on", ONOFF, false, "Console", "/e2e lines (de)crypt themselves on screen for half a second"},
+    {"general", "cpu_levels", "50 75 90", nullptr, false, "Console", "/statusbar cpu turns yellow, orange, red at these percents"},
+    {"general", "mem_levels", "70 85 95", nullptr, false, "Console", "/statusbar mem (internal RAM in use) turns yellow, orange, red at these percents"},
+    {"general", "banner_mono", "off", ONOFF, false, "Console", "the iSekur banner in the first tab in white and gray instead of colors (at the next start)"},
+    {"general", "timestamp_hover", "off", "off web", false, "Webchat", "web: the time hides in the webchat, it fades in under the mouse"},
+    {"general", "theme_url", "https://raw.githubusercontent.com/gcanosa/isekur-themes/main/", nullptr, false, "Look", "the theme catalog /theme available and /theme install read (index.json and themes/)"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"general", "log_keep", "0", nullptr, false, "Logs", "delete the logs of days older than this: 30 (days), 30d, 2w, 6m, 1y; 0 keeps all (a file a day, always)"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
@@ -275,6 +292,7 @@ void Core::init(const Ini& c) {
                                 "██║███████║███████╗██║  ██╗╚██████╔╝██║  ██║", "╚═╝╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝"};
     static const int ends[] = {3, 11, 19, 27, 36, 44};          // the column after each letter: I S E K U R
     static const char* pal[] = {"\x04" "ff5555", "\x04" "fc7f00", "\x04" "00fc00", "\x04" "00fcfc", "\x04" "5f87ff", "\x04" "ff55ff"};  // iSekur's, for a dark terminal
+    bool mono = on("general", "banner_mono");
     for (const char* row : art) {
         std::string s = row, line, cur;
         size_t i = 0;
@@ -282,7 +300,7 @@ void Core::init(const Ini& c) {
             while (letter < 5 && col >= ends[letter]) letter++;
             size_t at = i;
             uint32_t cp = utf8_next(s, i);
-            std::string want = cp == ' ' ? cur : cp == 0x2588 ? pal[letter] : "\x03" "14";  // the full blocks in the letter's color, their shadow gray
+            std::string want = cp == ' ' ? cur : cp == 0x2588 ? mono ? "\x03" "00" : pal[letter] : "\x03" "14";  // the full blocks in the letter's color, their shadow gray
             if (want != cur) line += want, cur = want;
             line += s.substr(at, i - at);
         }
@@ -358,8 +376,11 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
     }
     if (b->muted) l.hilight = false;
     if (next_hilight) l.hilight = true, next_hilight = false;
-    if (talk && !self && b->srv && !hist_into && on("general", "typing_effect") && now_ms)
+    if (l.e2e && (k == LK::MSG || k == LK::ACTION) && !hist_into && on("general", "e2e_effect") && now_ms)  // in place of typing_effect for it
+        l.fx_at = now_ms(), typing_until = std::max(typing_until, l.fx_at + E2E_FX_MS + 50);
+    else if (talk && !self && b->srv && !hist_into && on("general", "typing_effect") && now_ms)
         l.typed_at = now_ms(), typing_until = std::max(typing_until, l.typed_at + 2100);
+    if (!self && !hist_into && !b->muted && (l.hilight || (talk && b->type == BT::QUERY))) bells++;  // bell_notifications
     l.msgid = cur_msgid;
     if (b->quiet && !self && (k == LK::JOIN || k == LK::PART || k == LK::QUIT || k == LK::NICK || k == LK::MODE)) {
         auto it = b->nicks.find(irc_lower(nick));
@@ -630,6 +651,7 @@ void Core::line(Server* s, const Msg& m) {
         Buffer* to = active->srv == s ? active : s->status;
         if (ignored(s, m.prefix)) return;
         print(to, LK::INFO, m.nick + " invites you to " + m.last() + ": /join " + m.last(), m.nick);
+        bells++;
         Buffer* jb = find(s, m.last());
         if (son(s, "invite_join") && !m.last().empty() && s->chantypes.find(m.last()[0]) != std::string::npos && !(jb && jb->joined) && bufs.size() < MAX_BUFS)
             print(to, LK::INFO, "Joining " + m.last() + ", " + m.nick + " invited you (invite_join)"), send(s, "JOIN " + m.last());
@@ -1044,12 +1066,8 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         std::string l = opt("server." + s->name, "autojoin");
         print(b, LK::INFO, s->name + (l.empty() ? ": no autojoin. /autojoin add, or /autojoin snap for the channels open now" : " joins at every connect: " + l));
     } else if (cmd == "set") set(b, args);
-    else if (cmd == "theme") {
-        if (!args.empty()) return set(b, "general.theme " + args);
-        std::string l;
-        for (auto& n : theme_names()) l += " " + n;
-        print(b, LK::INFO, "Theme: " + theme.name + ". There are:" + l);
-    } else if (cmd == "clear") {
+    else if (cmd == "theme") theme_cmd(b, args);
+    else if (cmd == "clear") {
         b->lines.clear(), ver++;
         if (cast) cast(web_lines(b, "lines", 0, 0));
     }
@@ -1083,10 +1101,8 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         print(b, r[0] == '!' ? LK::ERROR : LK::INFO, r[0] == '!' ? r.substr(1) : r);
     }
     // ---- the board
-    else if (cmd == "web") {
-        if (args != "on" && args != "off") return print(b, LK::INFO, "The webchat is " + std::string(on("web", "enabled") ? "on" : "off") + ": /web on, /web off");
-        set(b, "web.enabled " + args);
-    } else if (cmd == "login") {
+    else if (cmd == "web" || cmd == "bnc") serve_cmd(b, cmd, args);
+    else if (cmd == "login") {
         std::string u = word(args), p = word(args);
         if (u.empty() || p.empty()) return usage();
         if (std::string e = set_login(u, p); !e.empty()) return err(e);
@@ -1210,8 +1226,12 @@ void Core::set(Buffer* b, std::string args) {
     if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return err(k + " is one of: " + i->choices);
     if (k == "port" && !v.empty() && !number(v, 1, 65535)) return err("The port is 1 to 65535");
     if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return err("scrollback is 50 to 1000 lines");
-    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"general", "web_tree_width", 120, 600}};
+    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"general", "web_tree_width", 120, 600}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}};
     for (auto& r : RANGE) if (sec == r.sec && k == r.key && !v.empty() && !number(v, r.lo, r.hi)) return err(k + " is " + std::to_string(r.lo) + " to " + std::to_string(r.hi));
+    if ((k == "cpu_levels" || k == "mem_levels") && !v.empty()) {
+        int l[3], n = 0;
+        if (sscanf(v.c_str(), "%d %d %d %n", &l[0], &l[1], &l[2], &n) != 3 || v[n] || l[0] < 0 || l[0] > l[1] || l[1] > l[2] || l[2] > 100) return err(k + " is three rising percents, as 50 75 90");
+    }
     double la, lo;
     if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
     if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return err(k + " is an hour, as 21:00");
@@ -1245,7 +1265,7 @@ void Core::set(Buffer* b, std::string args) {
     if (k == "typing_effect") typing_quiet(on("general", "typing_effect"));
     if (k == "log_keep") log_prune();
     if ((sec == "update" && k == "url") || k == "check_updates") update_at = 0, update_ver.clear();
-    if (cast && (k.rfind("web_", 0) == 0 || k == "own_nick_color")) cast(web_theme());
+    if (cast && (k.rfind("web_", 0) == 0 || k == "own_nick_color" || k == "complete_suffix" || k == "timestamp_hover")) cast(web_theme());
     if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback" || k == "timestamp_align")) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));

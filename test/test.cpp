@@ -846,6 +846,90 @@ int main(int, char** argv) {
         c.exec(c.home, "/set log_keep 0");
         assert(help_has("oper") && help_has("fold") && help_has("register"));
     }
+    {  // nick completion's order: named by you (newest first), then who highlighted you, then who spoke; the rest go by name
+        Buffer nb;
+        auto say = [&](const char* n, const char* t, bool self, bool hl) { Line l{0, LK::MSG, n, t}; l.self = self, l.hilight = hl; nb.lines.push_back(l); };
+        say("Zed", "hi all", false, false), say("me", "thanks Carol", true, false), say("Bob", "me: look", false, true);
+        say("Amy", "lol", false, false), say("me", "alice: sure", true, false), say("Carol", "ok", false, false);
+        auto rk = nick_rank(nb);
+        assert(rk.at("alice") < rk.at("carol") && rk.at("carol") < rk.at("bob") && rk.at("bob") < rk.at("amy") && rk.at("amy") < rk.at("zed") && !rk.count("dave"));
+    }
+    {  // /web and /bnc
+        std::string restarted;
+        int applied = 0;
+        c.serve_state = [](const std::string& w) { return w == "web" ? std::string("listening on https port 443, 1 browser") : std::string(); };
+        c.serve_restart = [&](const std::string& w) { restarted = w; };
+        c.web_apply = c.bnc_apply = [&] { applied++; };
+        c.exec(c.home, "/web"), assert(has(c.home->lines.back().text, "is on, listening on https port 443"));
+        c.exec(c.home, "/web stop"), assert(!c.on("web", "enabled") && applied == 1);
+        c.exec(c.home, "/web restart"), assert(c.home->lines.back().kind == LK::ERROR && restarted.empty());
+        c.exec(c.home, "/web start"), c.exec(c.home, "/web restart"), assert(c.on("web", "enabled") && restarted == "web" && applied == 2);
+        c.exec(c.home, "/bnc start"), assert(c.on("bnc", "enabled") && applied == 3);
+        auto bc = std::make_shared<BncClient>();
+        bc->on = true, bc->user = "me", bc->net = "ex", bc->ip = "10.0.0.9";
+        c.bnc_add(bc), c.exec(c.home, "/bnc"), assert(has(c.home->lines.back().text, "me/ex from 10.0.0.9"));
+        c.hash_pw = [](const std::string& p) { return "pbkdf2$sha256$1$s$" + p; };
+        c.exec(c.home, "/bnc password"), assert(c.ask_buf == c.home);
+        c.exec(c.home, "short"), assert(c.cfg["bnc"]["password_hash"].empty() && c.home->lines.back().kind == LK::ERROR);
+        c.exec(c.home, "/bnc password"), c.exec(c.home, "a-long-bouncer-pw"), assert(c.cfg["bnc"]["password_hash"] == "pbkdf2$sha256$1$s$a-long-bouncer-pw");
+        c.exec(c.home, "/bnc password off"), assert(!c.cfg["bnc"].count("password_hash"));
+        c.exec(c.home, "/bnc stop"), assert(!c.on("bnc", "enabled") && bc->done);
+        c.bnc_drop(bc->id), c.hash_pw = nullptr, c.serve_state = nullptr, c.serve_restart = nullptr, c.web_apply = c.bnc_apply = nullptr;
+    }
+    {  // /theme install|update|remove from a catalog
+        std::string ocean = "[colors]\ndefault = #c0d0e0 #001020\n[nicks]\npalette = #ff0000 #00ff00\n", bad = "[colors]\ndefault = red\n";
+        auto hx = [](const std::string& r) { std::string o; char t[3]; for (unsigned char ch : r) snprintf(t, 3, "%02x", ch), o += t; return o; };
+        std::map<std::string, std::string> net = {
+            {"https://cat.example/index.json", "[{\"name\":\"ocean\",\"file\":\"themes/ocean.theme\",\"sha256\":\"" + hx(sha256(ocean)) + "\",\"description\":\"blue {x}\"},"
+                                               "{\"name\":\"evil\",\"sha256\":\"00\"},{\"name\":\"nord\",\"sha256\":\"00\"}]"},
+            {"https://cat.example/themes/ocean.theme", ocean}, {"https://cat.example/themes/evil.theme", bad}};
+        c.get_file = [&](const std::string& u, size_t, std::function<void(bool, const std::string&)> done) { done(net.count(u) > 0, net.count(u) ? net[u] : ""); };
+        c.exec(c.home, "/set theme_url https://cat.example");
+        c.exec(c.home, "/theme available"), assert(has(c.home->lines[c.home->lines.size() - 2].text, "ocean: blue {x}"));
+        c.exec(c.home, "/theme install evil"), assert(has(c.home->lines.back().text, "checksum doesn't match") && user_themes.empty());
+        c.exec(c.home, "/theme install nord"), assert(has(c.home->lines.back().text, "comes with the firmware"));
+        c.exec(c.home, "/theme install ocean"), assert(c.theme.name == "ocean" && c.themes_save && has(user_themes, "%%ocean\n" + ocean));
+        assert(theme_names().size() == 47 && c.theme.get("default").bg == 0x001020);
+        c.exec(c.home, "/theme update"), assert(has(c.home->lines.back().text, "up to date"));
+        ocean += "[layout]\nnick_width = 10\n", net["https://cat.example/themes/ocean.theme"] = ocean;
+        net["https://cat.example/index.json"] = "[{\"name\":\"ocean\",\"sha256\":\"" + hx(sha256(ocean)) + "\"}]";
+        clock += 400000, c.exec(c.home, "/theme update"), assert(has(c.home->lines.back().text, "ocean is updated") && c.theme.lay("nick_width", "") == "10");
+        c.exec(c.home, "/theme remove ocean"), assert(user_themes.empty() && c.theme.name == "default" && theme_names().size() == 46);
+        c.exec(c.home, "/theme remove nord"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.get_file = nullptr, c.exec(c.home, "/set theme_url \"\"");
+    }
+    {  // the console: tabs on top, 256 colors, cursor, bell, paste_confirm, complete_suffix, levels
+        Tui t(c);
+        auto in = [&](const std::string& x) { t.input(x.data(), x.size()); };
+        t.resize(100, 30), c.select(b);
+        c.exec(c.home, "/set tab_bar_position top"), c.exec(c.home, "/set colors 256"), c.exec(c.home, "/set cursor off");
+        std::string o = t.render();
+        assert(has(o, "38;5;") && !has(o, "38;2;") && !has(o, "\x1b[?25h") && has(o, " 1:iSekur "));
+        c.exec(c.home, "/set tab_bar_position foo"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.exec(c.home, "/set nick_width 30"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.exec(c.home, "/set cpu_levels 90 50 10"), assert(c.home->lines.back().kind == LK::ERROR);
+        in("\x1b[<0;3;2M"), assert(c.active == c.home);  // a click on the top row's first tab
+        c.exec(c.home, "/set tab_bar_position right"), c.exec(c.home, "/set tab_bar_width 14"), c.select(b), t.render();
+        in("\x1b[<0;3;2M"), assert(c.active == b), in("\x1b[<0;90;2M"), assert(c.active == c.home);  // the list is at the right now, 14 wide
+        c.exec(c.home, "/set tab_bar_width \"\""), c.select(b), t.render();
+        feed(":carol!u@h PRIVMSG me :psst\r\n"), assert(has(t.render(), "\a"));
+        c.exec(c.home, "/set bell_notifications off"), feed(":carol!u@h PRIVMSG me :again\r\n"), assert(!has(t.render(), "\a"));
+        c.exec(c.home, "/set send_typing off"), c.select(b), t.render(), c.take(s);
+        in("\x1b[200~one\r\ntwo\r\x1b[201~"), in("\r");
+        assert(all(c.take(s)) == "PRIVMSG #auto :one\r\nPRIVMSG #auto :two\r\n");
+        c.exec(c.home, "/set paste_confirm 1"), c.select(b);
+        in("\x1b[200~a\nb\nc\x1b[201~\r"), assert(has(t.render(), "Send 3 lines") && c.take(s).empty());
+        in("n"), assert(c.take(s).empty() && has(t.render(), "a\u2424b\u2424c")), in("\r"), assert(has(t.render(), "Send 3 lines"));
+        in("y"), assert(all(c.take(s)) == "PRIVMSG #auto :a\r\nPRIVMSG #auto :b\r\nPRIVMSG #auto :c\r\n");
+        feed(":bobby!u@h JOIN #auto\r\n"), c.exec(c.home, "/set complete_suffix ,"), c.select(b), t.render(), in("bo\t"), assert(has(t.render(), "bobby,"));
+        in("\x15"), c.exec(c.home, "/set complete_suffix off"), in("bo\t"), assert(!has(t.render(), "bobby,")), in("\x15");
+        c.bar_part = [](const std::string& p) { return p == "cpu" ? std::string("cpu 95%\t95") : std::string(); };
+        c.exec(c.home, "/set statusbar cpu"), c.exec(c.home, "/set colors truecolor"), c.select(b);
+        RGB red = c.theme.el.count("status_crit") ? c.theme.get("status_crit").fg : 0xcd3131;  // past 90
+        o = t.render(), assert(has(o, "cpu 95%") && !has(o, "\t95") && has(o, "38;2;" + std::to_string(red >> 16) + ";" + std::to_string(red >> 8 & 255) + ";" + std::to_string(red & 255)));
+        c.bar_part = nullptr;
+        for (const char* k : {"send_typing", "tab_bar_position", "colors", "cursor", "bell_notifications", "paste_confirm", "complete_suffix", "statusbar"}) c.exec(c.home, std::string("/set ") + k + " \"\"");
+    }
 
     // a drop: back with the same channels; gone for good when removed
     c.disconnected(s, "test");

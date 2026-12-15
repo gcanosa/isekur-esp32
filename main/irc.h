@@ -45,6 +45,7 @@ std::string ini_write(const Ini& ini);
 RGB parse_color(const std::string& s);
 std::string rgb_hex(RGB c);
 extern std::string_view themes_blob;  // every theme file, each after a "%%name" line
+extern std::string user_themes;       // the same, for the catalog's themes installed with /theme install (NVS "themes")
 std::vector<std::string> theme_names();
 bool load_theme(const std::string& name, Theme& out);
 RGB nick_rgb(const Theme& t, const std::string& nick);
@@ -65,7 +66,22 @@ std::string escape_tag(const std::string& v);
 
 // ---- core.cpp --------------------------------------------------------------
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0; };  // typed_at: typing_effect, when it started typing itself out (ms)  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; };  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+// e2e_effect, as iSekur's: a line (de)crypts in E2E_FX_MS. Incoming: noise settles into the text, left to right with a little scatter;
+// your own: a band of noise sweeps over it. Text char i of n at now: the glyph to draw instead, or 0 to draw it as is
+constexpr long long E2E_FX_MS = 450;
+inline uint32_t e2e_glyph(const Line& l, size_t i, size_t n, long long now) {
+    double p = (double)(now - l.fx_at) / E2E_FX_MS;
+    if (p >= 1 || n == 0) return 0;
+    uint32_t h = (uint32_t)(i * 2654435761u) ^ (uint32_t)l.fx_at;
+    h ^= h >> 13, h *= 0x5bd1e995u, h ^= h >> 15;
+    if (l.self) {
+        double w = n / 4.0 < 3 ? 3 : n / 4.0, pos = p * (n + w) - w;
+        if (i < pos || i >= pos + w) return 0;
+    } else if (p >= (i + (h % 100) / 25.0) / (n + 4.0)) return 0;
+    static const char CH[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    return (uint32_t)CH[(h + (uint32_t)(now / 45) * 40503u) % 64];  // a new glyph ~22 times a second
+}
 enum class BT { STATUS, CHANNEL, QUERY };
 enum class SS { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED };
 struct Nick { std::string nick, prefix; bool away = false; time_t spoke = 0; };  // spoke: /quiet smart
@@ -165,6 +181,9 @@ int parse_hhmm(const std::string& s);
 std::string tz_rule(const std::string& zone);  // Europe/Berlin, Berlin or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3: the rule; "" if none
 struct Plugin { const char *name, *desc; };      // iSekur's plugins that are built in here: /plugin
 extern const std::vector<Plugin> PLUGINS;
+// nick completion's order, as iSekur's: irc_lower(nick) -> rank, smaller first. Those you named in your messages, newest first,
+// then those who highlighted you, then the others who spoke; a nick not in it goes after them, by name. The webchat's nickRank is the same
+std::map<std::string, long long> nick_rank(const Buffer& b);
 int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 4 mode set, 5 kicked, 6 topic changed; -1 none
 inline constexpr size_t MAX_BUFS = 40;  // private messages can't open tabs (memory) without end
 struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket, all of it under Core::mu
@@ -238,6 +257,15 @@ struct Core {
     Buffer* split_buf = nullptr;
     int split_mode = 0;  // 0 by the width, 1 side by side, 2 one over the other
     void split_cmd(Buffer* b, const std::string& args);
+    // /web and /bnc (cmds.cpp). serve_state("web"|"bnc"): "port 443" while it listens, "" when not; serve_restart: closes and opens it again
+    std::function<std::string(const std::string&)> serve_state;
+    std::function<void(const std::string&)> serve_restart;
+    void serve_cmd(Buffer* b, const std::string& what, std::string args);
+    // /theme install|update|remove (cmds.cpp): the catalog's themes, kept in user_themes (text.cpp); themes_save: main.cpp writes them
+    std::function<void(const std::string& url, size_t cap, std::function<void(bool ok, const std::string& body)> done)> get_file;  // done under mu
+    bool themes_save = false;
+    void theme_cmd(Buffer* b, std::string args);
+    unsigned bells = 0;  // bell_notifications: one more for each private message, mention or invite; the console rings when it changes
     // help.cpp
     void help_cmd(Buffer* b, const std::string& args);
     void guide_cmd(Buffer* b, const std::string& args);
@@ -419,7 +447,7 @@ struct Tui {
     Core& c;
     int w = 80, h = 24;
     bool quit = false;
-    explicit Tui(Core& core) : c(core) { c.screens++; }
+    explicit Tui(Core& core) : c(core), bells_seen(core.bells) { c.screens++; }
     ~Tui() { c.screens--; }
     Tui(const Tui&) = delete;
     void resize(int cols, int rows);
@@ -447,7 +475,13 @@ private:
     void complete();
     std::vector<std::pair<std::string, std::string>> suggest() const;
     bool mouse = false;              // reports on, as sent to the terminal
-    int tabs_w = 0, tabs_from = 0;   // the tab list as drawn: its width, the first row shown
+    int tabs_w = 0, tabs_from = 0, tabs_x = 0;  // the side tab list as drawn: its width, the first row shown, its first column
+    std::vector<std::array<int, 3>> top_tabs;  // tab_bar_position top: each tab's columns (from, to) and its place in bufs
+    unsigned bells_seen;                       // bell_notifications: c.bells when the bell last rang
+    std::string cursor_was;                    // the cursor shape sent (cursor)
+    bool c256 = false;                         // colors 256: as last drawn
+    std::vector<std::string> pasted;           // paste_confirm: the lines waiting for y
+    std::string lay(const char* k, const char* def) const;  // [general] k, else the theme's [layout] k
     std::vector<int> tab_rows;       // the tabs' places in bufs, row by row (a /fold hides some)
     long long anim_at = 0;           // typing_effect: the last frame
     void step(int d);

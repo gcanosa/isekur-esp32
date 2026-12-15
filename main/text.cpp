@@ -113,15 +113,18 @@ static Style parse_style(std::string v) {
     return st;
 }
 std::string_view themes_blob;
+std::string user_themes;
 static bool mirc_colors = true;
 static void each_theme(const std::function<void(std::string, std::string_view)>& f) {
-    for (size_t at = themes_blob.find("%%"); at != std::string_view::npos;) {
-        size_t nl = themes_blob.find('\n', at);
-        if (nl == std::string_view::npos) return;
-        size_t next = themes_blob.find("\n%%", nl);
-        f(trim(std::string(themes_blob.substr(at + 2, nl - at - 2))), themes_blob.substr(nl, next == std::string_view::npos ? next : next - nl));
-        at = next == std::string_view::npos ? next : next + 1;
-    }
+    for (std::string_view blob : {themes_blob, std::string_view(user_themes)})
+        for (size_t at = blob.rfind("%%", 0) == 0 ? 0 : blob.find("\n%%"); at != std::string_view::npos;) {
+            if (blob[at] == '\n') at++;
+            size_t nl = blob.find('\n', at);
+            if (nl == std::string_view::npos) break;
+            size_t next = blob.find("\n%%", nl);
+            f(trim(std::string(blob.substr(at + 2, nl - at - 2))), blob.substr(nl, next == std::string_view::npos ? next : next - nl));
+            at = next == std::string_view::npos ? next : next + 1;
+        }
 }
 std::vector<std::string> theme_names() {
     std::vector<std::string> v;

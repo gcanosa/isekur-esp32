@@ -13,7 +13,7 @@
 #include "freertos/task.h"
 
 static const char* TAG = "bnc";
-static std::atomic<int> want{0}, clients{0};
+static std::atomic<int> want{0}, clients{0}, again{0}, listening{0};  // again: /bnc restart, one more each time; listening: the port while it does
 static std::string crt, key;  // set before the first listen, then never again
 
 static bool put(esp_tls_t* t, const std::string& d) {
@@ -88,7 +88,7 @@ static void client(void* a) {
                     if (bc->want_auth) u = bc->user, p = bc->pass;
                 }
                 if (u.empty() && p.empty()) continue;
-                bool ok = login_ok(u, p, c.ip);  // slow on purpose, and the same lockout as SSH and the webchat
+                bool ok = login_ok(u, p, c.ip, nullptr, true);  // slow on purpose, and the same lockout as SSH and the webchat
                 std::fill(p.begin(), p.end(), 0);
                 ESP_LOGI(TAG, "login %s from %s", ok ? "accepted" : "refused", c.ip.c_str());
                 std::lock_guard<std::recursive_mutex> l(core.mu);
@@ -106,9 +106,10 @@ static void client(void* a) {
 }
 
 static void listener(void*) {
-    int ls = -1, port = 0;
+    int ls = -1, port = 0, seen = 0;
     for (;;) {
-        if (int w = want; w != port) {
+        if (int w = want, a = again; w != port || a != seen) {
+            seen = a;
             if (ls >= 0) {
                 close(ls), ls = -1;
                 ESP_LOGI(TAG, "stopped");
@@ -134,6 +135,7 @@ static void listener(void*) {
                     if (ls >= 0) close(ls), ls = -1;
                 } else ESP_LOGI(TAG, "bouncer on port %d (TLS)", port);
             }
+            listening = ls >= 0 ? port : 0;
         }
         if (ls < 0) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
         fd_set r;
@@ -149,9 +151,14 @@ static void listener(void*) {
     }
 }
 
-void bnc_listen(int port) {  // 0: none. From the main task: the certificate may have to be made, and that writes flash
+void bnc_listen(int port, bool restart) {  // 0: none. From the main task: the certificate may have to be made, and that writes flash
     static bool started = false;
     if (port && crt.empty() && !certificate(crt, key)) { ESP_LOGE(TAG, "no certificate"); return; }
+    if (restart) again++;
     want = port;
     if (!started && port) started = spawn(listener, "bnc", 4096, nullptr);
+}
+std::string bnc_state() {
+    int p = listening, n = clients;
+    return p ? "listening on port " + std::to_string(p) + " (TLS), " + std::to_string(n) + (n == 1 ? " connection" : " connections") : "";
 }

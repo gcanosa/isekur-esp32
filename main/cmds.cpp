@@ -664,3 +664,202 @@ void Core::split_cmd(Buffer* b, const std::string& args) {
     split_buf = t, ver++;
     print(b, LK::INFO, "Split with " + label(t) + std::string(how[split_mode]) + ": Alt+O or a click switches panes, /unsplit closes it");
 }
+
+// ponytail: a nick renamed since is ranked under its old name only, so it goes by name until it speaks again
+std::map<std::string, long long> nick_rank(const Buffer& b) {
+    std::map<std::string, long long> r;
+    auto put = [&](const std::string& n, long long tier, long long age) { r.emplace(irc_lower(n), tier * 1000000000LL + age); };  // newest seen first: emplace keeps it
+    for (int tier = 0; tier < 3; tier++) {  // a nick takes its best tier: tier 0 is put first
+        long long age = 0;
+        for (auto it = b.lines.rbegin(); it != b.lines.rend(); ++it, age++) {
+            const Line& l = *it;
+            if (l.kind != LK::MSG && l.kind != LK::ACTION) continue;
+            if (tier == 0 && l.self) {  // "alice: hi", "thanks bob": every word of yours that could be a nick
+                std::string w;
+                for (char ch : l.text + " ")
+                    if (isalnum((unsigned char)ch) || (ch && strchr("[]\\`_^{|}-", ch))) w += ch;
+                    else if (!w.empty()) put(w, 0, age), w.clear();
+            } else if (!l.self && (tier == 2 || (tier == 1 && l.hilight))) put(l.nick, tier, age);
+        }
+    }
+    return r;
+}
+
+// ---- /web and /bnc: start, stop, restart, how it is; /bnc password ------------------------------------
+void Core::serve_cmd(Buffer* b, const std::string& w, std::string args) {
+    bool web = w == "web";
+    std::string a = word(args), name = web ? "The webchat" : "The bouncer";
+    auto info = [&](const std::string& t) { print(b, LK::INFO, t); };
+    auto drop = [&](const char* why) { if (!web) for (auto& x : bncs) bnc_put(*x, std::string("ERROR :Closing link: ") + why), x->done = true; };
+    if (a == "on") a = "start";
+    if (a == "off") a = "stop";
+    if (a == "start" || a == "stop") {
+        bool want = a == "start";
+        if (want == on(w, "enabled")) return info(name + " is " + (want ? "on" : "off") + " already" + (want ? ": /" + w + " restart starts it again" : ""));
+        if (!want) drop("the bouncer stops");
+        cfg[w]["enabled"] = want ? "on" : "off", save = true, ver++;
+        if (web && web_apply) web_apply();
+        if (!web && bnc_apply) bnc_apply();
+        return info(name + (want ? " starts on port " + opt(w, "port") : " stops") + (want ? "" : web ? ": the console still works, /web start brings it back" : ""));
+    }
+    if (a == "restart") {
+        if (!on(w, "enabled")) return print(b, LK::ERROR, name + " is off: /" + w + " start");
+        drop("the bouncer restarts");
+        if (serve_restart) serve_restart(w);
+        return info(name + " starts again on port " + opt(w, "port"));
+    }
+    if (a == "password" && !web) {
+        std::string p = word(args);
+        if (p == "off" || p == "clear") {
+            cfg["bnc"].erase("password_hash"), save = true;
+            return info("The bouncer takes the board's login again (/login)");
+        }
+        if (!p.empty()) return print(b, LK::ERROR, "Usage: /bnc password, alone: it asks for it, hidden. /bnc password off: the board's login again");
+        return ask(b, "bouncer password", [this, id = b->id](const std::string& pw) {
+            Buffer* x = by_id(id) ? by_id(id) : home;
+            if (pw.size() < 10 || pw.size() > 128) return print(x, LK::ERROR, "The password needs 10 to 128 characters: nothing changed");
+            if (!hash_pw) return print(x, LK::ERROR, "No login here");
+            cfg["bnc"]["password_hash"] = hash_pw(pw), save = true;
+            print(x, LK::INFO, "Saved: IRC clients log in to the bouncer as " + opt("login", "user") + "/network:that password now; SSH and the webchat keep the board's");
+        });
+    }
+    if (!a.empty() && a != "status") return print(b, LK::ERROR, "Usage: /" + w + (web ? " [status|start|stop|restart]" : " [status|start|stop|restart|password]"));
+    std::string st = serve_state ? serve_state(w) : "";
+    info(name + " is " + (on(w, "enabled") ? "on" : "off") + (st.empty() ? on(w, "enabled") ? ", not listening yet" : "" : ", " + st));
+    if (web) return;
+    info(std::string("Clients log in with ") + (cfg["bnc"]["password_hash"].empty() ? "the board's login" : "the bouncer's own password (/bnc password off: the board's login)") + ": PASS user/network:password");
+    for (auto& x : bncs) info("  " + (x->on ? x->user + (x->net.empty() ? "" : "/" + x->net) : "logging in") + " from " + x->ip);
+    if (bncs.empty()) info("No client is on");
+}
+
+// ---- /theme available|install|update|remove: the community catalog (github.com/gcanosa/isekur-themes) ------------
+using Entry = std::map<std::string, std::string>;
+static std::map<std::string, Entry> catalog;  // name -> its index.json entry
+static long long catalog_at = -1;
+static std::map<std::string, std::string> mine() {  // the installed ones: name -> the file as it came
+    std::map<std::string, std::string> m;
+    std::string_view u = user_themes;
+    for (size_t at = u.rfind("%%", 0) == 0 ? 0 : std::string_view::npos; at != std::string_view::npos;) {
+        size_t nl = u.find('\n', at);
+        if (nl == std::string_view::npos) break;
+        size_t next = u.find("\n%%", nl);
+        std::string_view body = u.substr(nl + 1, next == std::string_view::npos ? u.size() - nl - 2 : next - nl - 1);
+        m[trim(std::string(u.substr(at + 2, nl - at - 2)))] = std::string(body);
+        at = next == std::string_view::npos ? next : next + 1;
+    }
+    return m;
+}
+static void mine_put(const std::map<std::string, std::string>& m) {
+    user_themes.clear();
+    for (auto& [n, t] : m) user_themes += "%%" + n + "\n" + t + "\n";
+}
+static std::string hexs(const std::string& raw) {
+    static const char* H = "0123456789abcdef";
+    std::string o;
+    for (unsigned char ch : raw) o += H[ch >> 4], o += H[ch & 15];
+    return o;
+}
+static bool shipped(const std::string& n) {
+    auto m = mine();
+    if (m.count(n)) return false;
+    auto all = theme_names();
+    return std::find(all.begin(), all.end(), n) != all.end();
+}
+static std::map<std::string, Entry> parse_index(const std::string& j) {  // an array of flat objects
+    std::map<std::string, Entry> out;
+    bool str = false, esc = false;
+    size_t from = std::string::npos;
+    for (size_t i = 0; i < j.size(); i++) {
+        char ch = j[i];
+        if (str) { esc = !esc && ch == '\\'; if (ch == '"' && !esc) str = false; if (ch != '\\') esc = false; continue; }
+        if (ch == '"') str = true;
+        else if (ch == '{') from = i;
+        else if (ch == '}' && from != std::string::npos) {
+            Entry e = json_flat(j.substr(from, i - from + 1));
+            if (!e["name"].empty() && e["name"].find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos) out[e["name"]] = e;
+            from = std::string::npos;
+        }
+    }
+    return out;
+}
+
+void Core::theme_cmd(Buffer* b, std::string args) {
+    std::string w = word(args), n = word(args);
+    auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
+    if (w.empty()) {
+        std::string l, u;
+        for (auto& x : theme_names()) l += " " + x;
+        for (auto& [x, t] : mine()) u += " " + x;
+        print(b, LK::INFO, "Theme: " + theme.name + ". There are:" + l);
+        return print(b, LK::INFO, (u.empty() ? std::string("None from the catalog yet") : "From the catalog:" + u) + ". /theme available lists the catalog's, /theme install name puts one on");
+    }
+    if (w != "available" && w != "install" && w != "update" && w != "remove") return set(b, "general.theme " + w);
+    if (w == "remove") {
+        auto m = mine();
+        if (n.empty() || !m.count(n)) return err(n.empty() ? "Usage: /theme remove name" : shipped(n) ? n + " comes with the firmware: it can't be removed" : "No catalog theme " + n + " here");
+        m.erase(n), mine_put(m), themes_save = true;
+        if (theme.name == n) set(b, "general.theme default");
+        return print(b, LK::INFO, n + " is removed");
+    }
+    if (!get_file) return err("No network here to reach the catalog");
+    std::string base = opt("general", "theme_url");
+    if (base.rfind("https://", 0) != 0) return err("general.theme_url must start with https://");
+    if (base.back() != '/') base += "/";
+    if (w == "install" && (n.empty() || n.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)) return err("Usage: /theme install name (/theme available lists them)");
+    if (w == "install" && shipped(n)) return err(n + " comes with the firmware already: /theme " + n);
+    int id = b->id;
+    // the file of one theme, checked against the catalog's sha256, then kept
+    auto fetch_one = [this, id, base](const std::string& name, bool apply) {
+        Entry e = catalog[name];
+        std::string want = e["sha256"], file = e["file"].empty() ? "themes/" + name + ".theme" : e["file"];
+        get_file(base + file, 64 << 10, [this, id, name, want, apply, base](bool ok, const std::string& body) {
+            Buffer* x = by_id(id) ? by_id(id) : home;
+            if (!ok) return print(x, LK::ERROR, name + ": the catalog couldn't be reached");
+            if (hexs(sha256(body)) != want) return print(x, LK::ERROR, name + ": refused, its checksum doesn't match the catalog's");
+            if (body.rfind("%%", 0) == 0 || body.find("\n%%") != std::string::npos) return print(x, LK::ERROR, name + ": refused, a line starts with %%");
+            auto m = mine();
+            m[name] = body;
+            size_t total = 0;
+            for (auto& [k, t] : m) total += k.size() + t.size() + 4;
+            if (total > (40 << 10)) return print(x, LK::ERROR, name + ": no room, the catalog's themes here are up to 40 KB together (/theme remove one)");
+            mine_put(m), themes_save = true;
+            Theme t;
+            if (!load_theme(name, t)) return print(x, LK::ERROR, name + ": not a theme iSekur can read");
+            if (apply || theme.name == name) set(x, "general.theme " + name);
+            print(x, LK::INFO, name + (apply ? " is installed" : " is updated") + " (from " + url_host(base) + ")");
+        });
+    };
+    auto then = [this, id, w, n, fetch_one] {
+        Buffer* x = by_id(id) ? by_id(id) : home;
+        if (w == "available") {
+            auto m = mine();
+            int k = 0;
+            for (auto& [name, e] : catalog) {
+                if (shipped(name)) continue;
+                std::string st = !m.count(name) ? "" : hexs(sha256(m[name])) == e["sha256"] ? "  [installed]" : "  [installed, /theme update]";
+                print(x, LK::INFO, name + st + (e["author"].empty() ? "" : "  by " + e["author"]) + (e["description"].empty() ? "" : ": " + e["description"]));
+                k++;
+            }
+            return print(x, LK::INFO, k ? "/theme install name puts one on" : "The catalog has nothing that isn't here already");
+        }
+        if (w == "install") {
+            if (!catalog.count(n)) return print(x, LK::ERROR, "The catalog has no theme " + n + ": /theme available");
+            return fetch_one(n, true);
+        }
+        auto m = mine();  // update
+        if (!n.empty() && !m.count(n)) return print(x, LK::ERROR, shipped(n) ? n + " comes with the firmware: it is updated with it (/update)" : "No catalog theme " + n + " here");
+        int k = 0;
+        for (auto& [name, t] : m)
+            if ((n.empty() || name == n) && catalog.count(name) && hexs(sha256(t)) != catalog[name]["sha256"]) fetch_one(name, false), k++;
+        if (!k) print(x, LK::INFO, m.empty() ? "No theme from the catalog here: /theme available" : n.empty() ? "Your themes are up to date with the catalog" : n + " is up to date");
+    };
+    long long now = now_ms ? now_ms() : 0;
+    if (catalog_at >= 0 && now - catalog_at < 300000) return then();  // raw.githubusercontent.com caches about 5 minutes anyway
+    print(b, LK::INFO, "Asking the catalog at " + url_host(base) + "...");
+    get_file(base + "index.json", 256 << 10, [this, id, then, now](bool ok, const std::string& body) {
+        auto idx = ok ? parse_index(body) : std::map<std::string, Entry>{};
+        if (idx.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, "The catalog couldn't be reached (general.theme_url)");
+        catalog = std::move(idx), catalog_at = now;
+        then();
+    });
+}

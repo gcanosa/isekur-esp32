@@ -425,6 +425,14 @@ void board_cert_load() {
     mbedtls_x509_crt_free(&x);
 }
 
+static int web_port = 0;  // the port it listens on, while it does
+std::string web_state() {
+    std::lock_guard<std::recursive_mutex> l(core.mu);
+    if (!server) return "";
+    size_t n = clients.size();
+    return "listening on https port " + std::to_string(web_port) + ", " + std::to_string(n) + (n == 1 ? " browser" : " browsers");
+}
+
 void web_start(bool on) {
     if (!on) {
         httpd_handle_t h;
@@ -438,7 +446,7 @@ void web_start(bool on) {
         if (h) ESP_LOGI(TAG, "stopped");
         return;
     }
-    static int port = 0;
+    int& port = web_port;
     int want;
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);

@@ -35,7 +35,7 @@ static const char* TAG = "isekur";
 Core core;
 static esp_netif_t* netif;
 // asked for by a command (any task), done by the main loop: its stack is in internal RAM, so it may write flash
-static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false}, do_power{true}, do_bnc{true};
+static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false}, do_power{true}, do_bnc{true}, web_again{false}, bnc_again{false};
 static std::atomic<long long> wifi_retry{0};
 // the setup network: an access point of its own while there is no Wi-Fi to join
 static std::atomic<bool> sta_up{false}, ap_on{false};
@@ -113,7 +113,7 @@ std::string hash_password(const std::string& pw) {
     return "pbkdf2$sha256$" + std::to_string(ROUNDS) + "$" + salt + "$" + hex(pbkdf2(pw, salt, ROUNDS));
 }
 
-bool login_ok(const std::string& user, const std::string& pass, const std::string& ip, int* wait) {
+bool login_ok(const std::string& user, const std::string& pass, const std::string& ip, int* wait, bool bnc) {
     static std::mutex one;  // a guess at a time, whoever asks
     static std::map<std::string, std::pair<int, long long>> fails;  // ip -> (how many, locked until)
     std::lock_guard<std::mutex> g(one);
@@ -126,6 +126,7 @@ bool login_ok(const std::string& user, const std::string& pass, const std::strin
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);
         u = core.cfg["login"]["user"], h = core.cfg["login"]["hash"];
+        if (bnc && !core.cfg["bnc"]["password_hash"].empty()) h = core.cfg["bnc"]["password_hash"];  // /bnc password
     }
     auto p = split(h, '$');
     if (p.size() != 5 || p[4].size() != 64 || pass.size() > 256) return false;
@@ -447,11 +448,12 @@ static std::string bar_part(const std::string& p) {
     } else if (p == "cpu") {  // both cores, since the last time (the first: since boot)
         static uint64_t was, idle;
         uint64_t id = ulTaskGetIdleRunTimeCounterForCore(0) + ulTaskGetIdleRunTimeCounterForCore(1), span = 2 * (t - was);
-        if (span) snprintf(b, sizeof b, "cpu %d%%", 100 - (int)std::min<uint64_t>(100, (id - idle) * 100 / span));
+        if (span) { int pct = 100 - (int)std::min<uint64_t>(100, (id - idle) * 100 / span); snprintf(b, sizeof b, "cpu %d%%\t%d", pct, pct); }  // \t: the percent, for cpu_levels
         was = t, idle = id;
-    } else if (p == "mem")
-        snprintf(b, sizeof b, "mem %uK·%.1fM", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0);
-    else if (p == "temp") {
+    } else if (p == "mem") {
+        size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), all = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+        snprintf(b, sizeof b, "mem %uK·%.1fM\t%d", (unsigned)(fr / 1024), heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, all ? (int)((all - fr) * 100 / all) : 0);  // \t: internal RAM in use, for mem_levels
+    } else if (p == "temp") {
         std::string s = sys_part("temp");  // "Temp: 41 °C"
         if (s.size() > 6) snprintf(b, sizeof b, "%s", ("temp " + s.substr(6)).c_str());
     }
@@ -523,6 +525,26 @@ extern "C" void app_main() {
     core.ntp_apply = [] { do_ntp = true; };
     core.power_apply = [] { do_power = true; };
     core.bnc_apply = [] { do_bnc = true; };
+    core.serve_state = [](const std::string& w) { return w == "web" ? web_state() : bnc_state(); };
+    core.serve_restart = [](const std::string& w) { if (w == "web") web_again = do_web = true; else bnc_again = do_bnc = true; };
+    core.get_file = [](const std::string& url, size_t cap, std::function<void(bool, const std::string&)> done) {  // /theme: in a task of its own
+        struct Job { std::string url; size_t cap; std::function<void(bool, const std::string&)> done; };
+        auto* j = new Job{url, cap, std::move(done)};
+        if (!spawn([](void* a) {
+                Job* j = (Job*)a;
+                std::string body;
+                bool ok = fetch_file(j->url, j->cap, body);
+                {
+                    std::lock_guard<std::recursive_mutex> l(core.mu);
+                    j->done(ok, body);
+                }
+                delete j;
+                finish();
+            }, "get", 8192, j)) {
+            j->done(false, "");
+            delete j;
+        }
+    };
     core.clock_status = clock_status;
 #if !CONFIG_ETH_USE_OPENETH
     core.wifi_scan = [](std::function<void(const std::vector<WifiNet>&)> done) {
@@ -569,6 +591,7 @@ extern "C" void app_main() {
     board_cert_load();  // the networks may want it (server.tls_cert)
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);
+        user_themes = kept("themes");  // before init(): the theme set may be one of them
         core.init(ini_parse(kept("conf"), false));
         setenv("TZ", tz_rule(core.opt("general", "timezone")).c_str(), 1), tzset();
     }
@@ -577,16 +600,18 @@ extern "C" void app_main() {
     do_web = do_ntp = true;
     bool ssh = false;
     for (;;) {
-        std::string conf;
-        bool login, web, no_wifi, setup_ap;
+        std::string conf, themes;
+        bool login, web, no_wifi, setup_ap, themes_save = false;
         {
             std::lock_guard<std::recursive_mutex> l(core.mu);
             core.tick();
             if (core.save) conf = ini_write(core.cfg), core.save = false;
+            if (core.themes_save) themes = user_themes, themes_save = true, core.themes_save = false;
             login = !core.cfg["login"]["hash"].empty(), web = core.on("web", "enabled");
             no_wifi = core.cfg["wifi"]["ssid"].empty(), setup_ap = core.on("wifi", "setup_ap");
         }
         if (!conf.empty()) keep("conf", conf);
+        if (themes_save) keep("themes", themes);
         if (do_wifi.exchange(false)) wifi_join();
         if (long long at = wifi_retry; at && core.now_ms() >= at) wifi_retry = 0, esp_wifi_connect();
 #if !CONFIG_ETH_USE_OPENETH
@@ -602,6 +627,7 @@ extern "C" void app_main() {
         if (do_web.exchange(false)) {  // without a login only the setup page listens, and only on the setup network
             if (!login) ESP_LOGW(TAG, "no login yet: SSH and the webchat wait for one. Type: login <user> <password>, or use the setup network");
             else if (!ssh) ssh = true, ssh_start();
+            if (web_again.exchange(false)) web_start(false);  // /web restart
             web_start((login && web) || setup);
         }
         if (do_ntp.exchange(false)) ntp_start();
@@ -612,7 +638,7 @@ extern "C" void app_main() {
                 std::lock_guard<std::recursive_mutex> l(core.mu);
                 port = core.on("bnc", "enabled") && login ? atoi(core.opt("bnc", "port").c_str()) : 0;
             }
-            bnc_listen(port);
+            bnc_listen(port, bnc_again.exchange(false));
         }
         ota_main();
         if (do_reboot) {  // what came in since the save above (a /restore) is written first

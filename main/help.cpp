@@ -136,7 +136,11 @@ static const std::vector<HelpInfo> HELP = {
     {"set", "Settings", "Alone: every setting, by section. A name: its value and what it does. With a value: changes it, kept at once. \"\" empties it; "
                         "quotes keep spaces. server.<name>.* are a network's.",
      "/set\n/set general.nick\n/set general.nick bob\n/set sysinfo.separator \" / \"\n/set server.libera.sasl_pass mypassword"},
-    {"theme", "Settings", "Alone: the themes and the one in use. A name: uses it, in the console and the webchat.", "/theme\n/theme nord"},
+    {"theme", "Settings", "Alone: the themes and the one in use. A name: uses it, in the console and the webchat. "
+                          "available lists the community catalog's (github.com/gcanosa/isekur-themes, or general.theme_url): install puts one on the board and uses it, "
+                          "update gets the catalog's newer version of the ones installed (or of the one named), remove takes one off. Each file is checked against the catalog's sha256; "
+                          "they are kept in the board's flash (up to 40 KB together) and stay through an /update.",
+     "/theme\n/theme nord\n/theme available\n/theme install amoled\n/theme update\n/theme remove amoled"},
     {"plugin", "Settings", "iSekur's plugins that are built in here: autoaway, preview (link previews), screensaver, twilight. Alone: a window with them; "
                            "enable and disable switch one; set changes its settings.",
      "/plugin\n/plugin enable autoaway\n/plugin set autoaway idle 20"},
@@ -149,7 +153,12 @@ static const std::vector<HelpInfo> HELP = {
                          "-say sends it to this chat. sysinfo.parts and sysinfo.separator change it.", "/sysinfo\n/sysinfo cpu memory\n/sysinfo -say"},
     {"wifi", "Board", "Alone: the network the board is on. scan lists those around. A name and password joins one (kept). If it can't, the board opens its own "
                       "iSekur-XXXX network to set it up again (wifi.setup_ap).", "/wifi\n/wifi scan\n/wifi \"Home WiFi\" \"its password\""},
-    {"web", "Board", "Starts or stops the webchat (https on web.port).", "/web on\n/web off"},
+    {"web", "Board", "Alone: whether the webchat is on, its port and how many browsers are on it. stop closes it (the console goes on, with less memory and CPU in use), "
+                     "start opens it again (both kept as web.enabled), restart closes and opens it.", "/web\n/web stop\n/web start\n/web restart"},
+    {"bnc", "Board", "The bouncer, for other IRC clients (HexChat, irssi, a phone app): alone, whether it listens and who is on. start and stop (kept as bnc.enabled; stop drops "
+                     "the clients), restart drops them and listens again. password asks, hidden, for a password of the bouncer's own, so the board's login isn't in every IRC client; "
+                     "password off goes back to the board's login. Clients log in with PASS user/network:password, TLS on bnc.port.",
+     "/bnc\n/bnc start\n/bnc password\n/bnc password off\n/bnc restart\n/bnc stop"},
     {"login", "Board", "The user and password for SSH and the webchat (kept as a hash).", "/login admin a-long-password"},
     {"log", "Board", "Logs channels and private chats to the SD card, only while one is in (never the board's own flash).", "/log on\n/log off"},
     {"logs", "Board", "The webchat's window to browse and search the SD card's logs.", "/logs"},

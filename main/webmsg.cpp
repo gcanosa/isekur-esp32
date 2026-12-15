@@ -54,7 +54,7 @@ std::string Core::web_order() {
 std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":" + json_str(opt("general", "web_font") == "theme" ? "" : opt("general", "web_font")) +
                     ",\"fsize\":" + json_str(opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")) +
-                    ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":\"\",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
+                    ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":" + json_str(opt("general", "timestamp_hover")) + ",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
                     ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     if (tinted()) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,1]", tint[0], tint[1], tint[2]);
@@ -73,7 +73,7 @@ std::string Core::web_theme() {
         if (!theme.el.count(k)) el(k, theme.get(from));
     o += "},\"lay\":{";
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
-    o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":\":\"},\"nicks\":[";
+    o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"nicks\":[";
     for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg).fg));
     RGB self = on("general", "own_nick_color") && theme.self_nick >= 0 ? theme.self_nick : theme.get("msg_self").fg;  // own_nick_color: a color no other nick has
     o += "],\"self\":" + json_str(rgb_hex(shade({self, -1, 0}, dbg).fg)) + ",\"themes\":[";

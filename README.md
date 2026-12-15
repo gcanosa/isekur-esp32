@@ -5,7 +5,7 @@ A small iSekur IRC client that lives on the board and stays connected. You use i
 - **SSH**: `ssh <user>@<board>` opens the client in your terminal.
 - **Webchat**: `https://<board>` serves iSekur's own webchat page.
 
-All 46 iSekur themes are in the firmware. There is no plugin system, but four of iSekur's plugins are built in (below).
+All 46 iSekur themes are in the firmware, and the community catalog's ([isekur-themes](https://github.com/gcanosa/isekur-themes)) can be added: `/theme available` lists them, `/theme install amoled` puts one on (checked against the catalog's sha256, kept in flash, up to 40 KB together), `/theme update` gets their newer versions, `/theme remove amoled` takes one off. `general.theme_url` points at another catalog. There is no plugin system, but four of iSekur's plugins are built in (below).
 
 ## The board
 
@@ -82,7 +82,11 @@ A channel you join is added to its network's autojoin, and leaving it (`/part`, 
 
 ## The console
 
-While you type a command its usage shows above the line (with `/set `, the settings and their values); Tab completes it. The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys.
+While you type a command its usage shows above the line (with `/set `, the settings and their values); Tab completes it. Tab on a nick offers the people you talk with first: those you named in your messages, then those who mentioned you, then those who spoke, then the rest by name (the webchat too). The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys.
+
+The console's look, as in the full iSekur: `tab_bar_position left|right|top`, `tab_bar_width`, `nicklist_width`, `nick_width` (empty: the theme's), `colors 256` for a terminal without 24-bit color, `cursor blink|block|off`, `complete_suffix` (`:` gives "bob: "), `bell_notifications` (the terminal's bell for private messages, mentions and invites), `e2e_effect`, `cpu_levels` and `mem_levels` for `/statusbar`, `banner_mono`. A paste of several lines sends each as a message; more than `paste_confirm` lines (5) asks first.
+
+`/web` says whether the webchat is on and how many browsers use it; `/web stop` closes it (the console goes on, with less memory and CPU in use), `/web start` and `/web restart`.
 
 `/statusbar up cpu mem temp lag` puts the board's uptime, load, free memory, temperature and the network's lag at the right of the status bar (`/statusbar off` takes them away). `/spoiler text` sends text hidden black on black (a click shows it in the webchat, `/reveal` in the console); `/sv` shows the version, `/sv -yes` shows it off.
 
@@ -124,9 +128,10 @@ Where the server offers them (Ergo, soju, Libera, InspIRCd...):
 
 Other IRC clients (HexChat, irssi, WeeChat, a phone app) can use the board's connections, as with ZNC:
 
-    /set bnc.enabled on         # TLS on bnc.port (6697), with the board's own certificate
+    /bnc start                  # TLS on bnc.port (6697), with the board's own certificate (the same as /set bnc.enabled on)
+    /bnc password               # optional: a password of its own, asked for hidden, so IRC clients don't carry the board's login
 
-In the client: the board's address, port 6697, TLS on (accept its certificate), and as the server password `user/network:password`, with the board's login and one of its networks (`/server` lists them; without `/network`, the first). A client gets that network's open channels and the last `bnc.replay` lines of each chat (50), with their times, then everything as it happens; what it says shows in the terminal and the webchat too, encrypted where `/e2e` is on. Three clients at a time; wrong passwords lock out as for SSH.
+In the client: the board's address, port 6697, TLS on (accept its certificate), and as the server password `user/network:password`, with the board's login and one of its networks (`/server` lists them; without `/network`, the first). A client gets that network's open channels and the last `bnc.replay` lines of each chat (50), with their times, then everything as it happens; what it says shows in the terminal and the webchat too, encrypted where `/e2e` is on. Three clients at a time; wrong passwords lock out as for SSH. `/bnc` shows who is on; `/bnc stop` and `/bnc restart` drop them, `/bnc password off` goes back to the board's login.
 
 Clients that speak IRCv3 can log in by SASL PLAIN instead (user `user/network`, the board's password), and ask for `server-time`, `echo-message`, `batch`, `draft/chathistory` (then they fetch history themselves instead of getting the replay), `away-notify`, `account-notify`, `chghost`, `setname`. The bouncer listens on IPv6 as well as IPv4.
 
