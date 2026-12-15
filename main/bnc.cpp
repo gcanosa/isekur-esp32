@@ -1,5 +1,5 @@
 // The bouncer's sockets: TLS only (the board's certificate, the webchat's), up to 3 clients, a task each.
-// What they say is bouncer.cpp's. ponytail: IPv4 only
+// What they say is bouncer.cpp's. IPv6 and IPv4
 #include "board.h"
 #include <atomic>
 #include <cerrno>
@@ -115,12 +115,21 @@ static void listener(void*) {
             }
             port = w;
             if (port) {
+                // IPv6 and IPv4 on one socket (lwIP: an IPv6 one bound to :: takes both); IPv4 alone if that fails
+                sockaddr_in6 a6 = {};
+                a6.sin6_family = AF_INET6, a6.sin6_port = htons(port), a6.sin6_addr = in6addr_any;
                 sockaddr_in a = {};
                 a.sin_family = AF_INET, a.sin_port = htons(port), a.sin_addr.s_addr = htonl(INADDR_ANY);
-                int one = 1;
-                ls = socket(AF_INET, SOCK_STREAM, 0);
-                if (ls >= 0) setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-                if (ls < 0 || bind(ls, (sockaddr*)&a, sizeof a) || listen(ls, 2)) {
+                int one = 1, zero = 0;
+                ls = socket(AF_INET6, SOCK_STREAM, 0);
+                if (ls >= 0) setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one), setsockopt(ls, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+                if (ls >= 0 && bind(ls, (sockaddr*)&a6, sizeof a6)) close(ls), ls = -1;
+                if (ls < 0) {
+                    ls = socket(AF_INET, SOCK_STREAM, 0);
+                    if (ls >= 0) setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+                    if (ls >= 0 && bind(ls, (sockaddr*)&a, sizeof a)) close(ls), ls = -1;
+                }
+                if (ls < 0 || listen(ls, 2)) {
                     ESP_LOGE(TAG, "can't listen on %d", port);
                     if (ls >= 0) close(ls), ls = -1;
                 } else ESP_LOGI(TAG, "bouncer on port %d (TLS)", port);

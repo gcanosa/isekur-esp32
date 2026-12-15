@@ -163,6 +163,9 @@ struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket
     int id = 0;
     std::string ip, nick, user, pass, net;
     bool cap_neg = false, cap_time = false, got_user = false, want_auth = false, on = false, done = false;
+    std::set<std::string> caps;  // what it asked for: server-time, echo-message, batch, draft/chathistory, away-notify...
+    bool sasl = false, authed = false;  // logging in by SASL PLAIN; the login was right
+    int fails = 0;
     std::deque<std::string> out;  // lines for it, without \r\n
     size_t out_bytes = 0;
 };
@@ -223,7 +226,7 @@ struct Core {
     void bnc_line(BncClient& c, const std::string& line);
     void bnc_login(BncClient& c, bool ok);
     void bnc_put(BncClient& c, const std::string& line);
-    void bnc_relay(Server* s, const std::string& line, const std::string& time = "");
+    void bnc_relay(Server* s, const std::string& line, const std::string& time = "", const char* need = nullptr);  // need: only clients with that cap
     void bnc_from_server(Server* s, const std::string& raw, const Msg& m);
     int bnc_add(std::shared_ptr<BncClient> c);
     void bnc_drop(int id);

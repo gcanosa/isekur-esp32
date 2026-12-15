@@ -146,7 +146,7 @@ std::string peer_ip(int fd) {
         if (a.ss_family == AF_INET) inet_ntop(AF_INET, &((sockaddr_in*)&a)->sin_addr, b, sizeof b);
         else inet_ntop(AF_INET6, &((sockaddr_in6*)&a)->sin6_addr, b, sizeof b);
     }
-    return b;
+    return strncmp(b, "::ffff:", 7) == 0 && strchr(b, '.') ? b + 7 : b;  // IPv4 through the IPv6 socket: as IPv4
 }
 
 // ---- the network ---------------------------------------------------------------------
@@ -162,6 +162,7 @@ static void on_net(void*, esp_event_base_t base, int32_t id, void*) {
         wifi_retry = core.now_ms() + (ap_on ? 15000 : 3000);  // each try moves the radio off the setup network's channel for a moment
     }
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) sta_up = true, sta_down_at = 0, sta_up_at = core.now_ms();
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED && netif) esp_netif_create_ip6_linklocal(netif);  // IPv6: link-local, then SLAAC gives the rest
     if (base == IP_EVENT && (id == IP_EVENT_STA_GOT_IP || id == IP_EVENT_ETH_GOT_IP)) ESP_LOGI(TAG, "address %s: ssh <user>@%s or https://%s", address().c_str(), address().c_str(), address().c_str());
 }
 static void wifi_join() {  // with the settings as they are now
@@ -333,6 +334,13 @@ static std::string status() {
     o += "\nUp " + std::to_string(up / 1440) + "d " + std::to_string(up / 60 % 24) + "h " + std::to_string(up % 60) + "m";
     o += "\nFree memory: " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB internal (lowest " + std::to_string(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024) + "), " +
          std::to_string(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + " KB PSRAM";
+    esp_ip6_addr_t v6[CONFIG_LWIP_IPV6_NUM_ADDRESSES];
+    int n6 = netif ? esp_netif_get_all_ip6(netif, v6) : 0;
+    for (int i = 0; i < n6; i++) {
+        char b6[48];
+        if (esp_netif_ip6_get_addr_type(&v6[i]) == ESP_IP6_ADDR_IS_GLOBAL || esp_netif_ip6_get_addr_type(&v6[i]) == ESP_IP6_ADDR_IS_UNIQUE_LOCAL)
+            o += "\nIPv6: " + std::string(ip6addr_ntoa_r((const ip6_addr_t*)&v6[i], b6, sizeof b6));
+    }
     if (std::string sd = core.sd_status(); !sd.empty()) o += "\n" + sd;
     return o + "\n" + clock_status() + "\nSSH host key: " + ssh_fingerprint;
 }

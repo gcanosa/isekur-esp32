@@ -114,6 +114,8 @@ Other IRC clients (HexChat, irssi, WeeChat, a phone app) can use the board's con
 
 In the client: the board's address, port 6697, TLS on (accept its certificate), and as the server password `user/network:password`, with the board's login and one of its networks (`/server` lists them; without `/network`, the first). A client gets that network's open channels and the last `bnc.replay` lines of each chat (50), with their times, then everything as it happens; what it says shows in the terminal and the webchat too, encrypted where `/e2e` is on. Three clients at a time; wrong passwords lock out as for SSH.
 
+Clients that speak IRCv3 can log in by SASL PLAIN instead (user `user/network`, the board's password), and ask for `server-time`, `echo-message`, `batch`, `draft/chathistory` (then they fetch history themselves instead of getting the replay), `away-notify`, `account-notify`, `chghost`, `setname`. The bouncer listens on IPv6 as well as IPv4.
+
 The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server host port -tls -name x`, then `/set server.x.password user/network:password`. What you say from the bouncer's other clients shows here as yours.
 
 ## Logs, on an SD card

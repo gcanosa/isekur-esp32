@@ -10,9 +10,10 @@ void Core::bnc_put(BncClient& c, const std::string& l) {
     if (c.out_bytes > 256 * 1024) { c.done = true; return; }  // it doesn't read: let it go rather than fill the memory
     c.out.push_back(l), c.out_bytes += l.size();
 }
-void Core::bnc_relay(Server* s, const std::string& l, const std::string& time) {
+void Core::bnc_relay(Server* s, const std::string& l, const std::string& time, const char* need) {
     for (auto& c : bncs)
-        if (c->on && c->id != bnc_from && c->net == s->name) bnc_put(*c, (c->cap_time && !time.empty() ? "@time=" + time + " " : "") + l);
+        if (c->on && c->net == s->name && (c->id != bnc_from || c->caps.count("echo-message")) && (!need || c->caps.count(need)))
+            bnc_put(*c, (c->cap_time && !time.empty() ? "@time=" + time + " " : "") + l);
 }
 void Core::bnc_from_server(Server* s, const std::string& raw, const Msg& m) {  // a line from the network, as the clients get it
     if (bncs.empty()) return;
@@ -23,7 +24,78 @@ void Core::bnc_from_server(Server* s, const std::string& raw, const Msg& m) {  /
     if (auto bt = m.tags.find("batch"); bt != m.tags.end() && s->hist.count(bt->second)) return;  // history the board asked for
     std::string l = raw[0] == '@' ? raw.substr(std::min(raw.size(), raw.find(' ') + 1)) : raw;
     auto t = m.tags.find("time");
-    bnc_relay(s, l, t == m.tags.end() ? "" : t->second);
+    // the clients get these only if they asked for them: a client that didn't can't read them
+    const char* need = c == "AWAY" ? "away-notify" : c == "ACCOUNT" ? "account-notify" : c == "CHGHOST" ? "chghost" : c == "SETNAME" ? "setname" : nullptr;
+    bnc_relay(s, l, t == m.tags.end() ? "" : t->second, need);
+}
+
+// a line of a tab as IRC, the way the client would have got it: in a private chat theirs come to us, ours go to them
+static std::string as_irc(const Buffer* b, const Line& x, const std::string& n, const std::string& tags) {
+    std::string who = x.self ? n : x.nick, to = b->type == BT::CHANNEL || x.self ? b->name : n;
+    std::string body = x.kind == LK::ACTION ? "\1ACTION " + x.text + "\1" : x.text;
+    return (tags.empty() ? "" : "@" + tags + " ") + ":" + who + "!*@* " + (x.kind == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + to + " :" + body;
+}
+static bool talk_line(const Line& x) { return x.kind == LK::MSG || x.kind == LK::ACTION || x.kind == LK::NOTICE; }
+
+// CHATHISTORY from a client: LATEST, BEFORE, AFTER, BETWEEN, AROUND, TARGETS, from the board's own tabs
+static void history(Core& core, BncClient& c, Server* s, const Msg& m) {
+    std::string sub = m.p(0), n = c.nick;
+    for (auto& ch : sub) ch = (char)toupper((unsigned char)ch);
+    int max = std::clamp(atoi(core.opt("bnc", "replay").c_str()), 1, 500);
+    static int next = 1;
+    std::string id = "h" + std::to_string(next++);
+    bool batch = c.caps.count("batch");
+    auto open = [&](const std::string& type, const std::string& target) { if (batch) core.bnc_put(c, ":isekur BATCH +" + id + " " + type + (target.empty() ? "" : " " + target)); };
+    auto close = [&] { if (batch) core.bnc_put(c, ":isekur BATCH -" + id); };
+    auto when = [&](const std::string& ref, Buffer* b) -> time_t {  // timestamp=..., msgid=..., * (0)
+        if (ref.rfind("timestamp=", 0) == 0) return parse_server_time(ref.substr(10));
+        if (ref.rfind("msgid=", 0) == 0 && b) if (Line* l = core.by_msgid(b, ref.substr(6))) return l->ts;
+        return 0;
+    };
+    if (sub == "TARGETS") {
+        time_t a = when(m.p(1), nullptr), z = when(m.p(2), nullptr);
+        if (a > z) std::swap(a, z);
+        open("draft/chathistory-targets", "");
+        int left = std::clamp(atoi(m.p(3).c_str()), 1, max);
+        for (auto& bp : core.bufs) {
+            Buffer* b = bp.get();
+            if (b->srv != s || b->type == BT::STATUS || b->name[0] == '*' || left <= 0) continue;
+            for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it)
+                if (talk_line(*it) && it->ts >= a && it->ts <= z) { core.bnc_put(c, std::string(batch ? "@batch=" + id + " " : "") + ":isekur CHATHISTORY TARGETS " + b->name + " " + iso_time(it->ts)), left--; break; }
+        }
+        return close();
+    }
+    std::string target = m.p(1);
+    Buffer* b = core.find(s, target);
+    std::vector<const Line*> L;
+    if (b) for (auto& x : b->lines) if (talk_line(x)) L.push_back(&x);
+    size_t lim = (size_t)std::clamp(atoi(m.last().c_str()), 1, max);
+    std::vector<const Line*> out;
+    if (sub == "LATEST") {  // the newest, after the reference if there is one
+        time_t a = when(m.p(2), b);
+        for (auto it = L.rbegin(); it != L.rend() && out.size() < lim; ++it) if ((*it)->ts > a || !a) out.insert(out.begin(), *it);
+    } else if (sub == "BEFORE") {
+        time_t z = when(m.p(2), b);
+        for (auto it = L.rbegin(); it != L.rend() && out.size() < lim; ++it) if ((*it)->ts < z) out.insert(out.begin(), *it);
+    } else if (sub == "AFTER") {
+        time_t a = when(m.p(2), b);
+        for (auto* x : L) if (x->ts > a && out.size() < lim) out.push_back(x);
+    } else if (sub == "BETWEEN") {
+        time_t a = when(m.p(2), b), z = when(m.p(3), b);
+        bool down = a > z;
+        if (down) std::swap(a, z);
+        for (auto* x : L) if (x->ts > a && x->ts < z) out.push_back(x);
+        if (out.size() > lim) out.erase(down ? out.begin() : out.begin() + lim, down ? out.end() - lim : out.end());
+    } else if (sub == "AROUND") {
+        time_t t = when(m.p(2), b);
+        size_t i = 0;
+        while (i < L.size() && L[i]->ts < t) i++;
+        size_t from = i > lim / 2 ? i - lim / 2 : 0;
+        for (size_t k = from; k < L.size() && out.size() < lim; k++) out.push_back(L[k]);
+    } else return core.bnc_put(c, "FAIL CHATHISTORY INVALID_PARAMS " + sub + " :Unknown subcommand");
+    open("chathistory", target);
+    for (auto* x : out) core.bnc_put(c, as_irc(b, *x, n, (batch ? "batch=" + id + ";" : std::string()) + "time=" + iso_time(x->ts) + (x->msgid.empty() ? "" : ";msgid=" + escape_tag(x->msgid))));
+    close();
 }
 
 void Core::bnc_line(BncClient& c, const std::string& raw) {
@@ -36,20 +108,47 @@ void Core::bnc_line(BncClient& c, const std::string& raw) {
     if (cmd == "CAP") {
         std::string sub = m.p(0);
         for (auto& ch : sub) ch = (char)toupper((unsigned char)ch);
-        if (sub == "LS") c.cap_neg = !c.on, bnc_put(c, ":isekur CAP " + me + " LS :server-time");
-        else if (sub == "REQ") {
+        static const std::set<std::string> OFFER = {"server-time", "sasl", "echo-message", "batch", "draft/chathistory", "away-notify", "account-notify", "chghost", "setname", "multi-prefix"};
+        if (sub == "LS") c.cap_neg = !c.on, bnc_put(c, ":isekur CAP " + me + " LS :server-time sasl=PLAIN echo-message batch draft/chathistory away-notify account-notify chghost setname multi-prefix");
+        else if (sub == "LIST") {
+            std::string l;
+            for (auto& x : c.caps) l += (l.empty() ? "" : " ") + x;
+            bnc_put(c, ":isekur CAP " + me + " LIST :" + l);
+        } else if (sub == "REQ") {
             bool ok = true;
-            for (auto& w : split(m.last(), ' ')) if (!w.empty() && w != "server-time") ok = false;
-            if (ok) c.cap_time = true;
+            for (auto& w : split(m.last(), ' ')) if (!w.empty() && !OFFER.count(w[0] == '-' ? w.substr(1) : w)) ok = false;
+            for (auto& w : split(m.last(), ' ')) {
+                if (!ok || w.empty()) continue;
+                if (w[0] == '-') c.caps.erase(w.substr(1));
+                else c.caps.insert(w);
+            }
+            c.cap_time = c.caps.count("server-time");
             bnc_put(c, ":isekur CAP " + me + (ok ? " ACK :" : " NAK :") + m.last());
         } else if (sub == "END") c.cap_neg = false;
         if (c.on || sub != "END") return;
     }
     if (!c.on) {  // registering
+        if (cmd == "AUTHENTICATE") {
+            if (!c.caps.count("sasl") || c.want_auth || c.authed) return bnc_put(c, ":isekur 907 " + me + " :You have already authenticated");
+            if (!c.sasl) {
+                if (m.p(0) != "PLAIN") return bnc_put(c, ":isekur 908 " + me + " PLAIN :are available"), bnc_put(c, ":isekur 904 " + me + " :SASL failed");
+                return c.sasl = true, bnc_put(c, "AUTHENTICATE +");
+            }
+            if (m.p(0) == "*") return c.sasl = false, bnc_put(c, ":isekur 906 " + me + " :SASL aborted");
+            std::string d = unb64(m.p(0));  // ponytail: one AUTHENTICATE line (up to 400 bytes) is plenty for user/net and a password
+            size_t a = d.find('\0'), z = a == std::string::npos ? a : d.find('\0', a + 1);
+            if (z == std::string::npos) return c.sasl = false, bnc_put(c, ":isekur 904 " + me + " :SASL failed");
+            c.user = d.substr(a + 1, z - a - 1), c.pass = d.substr(z + 1), c.net.clear();
+            if (size_t i = c.user.find('/'); i != std::string::npos) c.net = c.user.substr(i + 1), c.user = c.user.substr(0, i);
+            std::fill(d.begin(), d.end(), 0);
+            c.want_auth = true;  // checked outside the lock, then bnc_login()
+            return;
+        }
         if (cmd == "PASS") c.pass = m.p(0);
         else if (cmd == "NICK") c.nick = m.p(0);
         else if (cmd == "USER") c.user = m.p(0), c.got_user = true;
         if (!c.got_user || c.nick.empty() || c.cap_neg || c.want_auth) return;
+        if (c.authed) return bnc_login(c, true);  // by SASL: in now
         std::string p = c.pass, u = c.user;  // user/network:password, or the password alone with the user in USER
         if (size_t i = p.find(':'); i != std::string::npos) u = p.substr(0, i), p = p.substr(i + 1);
         if (size_t i = u.find('/'); i != std::string::npos) c.net = u.substr(i + 1), u = u.substr(0, i);
@@ -62,7 +161,8 @@ void Core::bnc_line(BncClient& c, const std::string& raw) {
         return;
     }
     Server* s = by_name(c.net);
-    if (!s || cmd == "PASS" || cmd == "USER") return;
+    if (!s || cmd == "PASS" || cmd == "USER" || cmd == "AUTHENTICATE") return;
+    if (cmd == "CHATHISTORY") return history(*this, c, s, m);
     std::string l = raw[0] == '@' ? raw.substr(std::min(raw.size(), raw.find(' ') + 1)) : raw;
     if (cmd == "PRIVMSG" || cmd == "NOTICE") {
         std::string to = m.p(0), text = m.p(1);
@@ -84,6 +184,19 @@ void Core::bnc_line(BncClient& c, const std::string& raw) {
 void Core::bnc_login(BncClient& c, bool ok) {
     c.want_auth = false;
     std::fill(c.pass.begin(), c.pass.end(), 0), c.pass.clear();
+    if (c.sasl && !c.authed) {  // the answer to AUTHENTICATE: registration goes on
+        c.sasl = false;
+        std::string me = c.nick.empty() ? "*" : c.nick;
+        if (!ok) {
+            bnc_put(c, ":isekur 904 " + me + " :Wrong user or password");
+            if (++c.fails >= 3) bnc_put(c, "ERROR :Closing link: wrong login"), c.done = true;
+            return;
+        }
+        c.authed = true;
+        bnc_put(c, ":isekur 900 " + me + " " + me + "!" + c.user + "@isekur " + c.user + " :You are now logged in as " + c.user);
+        bnc_put(c, ":isekur 903 " + me + " :SASL authentication successful");
+        if (!c.got_user || c.nick.empty() || c.cap_neg) return;  // the welcome comes when registration is done
+    }
     if (!ok) {
         bnc_put(c, ":isekur 464 " + c.nick + " :Wrong user or password");
         bnc_put(c, "ERROR :Closing link: wrong login");
@@ -105,7 +218,8 @@ void Core::bnc_login(BncClient& c, bool ok) {
     num("002", ":Your host is isekur, running iSekur " ISEKUR_VERSION);
     num("003", ":This bouncer is the board's");
     num("004", "isekur iSekur-" ISEKUR_VERSION " o o");
-    num("005", "CHANTYPES=" + s->chantypes + " PREFIX=(" + s->prefix_modes + ")" + s->prefix_chars + " CHANMODES=" + s->chanmodes + " NETWORK=" + net + " CASEMAPPING=rfc1459 :are supported");
+    num("005", "CHANTYPES=" + s->chantypes + " PREFIX=(" + s->prefix_modes + ")" + s->prefix_chars + " CHANMODES=" + s->chanmodes + " NETWORK=" + net + " CASEMAPPING=rfc1459" +
+                   (c.caps.count("draft/chathistory") ? " CHATHISTORY=" + std::to_string(std::max(1, atoi(opt("bnc", "replay").c_str()))) : "") + " :are supported");
     num("422", ":No MOTD");
     if (c.nick != n) bnc_put(c, ":" + c.nick + " NICK :" + n);
     c.nick = n;
@@ -125,14 +239,10 @@ void Core::bnc_login(BncClient& c, bool ok) {
             if (!names.empty()) num("353", "= " + b->name + " :" + names);
             num("366", b->name + " :End of /NAMES list");
         }
-        size_t from = b->lines.size() > replay ? b->lines.size() - replay : 0;
+        size_t from = c.caps.count("draft/chathistory") ? b->lines.size() : b->lines.size() > replay ? b->lines.size() - replay : 0;  // a chathistory client asks
         for (size_t i = from; i < b->lines.size(); i++) {
             const Line& x = b->lines[i];
-            if (x.kind != LK::MSG && x.kind != LK::ACTION && x.kind != LK::NOTICE) continue;
-            // a query: theirs come to us, ours go to them
-            std::string who = x.self ? n : x.nick, to = b->type == BT::CHANNEL || x.self ? b->name : n;
-            std::string body = x.kind == LK::ACTION ? "\1ACTION " + x.text + "\1" : x.text;
-            bnc_put(c, (c.cap_time ? "@time=" + iso(x.ts) + " " : "") + ":" + who + "!*@* " + (x.kind == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + to + " :" + body);
+            if (talk_line(x)) bnc_put(c, as_irc(b, x, n, c.cap_time ? "time=" + iso(x.ts) : ""));
         }
     }
     print(home, LK::INFO, "Bouncer: " + c.user + " attached to " + s->name + " from " + c.ip);

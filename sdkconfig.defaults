@@ -47,3 +47,6 @@ CONFIG_PM_ENABLE=y
 # /sysinfo's per-core load: FreeRTOS counts each task's time (a timer read per task switch), 64-bit so it doesn't wrap
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y
+
+# IPv6: addresses by SLAAC (the bouncer listens on IPv6 too)
+CONFIG_LWIP_IPV6_AUTOCONFIG=y

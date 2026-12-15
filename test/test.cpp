@@ -306,6 +306,32 @@ int main(int, char** argv) {
         feed(":me_!u@h PRIVMSG #auto :from elsewhere\r\n");  // from a client of the upstream bouncer: everyone gets it
         assert(out(*bc) == ":me_!u@h PRIVMSG #auto :from elsewhere\n" && b->lines.back().self);
         s->caps.erase("echo-message");
+        // SASL PLAIN, echo-message, CHATHISTORY, cap-gated events
+        auto v3 = std::make_shared<BncClient>();
+        c.bnc_add(v3);
+        c.bnc_line(*v3, "CAP LS 302"), assert(has(out(*v3), "sasl=PLAIN") );
+        c.bnc_line(*v3, "CAP REQ :sasl server-time echo-message batch draft/chathistory away-notify");
+        assert(has(out(*v3), "ACK :sasl server-time echo-message batch draft/chathistory away-notify") && v3->cap_time);
+        c.bnc_line(*v3, "NICK v"), c.bnc_line(*v3, "USER u 0 * :r"), c.bnc_line(*v3, "AUTHENTICATE PLAIN"), assert(out(*v3) == "AUTHENTICATE +\n");
+        c.bnc_line(*v3, "AUTHENTICATE " + b64(std::string("\0tester/ex\0pw word", 18)));
+        assert(v3->want_auth && v3->user == "tester" && v3->net == "ex" && v3->pass == "pw word");
+        c.bnc_login(*v3, false), assert(!v3->done && has(out(*v3), " 904 "));  // a wrong one: may try again
+        c.bnc_line(*v3, "AUTHENTICATE PLAIN"), c.bnc_line(*v3, "AUTHENTICATE " + b64(std::string("\0tester/ex\0pw word", 18))), out(*v3);
+        c.bnc_login(*v3, true), assert(v3->authed && !v3->on && has(out(*v3), " 903 "));
+        c.bnc_line(*v3, "CAP END"), assert(v3->on);
+        std::string burst = out(*v3);
+        assert(has(burst, " 001 ") && has(burst, "CHATHISTORY=") && has(burst, "JOIN #auto") && !has(burst, "PRIVMSG #auto"));  // it asks for history itself
+        c.bnc_line(*v3, "CHATHISTORY LATEST #auto * 2");
+        std::string h = out(*v3);
+        assert(has(h, "BATCH +h") && has(h, "chathistory #auto") && has(h, "@batch=h") && has(h, ";time=") && has(h, "BATCH -h"));
+        assert(std::count(h.begin(), h.end(), '\n') == 4);  // the batch and 2 lines
+        c.bnc_line(*v3, "CHATHISTORY BEFORE #auto timestamp=2000-01-01T00:00:00.000Z 10"), h = out(*v3), assert(std::count(h.begin(), h.end(), '\n') == 2);  // nothing that old
+        c.bnc_line(*v3, "CHATHISTORY TARGETS timestamp=2000-01-01T00:00:00.000Z timestamp=2100-01-01T00:00:00.000Z 10"), assert(has(out(*v3), "CHATHISTORY TARGETS #auto "));
+        clock += 60000, c.take(s);
+        c.bnc_line(*v3, "PRIVMSG #auto :mine back"), assert(has(out(*v3), "PRIVMSG #auto :mine back") && has(out(*bc), "PRIVMSG #auto :mine back"));  // echo-message: its own comes back, the others get it as ever
+        out(*bc), feed(":carol!u@h AWAY :lunch\r\n");
+        assert(has(out(*v3), "AWAY :lunch") && !has(out(*bc), "AWAY"));  // only to who asked
+        c.bnc_drop(v3->id), clock += 60000, c.take(s);
         c.bnc_line(*bc, "QUIT :bye"), assert(bc->done);
         for (auto& x : {bc, other, bad, nopass, wrong}) c.bnc_drop(x->id);
         assert(c.bncs.empty());
