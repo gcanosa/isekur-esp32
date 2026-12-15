@@ -596,6 +596,34 @@ int main(int, char** argv) {
     // the card taken out: what is waiting fails, logging stops, nothing else breaks
     rmdir(cdir.c_str());
     std::string gone = std::string(card) + "/nope/logs";
+    // /update: the image checked before anything is written
+    {
+        std::string img(4096, '\0'), v;
+        img[0] = (char)0xE9, img[12] = 9;
+        const unsigned char magic[] = {0x32, 0x54, 0xCD, 0xAB};
+        memcpy(&img[32], magic, 4), memcpy(&img[48], "0.2.0-esp32", 11), memcpy(&img[80], "isekur-esp32", 12);
+        auto hex = [](const std::string& d) { std::string o; char t[3]; for (unsigned char ch : sha256(d)) snprintf(t, 3, "%02x", ch), o += t; return o; };
+        assert(ota_check(img, hex(img), v) == "" && v == "0.2.0-esp32");
+        assert(ota_check(img, " " + hex(img) + "\n", v) == "");                                            // as a .sha256 file has it
+        assert(has(ota_check(img, std::string(64, 'a'), v), "sha256") && has(ota_check(img, "", v), "no sha256"));
+        std::string other = img; other[12] = 0;
+        assert(has(ota_check(other, hex(other), v), "another chip"));
+        other = img, memcpy(&other[80], "esp-at\0\0\0\0\0\0", 12), assert(has(ota_check(other, hex(other), v), "not isekur-esp32's"));
+        std::vector<std::string> flashed;
+        int gets = 0;
+        c.ota_flash = [&](std::string i) { flashed.push_back(i); };
+        c.ota_get = [&](const std::string&) { gets++; };
+        c.ota_info = [] { return std::string("slot ota_0"); };
+        c.exec(c.home, "/update now"), assert(c.home->lines.back().kind == LK::ERROR && !gets);        // no update.url
+        c.exec(c.home, "/update https://example.org/x.bin"), assert(gets == 1 && c.ota_busy);
+        c.exec(c.home, "/update now"), assert(has(c.home->lines.back().text, "under way") && gets == 1);
+        c.update_got(img, hex(img), "x"), assert(flashed.size() == 1 && !c.ota_busy);
+        memcpy(&img[48], ISEKUR_VERSION "\0", sizeof ISEKUR_VERSION);
+        c.update_got(img, hex(img), "x"), assert(flashed.size() == 1 && has(c.home->lines.back().text, "Already running"));
+        c.update_got(img, hex(img), "x", true), assert(flashed.size() == 2);
+        c.update_got("", "can't get it", "x"), assert(has(c.home->lines.back().text, "can't get it") && flashed.size() == 2);
+        c.ota_flash = nullptr, c.ota_get = nullptr, c.ota_info = nullptr;
+    }
     // /backup, /restore: to the card and back; iSekur's own file, its sealed passwords opened; the board's login kept
     {
         int reboots = 0;

@@ -30,6 +30,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"whois", "nick", "Who someone is", "w"},
     {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
     {"backup", "passphrase", "Settings, networks and passwords in one locked file (SD card, or https://<board>/backup.isebak)", ""},
+    {"update", "[status | now | force | rollback | https://...bin]", "A new firmware from update.url or https://<board>/update, checked, with a way back", ""},
     {"restore", "passphrase [file.isebak]", "Put a backup back (this board's or iSekur's) and start again", ""},
     {"away", "[message]", "Mark yourself away; alone: back", ""},
     {"back", "", "No longer away", ""},
@@ -147,6 +148,7 @@ const std::vector<Key> KEYS = {
     {"twilight", "end", "07:00", nullptr, false, "Warmer colors at night", "schedule: night ends"},
     {"twilight", "night", "3400", nullptr, false, "Warmer colors at night", "kelvin at night: 1000 very warm .. 6500 none"},
     {"twilight", "dim", "0", nullptr, false, "Warmer colors at night", "percent darker at night, 0..60"},
+    {"update", "url", "", nullptr, false, "Updates", "where /update gets the firmware: a release's isekur-esp32-n16r8.bin (its .sha256 beside it)"},
     {"sysinfo", "parts", "host os cpu load uptime memory flash sd wifi temp", nullptr, false, "/sysinfo", "what it shows, in this order"},
     {"sysinfo", "separator", " | ", nullptr, false, "/sysinfo", "between the parts; in quotes to keep spaces: \" / \""},
     {"server", "host", "", nullptr, false, "Connection"},
@@ -895,6 +897,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     else if (cmd == "e2e") e2e_cmd(b, args);
     else if (cmd == "backup") backup_cmd(b, args);
     else if (cmd == "restore") restore_cmd(b, args);
+    else if (cmd == "update") update_cmd(b, args);
     else if (cmd == "log") {
         if (args == "on" || args == "off") return set(b, "general.log " + args);
         if (!args.empty()) return usage();

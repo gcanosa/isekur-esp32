@@ -14,4 +14,4 @@ jobs:
       - run: make -C test
       - run: . $IDF_PATH/export.sh && idf.py build && tools/release.sh
       - uses: softprops/action-gh-release@v2
-        with: { files: build/isekur-esp32-n16r8.zip, generate_release_notes: true }
+        with: { files: "build/isekur-esp32-n16r8.zip\nbuild/isekur-esp32-n16r8.bin\nbuild/isekur-esp32-n16r8.bin.sha256", generate_release_notes: true }

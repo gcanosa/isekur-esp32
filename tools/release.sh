@@ -12,4 +12,7 @@ cp LICENSE build/$d/LICENSE
 cp managed_components/david-cermak__libssh/libssh-mirror/COPYING build/$d/LICENSE.libssh
 cp "$IDF_PATH/LICENSE" build/$d/LICENSE.esp-idf
 (cd build && python -m zipfile -c $d.zip $d)
-ls -l build/$d build/$d.zip
+# for /update: the firmware alone, and its sha256 beside it (the board won't take one it can't check)
+cp build/isekur-esp32.bin build/$d.bin
+(cd build && python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest() + '  ' + sys.argv[1])" $d.bin > $d.bin.sha256)
+ls -l build/$d build/$d.zip build/$d.bin build/$d.bin.sha256

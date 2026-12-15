@@ -278,6 +278,49 @@ static esp_err_t post_restore(httpd_req_t* r) {
     return answer(r, "200 OK", "{\"ok\":true}");
 }
 
+// /update: a page to send a firmware file (its sha256 worked out in the browser, checked again here), and where it goes
+static const char UPDATE_PAGE[] = R"(<!DOCTYPE html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>iSekur update</title>
+<style>body{font:16px system-ui;background:#111;color:#ddd;max-width:34em;margin:3em auto;padding:0 1em}button{font:inherit;padding:.4em 1em}</style>
+<h2>Update the board's firmware</h2><p>The <b>isekur-esp32-n16r8.bin</b> of a release (or <code>build/isekur-esp32.bin</code>). The board checks it,
+writes it to its other slot and starts it; if it doesn't run, the board goes back to this one.</p>
+<input type=file id=f accept=.bin> <button id=go>Send</button><p id=st></p>
+<script>go.onclick=async()=>{const x=f.files[0];if(!x)return;st.textContent='Sending...';const d=await x.arrayBuffer();
+const h=[...new Uint8Array(await crypto.subtle.digest('SHA-256',d))].map(b=>b.toString(16).padStart(2,'0')).join('');
+const r=await fetch('/update.bin?sha256='+h,{method:'POST',body:d});const j=await r.json().catch(()=>({}));
+st.textContent=r.ok?'Sent ('+h.slice(0,12)+'...): the board writes it and starts again; the terminal and the chat say how it went.':(j.error||'Refused')};</script>)";
+static esp_err_t get_update(httpd_req_t* r) {
+    if (!authed(r)) return answer(r, "403 Forbidden", "text/plain", "Log in to the webchat first", 27);
+    return answer(r, "200 OK", "text/html", UPDATE_PAGE, sizeof UPDATE_PAGE - 1);
+}
+static esp_err_t post_update(httpd_req_t* r) {
+    if (!authed(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    char q[200] = "", sha[80] = "";
+    httpd_req_get_url_query_str(r, q, sizeof q);
+    if (httpd_query_key_value(q, "sha256", sha, sizeof sha) != ESP_OK) return answer(r, "400 Bad Request", "{\"error\":\"No sha256\"}");
+    if (r->content_len < 256 || r->content_len > (4u << 20)) return answer(r, "400 Bad Request", "{\"error\":\"Not a firmware (4 MB at most)\"}");
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        if (core.ota_busy) return answer(r, "409 Conflict", "{\"error\":\"An update is under way already\"}");
+        core.ota_busy = true;
+    }
+    std::string data(r->content_len, '\0');  // PSRAM
+    for (size_t at = 0; at < data.size();) {
+        int n = httpd_req_recv(r, &data[at], std::min<size_t>(data.size() - at, 16384));
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n <= 0) { std::lock_guard<std::recursive_mutex> l(core.mu); core.ota_busy = false; return ESP_FAIL; }
+        at += n;
+    }
+    std::string version, why = ota_check(data, sha, version);
+    std::lock_guard<std::recursive_mutex> l(core.mu);
+    if (!why.empty()) {
+        core.ota_busy = false;
+        core.print(core.home, LK::ERROR, "No update: the file sent: " + why);
+        return answer(r, "400 Bad Request", "{\"error\":" + json_str(why) + "}");
+    }
+    core.update_got(std::move(data), sha, "the file sent", true);
+    return answer(r, "200 OK", "{\"ok\":true}");
+}
+
 static esp_err_t ws_before(httpd_req_t* r) {
     if (authed(r) && same_origin(r)) return ESP_OK;
     answer(r, "403 Forbidden", "{}");
@@ -409,7 +452,7 @@ void web_start(bool on) {
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
     c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
-    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 20, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 22, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
     c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
     // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
     c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;
@@ -426,6 +469,7 @@ void web_start(bool on) {
     add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_icon), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
     add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message), add("/upload", HTTP_POST, post_upload);
     add("/backup.isebak", HTTP_GET, get_backup), add("/restore.isebak", HTTP_POST, post_restore);
+    add("/update", HTTP_GET, get_update), add("/update.bin", HTTP_POST, post_update);
     add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
     ESP_LOGI(TAG, "webchat on port %d", port);
 }

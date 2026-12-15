@@ -483,6 +483,7 @@ extern "C" void app_main() {
     core.web_apply = [] { do_web = true; };
     core.login_changed = [] { do_web = do_bnc = true; };
     core.reboot = [] { do_reboot = true; };
+    ota_start();
     core.board_files = [] { return std::vector<std::pair<std::string, std::string>>{{"bnc.crt", board_crt}, {"bnc.key", board_key}}; };
     core.board_restore = [](const std::vector<std::pair<std::string, std::string>>& f) {  // under mu
         std::string c, k;
@@ -586,6 +587,7 @@ extern "C" void app_main() {
             }
             bnc_listen(port);
         }
+        ota_main();
         if (do_reboot) {  // what came in since the save above (a /restore) is written first
             std::string last;
             {

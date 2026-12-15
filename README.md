@@ -118,6 +118,15 @@ Clients that speak IRCv3 can log in by SASL PLAIN instead (user `user/network`, 
 
 The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server host port -tls -name x`, then `/set server.x.password user/network:password`. What you say from the bouncer's other clients shows here as yours.
 
+## Updates over the network
+
+    /set update.url https://github.com/<owner>/isekur-esp32/releases/latest/download/isekur-esp32-n16r8.bin
+    /update now          # gets it and its .sha256, checks them, writes it, starts it
+    /update              # what is running, and from which slot
+    /update rollback     # back to the firmware before
+
+Or open `https://<board>/update` (logged in to the webchat) and send the `.bin` from there. Before a byte is written the board checks the sha256, that it is an ESP32-S3 image and that it is isekur-esp32's; a firmware it already runs needs `/update force`. The new one goes to the other slot; it is kept once it has run a minute, and if it resets before that the board starts the old one again. Settings stay as they are. The first install, and `new-board.bin`, are still by cable (see above).
+
 ## Backup and restore
 
     /backup my long passphrase      # settings, networks, passwords, aliases, the board's certificate

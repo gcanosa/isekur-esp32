@@ -20,8 +20,8 @@ static esp_err_t on_event(esp_http_client_event_t* e) {
     return ESP_OK;
 }
 
-static void get(Fetch& f) {
-    long long until = core.now_ms() + 20000;
+static void get(Fetch& f, size_t cap = CAP, bool any = false, int secs = 20) {  // any: whatever the type, the whole of it (up to cap)
+    long long until = core.now_ms() + secs * 1000LL;
     for (int hop = 0; hop < 5 && core.now_ms() < until; hop++) {
         std::string host = url_host(f.url);
         if (host.empty()) return;
@@ -48,15 +48,17 @@ static void get(Fetch& f) {
         f.type = h.type.substr(0, h.type.find(';'));
         for (auto& ch : f.type) ch = (char)tolower((unsigned char)ch);
         f.type = trim(f.type);
-        bool text = f.type.empty() || f.type.rfind("text/html", 0) == 0 || f.type.rfind("application/", 0) == 0;
+        bool text = any || f.type.empty() || f.type.rfind("text/html", 0) == 0 || f.type.rfind("application/", 0) == 0;
         if (code == 200 && text) {
             std::vector<char> b(4096);
             int n;
-            while (f.body.size() < CAP && core.now_ms() < until && (n = esp_http_client_read(cl, b.data(), b.size())) > 0) {
+            if (any) if (long long len = esp_http_client_get_content_length(cl); len > 0 && (size_t)len <= cap) f.body.reserve(len);
+            while (f.body.size() < cap && core.now_ms() < until && (n = esp_http_client_read(cl, b.data(), b.size())) > 0) {
                 size_t from = f.body.size() > 8 ? f.body.size() - 8 : 0;
                 f.body.append(b.data(), n);
-                if (f.body.find("</head", from) != std::string::npos) break;  // the rest isn't needed
+                if (!any && f.body.find("</head", from) != std::string::npos) break;  // the rest isn't needed
             }
+            if (any && (f.body.size() >= cap || core.now_ms() >= until || !esp_http_client_is_complete_data_received(cl))) code = 0, f.body.clear();  // too big, too slow or cut short: none of it
         }
         esp_http_client_close(cl), esp_http_client_cleanup(cl);
         if (code >= 301 && code <= 308) { if ((f.url = url_join(f.url, h.to)).empty()) return; continue; }
@@ -130,6 +132,15 @@ static void task(void*) {
         core.fetched(f);
     }
 }
+// a whole file (an update), from the calling task: https, a public address, redirects followed (GitHub's go to its CDN)
+bool fetch_file(const std::string& url, size_t cap, std::string& out) {
+    Fetch f;
+    f.url = url;
+    get(f, cap, true, 180);
+    out = std::move(f.body);
+    return f.status == 200 && !out.empty();
+}
+
 void fetch_start() {
     if (!spawn(task, "fetch", 12288, nullptr)) return;
     core.fetch = [](const Fetch& f) { if (jobs.size() < 10) jobs.push_back(f); };  // a flood's later links get none

@@ -180,6 +180,7 @@ std::string sha256(const std::string& msg);
 std::string rnd_bytes(size_t n);
 std::string backup_seal(const std::vector<std::pair<std::string, std::string>>& files, const std::string& key, const std::string& salt);
 std::string backup_salt(const std::string& in);
+std::string ota_check(const std::string& img, const std::string& sha, std::string& version);
 bool backup_open(const std::string& in, const std::string& key, std::vector<std::pair<std::string, std::string>>& out, std::string& err);
 std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter);
 struct LogFile { std::string net, name, day, path; long long size = 0; };
@@ -219,6 +220,13 @@ struct Core {
     // backup.cpp
     void backup_cmd(Buffer* b, const std::string& args);
     void restore_cmd(Buffer* b, const std::string& args);
+    // update.cpp; the board's ota.cpp fills the hooks
+    void update_cmd(Buffer* b, const std::string& args);
+    void update_got(std::string img, const std::string& sha, const std::string& from, bool force = false);  // under mu
+    bool ota_busy = false, ota_force = false;
+    std::function<std::string()> ota_info, ota_rollback;    // "slot ota_0, kept"; rollback: "" or why not
+    std::function<void(const std::string& url)> ota_get;    // downloads url and url.sha256, then update_got()
+    std::function<void(std::string img)> ota_flash;         // writes it (main task) and starts it
     std::string backup_file, restore_file;  // the last /backup made (https://<board>/backup.isebak); a file sent for /restore
     std::function<std::vector<std::pair<std::string, std::string>>()> board_files;  // what only the board has: its certificate
     std::function<void(const std::vector<std::pair<std::string, std::string>>&)> board_restore;

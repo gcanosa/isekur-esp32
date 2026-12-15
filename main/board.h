@@ -14,6 +14,9 @@ void finish();
 
 void net_start(std::shared_ptr<Server> s);  // net.cpp
 void sd_start();                            // sd.cpp
+bool fetch_file(const std::string& url, size_t cap, std::string& out);  // fetch.cpp
+void ota_start();                                                       // ota.cpp: rollback's check, after boot
+void ota_main();                                                        // ota.cpp: from the main loop: flash writes
 void fetch_start();                         // fetch.cpp
 void ssh_start();                           // ssh.cpp
 extern std::string ssh_fingerprint;
