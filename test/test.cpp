@@ -654,6 +654,29 @@ int main(int, char** argv) {
         c.exec(c.active, "/guide off"), assert(!c.on("general", "show_guide"));
         c.close(c.active), c.select(was);
     }
+    // spoilers, /sv, /statusbar
+    {
+        Buffer* ch = c.find(s, "#auto");
+        clock += 60000, c.take(s);
+        c.exec(ch, "/spoiler the butler did it"), assert(has(all(c.take(s)), "PRIVMSG #auto :\x03" "01,01the butler did it\x0f"));
+        feed(":ann!u@h PRIVMSG #auto :ending: \x03" "1,1she lives\x03\r\n");
+        c.exec(ch, "/reveal"), assert(ch->lines.back().text == "Spoiler from ann: ending: she lives");
+        c.exec(ch, "/reveal me_"), assert(ch->lines.back().text == "Spoiler from you: the butler did it");
+        c.exec(ch, "/reveal zed"), assert(has(ch->lines.back().text, "No spoiler from zed"));
+        c.exec(ch, "/sv"), assert(has(ch->lines.back().text, "iSekur " ISEKUR_VERSION));
+        clock += 60000, c.take(s), c.exec(ch, "/sv -yes"), assert(has(all(c.take(s)), "\1ACTION is using iSekur"));
+        c.exec(ch, "/statusbar up mem"), assert(c.opt("general", "statusbar") == "up mem");
+        c.exec(ch, "/statusbar lag on"), assert(c.opt("general", "statusbar") == "up mem lag");
+        c.exec(ch, "/statusbar mem off"), assert(c.opt("general", "statusbar") == "up lag");
+        c.exec(ch, "/statusbar bat"), assert(ch->lines.back().kind == LK::ERROR);
+        c.bar_part = [](const std::string& p) { return p == "up" ? std::string("up 1h02m") : std::string(); };
+        Tui sb(c);
+        c.select(ch), sb.resize(120, 30);
+        std::string o = sb.render();
+        assert(has(o, "up 1h02m") && has(o, "lag "));
+        c.exec(ch, "/statusbar off"), assert(c.opt("general", "statusbar").empty());
+        c.bar_part = nullptr;
+    }
     // /update: the image checked before anything is written
     {
         std::string img(4096, '\0'), v;

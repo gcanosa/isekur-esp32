@@ -148,6 +148,57 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
     }
     if (is({"ignore", "unignore", "hilight", "notify", "perform", "autoconnect"}) && !s && !(cmd == "ignore" && args.rfind("-w", 0) == 0)) return err("Go to a network's tab first");
     bool in_chan = b->type == BT::CHANNEL;
+    bool chat = s && (in_chan || b->type == BT::QUERY) && b->name[0] != '*';
+    if (cmd == "spoiler") {  // black on black, as most clients hide one: the webchat shows it on a click, /reveal here
+        if (!chat) return err("Go to a channel or a private chat");
+        if (trim(args).empty()) return err("/spoiler text");
+        return say(b, "\x03" "01,01" + args + "\x0f", LK::MSG), true;
+    }
+    if (cmd == "reveal") {  // the newest spoiler here (or nick's), in the clear, for you alone and never logged
+        std::string n = irc_lower(trim(args));
+        for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it) {
+            if (it->kind != LK::MSG && it->kind != LK::ACTION && it->kind != LK::NOTICE) continue;
+            if (!n.empty() && irc_lower(it->nick) != n) continue;
+            const std::string& t = it->text;
+            if (t.find("\x03" "01,01") == std::string::npos && t.find("\x03" "1,1") == std::string::npos) continue;
+            std::string clear;
+            mirc_walk(t, {}, [&](uint32_t cp, const Style&) { utf8_put(clear, cp); });
+            no_log = true;
+            print(b, LK::INFO, "Spoiler from " + (it->self ? std::string("you") : it->nick) + ": " + clear);
+            no_log = false;
+            return true;
+        }
+        return info(n.empty() ? "No spoiler here" : "No spoiler from " + trim(args) + " here");
+    }
+    if (cmd == "sv") {
+        std::string v = "iSekur " ISEKUR_VERSION " :: ESP32-S3 :: https://github.com/gcanosa/iSekur";
+        if (trim(args) != "-yes") return info(v + "   (/sv -yes sends it here)");
+        if (!chat) return err("Go to a channel or a private chat");
+        return say(b, "is using " + v, LK::ACTION), true;
+    }
+    if (cmd == "statusbar") {  // items right of the console's status line
+        static const std::vector<std::string> ITEMS = {"up", "cpu", "mem", "temp", "lag"};
+        auto have = split(opt("general", "statusbar"), ' ');
+        have.erase(std::remove(have.begin(), have.end(), ""), have.end());
+        auto w = split(irc_lower(trim(args)), ' ');
+        w.erase(std::remove(w.begin(), w.end(), ""), w.end());
+        if (w.empty()) return info("In the status bar: " + (have.empty() ? std::string("nothing") : opt("general", "statusbar")) + ". Items: up cpu mem temp lag; /statusbar on|off, /statusbar up mem, /statusbar cpu off");
+        std::string last = w.back();
+        bool sw = last == "on" || last == "off";
+        if (sw) w.pop_back();
+        for (auto& x : w) if (std::find(ITEMS.begin(), ITEMS.end(), x) == ITEMS.end()) return err("No item " + x + ": up cpu mem temp lag");
+        std::vector<std::string> now;
+        if (w.empty()) { if (last == "on") now = ITEMS; }                 // /statusbar on|off: all or none
+        else if (!sw) now = w;                                             // /statusbar up mem: just those
+        else for (auto& x : ITEMS) {                                       // /statusbar cpu off: the others kept
+            bool named = std::find(w.begin(), w.end(), x) != w.end(), had = std::find(have.begin(), have.end(), x) != have.end();
+            if (named ? last == "on" : had) now.push_back(x);
+        }
+        std::string v;
+        for (auto& x : now) v += (v.empty() ? "" : " ") + x;
+        cfg["general"]["statusbar"] = v, save = true, ver++;
+        return info("In the status bar: " + (v.empty() ? std::string("nothing") : v));
+    }
     if (is({"cycle", "halfop", "dehalfop", "kickban", "tempban", "bans", "massop", "massdeop", "massvoice", "massdevoice", "masskick", "lockdown", "unlock", "topicrotate", "chanstats", "quiet"}) && !in_chan)
         return err("Only in a channel's tab");
 

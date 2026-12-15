@@ -292,7 +292,8 @@ struct Core {
     int alias_depth = 0;
     bool no_log = false;  // /grep: what it prints isn't logged
     bool more_cmd(Buffer* b, const std::string& cmd, std::string args);
-    std::function<std::string(const std::string&)> sys_part;  // /sysinfo: the board's "cpu", "memory"...; "" = nothing to say
+    std::function<std::string(const std::string&)> sys_part;
+    std::function<std::string(const std::string&)> bar_part;  // /statusbar: "up 3h12m", "cpu 4%", "mem 180K·7.6M", "temp 41°C"; "" none  // /sysinfo: the board's "cpu", "memory"...; "" = nothing to say
     bool alias_run(Buffer* b, const std::string& name, const std::string& args);
     bool ignored(Server* s, const std::string& prefix);
     bool hilight_word(Server* s, const std::string& text);

@@ -23,6 +23,10 @@ static const std::vector<HelpInfo> HELP = {
                       "Where the server knows IRCv3 replies, other modern clients show it as an answer too.", "/reply sure\n/reply bob that was me"},
     {"react", "Chat", "Puts an emoji on the last message here (or that nick's), where the server allows reactions; others see \"you reacted\".", "/react 👍\n/react 😂 alice"},
     {"redact", "Chat", "Deletes your last message in this tab, for everyone, where the server allows it (IRCv3 message-redaction). The SD log keeps it.", "/redact\n/redact wrong channel"},
+    {"spoiler", "Chat", "Sends text black on black (mIRC color 01,01), the way most clients hide a spoiler. In the webchat a click shows it; in the console "
+                        "it stays a dark block until /reveal.", "/spoiler the butler did it"},
+    {"reveal", "Chat", "Shows the newest spoiler in this tab (or nick's) in the clear, as a line only you see; it isn't logged.", "/reveal\n/reveal alice"},
+    {"sv", "Chat", "Your iSekur version, as a CTCP VERSION answer gives it, for you alone; -yes says it here as an action.", "/sv\n/sv -yes"},
     {"ctcp", "Chat", "Asks a client something: VERSION, PING (the answer says the delay), TIME, or your own.", "/ctcp bob VERSION\n/ctcp bob PING"},
     {"e2e", "Chat", "End-to-end encryption with other iSekur users: both sides use the same password, and the server sees only scrambled text. "
                     "In a channel everyone with the password reads it. off stops it. The key is worked out from the password (a few seconds).",
@@ -100,6 +104,9 @@ static const std::vector<HelpInfo> HELP = {
     {"split", "Tabs", "Shows a second tab next to this one in the SSH console: the next tab, or the one given by number or name. side or stack sets the layout "
                       "(else it goes by the window's width). Alt+O, a click in it, or picking its tab types there.", "/split\n/split 3\n/split #linux stack\n/unsplit"},
     {"keys", "Tabs", "The SSH console's keys.", "/keys"},
+    {"statusbar", "Tabs", "Items at the right of the console's status bar: up (the board's uptime), cpu (its load), mem (free internal RAM and PSRAM), "
+                          "temp (the chip), lag (this network's, else shown only past a second). Alone: what's on. on or off: all of them; "
+                          "a list: just those; items then on or off: those added or taken, the rest kept.", "/statusbar\n/statusbar up mem\n/statusbar temp on\n/statusbar off"},
     {"detach", "Tabs", "Closes this SSH session: iSekur stays connected on the board. Alt+D does it too.", "/detach"},
     {"alias", "Tabs", "Your own commands. $1..$9 are the words given, $1- from the first on, $* all of them, $nick, $channel and $server what they say; "
                       "&& runs several. Alone: the list.", "/alias hi /msg $1 hello there!\n/alias j2 /join #$1 && /msg #$1 hi all\n/alias del hi"},

@@ -433,6 +433,32 @@ static std::string sys_part(const std::string& p) {
     return "";
 }
 
+// /statusbar's items, short; the console asks at every redraw, so each is worked out at most every 5 s (temp 30 s)
+static std::string bar_part(const std::string& p) {
+    static std::map<std::string, std::pair<int64_t, std::string>> last;
+    int64_t t = esp_timer_get_time();
+    auto& [at, v] = last[p];
+    if (at && t - at < (p == "temp" ? 30000000 : 5000000)) return v;
+    char b[48] = "";
+    if (p == "up") {
+        long s = (long)(t / 1000000);
+        if (s >= 86400) snprintf(b, sizeof b, "up %ldd%ldh", s / 86400, s / 3600 % 24);
+        else snprintf(b, sizeof b, "up %ldh%02ldm", s / 3600, s / 60 % 60);
+    } else if (p == "cpu") {  // both cores, since the last time (the first: since boot)
+        static uint64_t was, idle;
+        uint64_t id = ulTaskGetIdleRunTimeCounterForCore(0) + ulTaskGetIdleRunTimeCounterForCore(1), span = 2 * (t - was);
+        if (span) snprintf(b, sizeof b, "cpu %d%%", 100 - (int)std::min<uint64_t>(100, (id - idle) * 100 / span));
+        was = t, idle = id;
+    } else if (p == "mem")
+        snprintf(b, sizeof b, "mem %uK·%.1fM", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0);
+    else if (p == "temp") {
+        std::string s = sys_part("temp");  // "Temp: 41 °C"
+        if (s.size() > 6) snprintf(b, sizeof b, "%s", ("temp " + s.substr(6)).c_str());
+    }
+    at = t, v = b;
+    return v;
+}
+
 // ---- the USB console: the same commands as everywhere else -----------------------------------
 static int on_command(int argc, char** argv) {
     std::string l = "/" + std::string(argv[0]);
@@ -478,6 +504,7 @@ extern "C" void app_main() {
     core.hash_pw = hash_password;
     core.board_status = status;
     core.sys_part = sys_part;
+    core.bar_part = bar_part;
     core.start_net = net_start;
     core.wifi_apply = [] { do_wifi = true; };
     core.web_apply = [] { do_web = true; };

@@ -261,7 +261,15 @@ std::string Tui::render() {
     static const char* STATE[] = {" disconnected", " connecting", " registering", ""};
     std::string l = now + "  " + (s ? s->nick + (s->umodes.empty() ? "" : " (+" + s->umodes + ")") + " on " + net_label(s) + STATE[(int)s->state] + (s->away ? "  [away]" : "") : "/help");
     if (b->type == BT::CHANNEL) l += "  " + b->name + (b->modes.empty() ? "" : " (+" + b->modes + ")");
-    if (s && s->lag_ms > 1000) l += "  lag " + std::to_string(s->lag_ms / 1000) + "s";
+    std::vector<std::string> bar;  // /statusbar's items, at the right
+    bool lag_item = false;
+    for (auto& it : split(c.opt("general", "statusbar"), ' '))
+        if (it == "lag") {
+            lag_item = true;
+            if (s) bar.push_back("lag " + (s->lag_ms < 1000 ? std::to_string(s->lag_ms) + "ms" : std::to_string(s->lag_ms / 1000) + "s"));
+        }
+        else if (!it.empty() && c.bar_part) if (std::string v = c.bar_part(it); !v.empty()) bar.push_back(v);
+    if (s && s->lag_ms > 1000 && !lag_item) l += "  lag " + std::to_string(s->lag_ms / 1000) + "s";
     if (!b->typing.empty()) {  // +typing
         std::string who;
         for (auto& [k, until] : b->typing) { auto it = b->nicks.find(k); who += (who.empty() ? "" : ", ") + (it != b->nicks.end() ? it->second.nick : b->type == BT::QUERY ? b->name : k); }
@@ -270,6 +278,11 @@ std::string Tui::render() {
     int sx = put(1, h - 2, w, l, stat);
     for (size_t i = 0; i < c.bufs.size(); i++)
         if (c.bufs[i]->activity > 1) sx = put(sx + 2, h - 2, w, std::to_string(i + 1) + ":" + c.bufs[i]->name, over(T.get(c.bufs[i]->activity == 3 ? "tab_hilight" : "status_hi"), stat));
+    std::string br;
+    for (auto& x : bar) br += (br.empty() ? "" : " · ") + x;
+    int bw = 0;
+    for (size_t i = 0; i < br.size();) bw += cp_width(utf8_next(br, i));
+    if (!br.empty() && bottom < 0 && w - bw - 1 > sx + 2) put(w - bw - 1, h - 2, w, br, stat);
     if (bottom >= 0) put(std::max(sx + 2, w - 24), h - 2, w, "scrolled back · PgDn", over(T.get("status_hi"), stat));
 
     // the input line, scrolled sideways so the cursor shows
