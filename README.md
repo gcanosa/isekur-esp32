@@ -96,6 +96,7 @@ The card must be FAT (as cards come); it is never formatted. With a card in, `/l
 - Five wrong passwords lock that address out for a minute, then two, four... up to an hour.
 - Wi-Fi, IRC and key secrets are in the flash unencrypted (the login password is stored as a hash). Whoever has the board can read them, unless you turn on ESP-IDF's flash and NVS encryption.
 - It is meant for your own network. If you need it from outside, use a VPN.
+- `/set power_save on`: the CPU drops to 80 MHz when idle and the Wi-Fi sleeps between beacons. Less power and heat; replies can come a few tenths of a second later. Off by default.
 - Limits: 4 networks, 40 tabs, 3 SSH sessions. Lines are kept in memory only: a restart clears them.
 
 ## Tests

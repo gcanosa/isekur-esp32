@@ -71,6 +71,7 @@ const std::vector<Key> KEYS = {
     {"general", "autojoin_sync", "on", ONOFF, false, "Channels", "a channel you join goes in the network's autojoin, one you /part or /close comes out"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
+    {"general", "power_save", "off", ONOFF, false, "Board", "on: the CPU slows to 80 MHz when idle and the Wi-Fi sleeps between beacons: less power and heat, replies up to a few tenths of a second later"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
     {"web", "port", "443", nullptr, false, "Webchat", "the webchat's port (https); it moves at once"},
     {"ssh", "port", "22", nullptr, false, "SSH", "SSH's port; it moves at the next restart (/reboot)"},
@@ -917,6 +918,7 @@ void Core::set(Buffer* b, std::string args) {
     }
     print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? "********" : v));
     if (sec == "web" && web_apply) web_apply();
+    if (k == "power_save" && power_apply) power_apply();
 }
 
 void Core::tick() {

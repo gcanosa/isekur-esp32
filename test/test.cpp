@@ -243,6 +243,14 @@ int main(int, char** argv) {
         c.wifi_scan = nullptr, c.wifi_apply = nullptr, c.cfg.erase("login");
     }
 
+    // power saving: the board is told after the value is in
+    {
+        std::string seen;
+        c.power_apply = [&] { seen = c.opt("general", "power_save"); };
+        c.exec(c.home, "/set power_save on"), assert(seen == "on");
+        c.exec(c.home, "/set power_save off"), assert(seen == "off");
+        c.power_apply = nullptr;
+    }
     // ports
     c.exec(c.home, "/set web.port 22"), assert(c.home->lines.back().kind == LK::ERROR);  // SSH has it
     c.exec(c.home, "/set ssh.port 70000"), assert(c.home->lines.back().kind == LK::ERROR);

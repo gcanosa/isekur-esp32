@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "esp_pm.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -27,7 +28,7 @@ static const char* TAG = "isekur";
 Core core;
 static esp_netif_t* netif;
 // asked for by a command (any task), done by the main loop: its stack is in internal RAM, so it may write flash
-static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false};
+static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false}, do_power{true};
 static std::atomic<long long> wifi_retry{0};
 // the setup network: an access point of its own while there is no Wi-Fi to join
 static std::atomic<bool> sta_up{false}, ap_on{false};
@@ -60,8 +61,9 @@ bool keep(const char* key, const std::string& v) {
 }
 
 // ---- tasks -----------------------------------------------------------------------
-bool spawn(void (*f)(void*), const char* name, size_t stack, void* arg) {
-    if (xTaskCreateWithCaps(f, name, stack, arg, 5, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return true;
+// no core of its own: FreeRTOS runs each task on whichever core is free; the Wi-Fi driver alone is pinned (core 0, above all of these)
+bool spawn(void (*f)(void*), const char* name, size_t stack, void* arg, int prio) {
+    if (xTaskCreateWithCaps(f, name, stack, arg, prio, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return true;
     ESP_LOGE(TAG, "no memory for the task %s", name);
     return false;
 }
@@ -245,6 +247,23 @@ static void ap_set(bool on) {
     std::lock_guard<std::recursive_mutex> l(core.mu);
     core.print(core.home, LK::INFO, msg);
 }
+// general.power_save: off, a server's line is read at once; on, the Wi-Fi wakes for each beacon (about 0.1 s) and the
+// CPU runs at 80 MHz until there is work. ponytail: no light sleep, the USB console and the radio's timing would suffer
+static void power_set() {
+    bool on;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        on = core.on("general", "power_save");
+    }
+#if !CONFIG_ETH_USE_OPENETH
+    esp_wifi_set_ps(on ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+#endif
+#if CONFIG_PM_ENABLE
+    esp_pm_config_t c = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, .min_freq_mhz = on ? 80 : CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, .light_sleep_enable = false};
+    if (esp_err_t e = esp_pm_configure(&c); e != ESP_OK) ESP_LOGW(TAG, "power: %s", esp_err_to_name(e));
+#endif
+    ESP_LOGI(TAG, "power saving %s", on ? "on" : "off");
+}
 static void net_up() {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -269,7 +288,6 @@ static void net_up() {
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));  // our settings are the only copy
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
-    esp_wifi_set_ps(WIFI_PS_NONE);  // a server answers at once
     do_wifi = true;
 #endif
 }
@@ -355,6 +373,7 @@ extern "C" void app_main() {
     core.web_apply = core.login_changed = [] { do_web = true; };
     core.reboot = [] { do_reboot = true; };
     core.ntp_apply = [] { do_ntp = true; };
+    core.power_apply = [] { do_power = true; };
     core.clock_status = clock_status;
 #if !CONFIG_ETH_USE_OPENETH
     core.wifi_scan = [](std::function<void(const std::vector<WifiNet>&)> done) {
@@ -378,7 +397,14 @@ extern "C" void app_main() {
         if (!spawn([](void* a) {
                 Job* j = (Job*)a;
                 long long t0 = core.now_ms();
+#if CONFIG_PM_ENABLE
+                static esp_pm_lock_handle_t fast = [] { esp_pm_lock_handle_t h = nullptr; esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "kdf", &h); return h; }();
+                if (fast) esp_pm_lock_acquire(fast);  // power_save or not: the key at full speed
+#endif
                 std::string key = e2e_key(j->pass, j->salt);
+#if CONFIG_PM_ENABLE
+                if (fast) esp_pm_lock_release(fast);
+#endif
                 std::fill(j->pass.begin(), j->pass.end(), 0);
                 ESP_LOGI(TAG, "e2e key made in %lld ms", core.now_ms() - t0);
                 {
@@ -387,7 +413,7 @@ extern "C" void app_main() {
                 }
                 delete j;
                 finish();
-            }, "kdf", 8192, j)) delete j;
+            }, "kdf", 8192, j, 2)) delete j;  // below SSH, the webchat and IRC (5): typing never waits on it
     };
     fetch_start();
     net_up();  // before the client: its tasks look at the network
@@ -416,8 +442,8 @@ extern "C" void app_main() {
 #if !CONFIG_ETH_USE_OPENETH
         // the setup network: while no Wi-Fi is saved, or (setup_ap) it has been gone 2 minutes; it closes 2 minutes after
         // the board is on the Wi-Fi, so the setup page can still show where it went
-        if (long long now = core.now_ms(), down = sta_down_at; !ap_on && !sta_up && (no_wifi || (setup_ap && down && now - down > 120000))) ap_set(true), do_web = true;
-        else if (ap_on && sta_up && now - sta_up_at > 120000) ap_set(false), do_web = true;
+        if (long long now = core.now_ms(), down = sta_down_at; !ap_on && !sta_up && (no_wifi || (setup_ap && down && now - down > 120000))) ap_set(true), do_web = do_power = true;
+        else if (ap_on && sta_up && now - sta_up_at > 120000) ap_set(false), do_web = do_power = true;
         bool setup = !login && ap_on;
 #else
         bool setup = !login;  // QEMU: its network stands in for the setup one
@@ -429,6 +455,7 @@ extern "C" void app_main() {
             web_start((login && web) || setup);
         }
         if (do_ntp.exchange(false)) ntp_start();
+        if (do_power.exchange(false)) power_set();
         if (do_reboot) vTaskDelay(pdMS_TO_TICKS(500)), esp_restart();
         vTaskDelay(pdMS_TO_TICKS(100));
     }

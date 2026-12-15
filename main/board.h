@@ -9,7 +9,7 @@ std::string random_bytes(size_t n);
 std::string hash_password(const std::string& pw);
 bool login_ok(const std::string& user, const std::string& pass, const std::string& ip, int* wait = nullptr);  // slow on purpose; not under core.mu
 std::string peer_ip(int fd);
-bool spawn(void (*f)(void*), const char* name, size_t stack, void* arg);  // a task with its stack in PSRAM; ends with finish()
+bool spawn(void (*f)(void*), const char* name, size_t stack, void* arg, int prio = 5);  // a task with its stack in PSRAM; ends with finish()
 void finish();
 
 void net_start(std::shared_ptr<Server> s);  // net.cpp

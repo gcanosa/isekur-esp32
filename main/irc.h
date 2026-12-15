@@ -149,7 +149,7 @@ struct Core {
     std::function<void(std::shared_ptr<Server>)> start_net;
     std::function<std::string(const std::string&)> hash_pw;
     std::function<std::string()> board_status;
-    std::function<void()> wifi_apply, web_apply, login_changed, reboot, ntp_apply;
+    std::function<void()> wifi_apply, web_apply, login_changed, reboot, ntp_apply, power_apply;
     std::function<void(std::function<void(const std::vector<WifiNet>&)>)> wifi_scan;  // the board scans, then done(list) under mu
     std::string set_login(const std::string& user, const std::string& pass);  // "" or what is wrong
     std::string set_wifi(const std::string& ssid, const std::string& pass);

@@ -2,7 +2,7 @@ set(gen "${CMAKE_CURRENT_BINARY_DIR}")
 idf_component_register(SRCS "main.cpp" "net.cpp" "ssh.cpp" "web.cpp" "fetch.cpp" "sd.cpp" "core.cpp" "extra.cpp" "logs.cpp" "e2e.cpp" "text.cpp" "tui.cpp" "webmsg.cpp"
                        INCLUDE_DIRS "."
                        EMBED_FILES "../web/favicon-32.png" "../web/icon-192.png" "${gen}/index.html.gz" "${gen}/themes.txt"
-                       PRIV_REQUIRES console esp_wifi esp_netif esp_event esp_eth esp_timer nvs_flash mbedtls lwip esp-tls esp_http_client fatfs esp_driver_sdmmc esp_driver_sdspi sdmmc esp_https_server)
+                       PRIV_REQUIRES console esp_wifi esp_netif esp_event esp_eth esp_timer nvs_flash mbedtls lwip esp-tls esp_http_client fatfs esp_driver_sdmmc esp_driver_sdspi sdmmc esp_https_server esp_pm)
 
 # the webchat page gzipped, the themes in one file
 file(GLOB themes "${CMAKE_CURRENT_SOURCE_DIR}/../themes/*.theme")
@@ -12,3 +12,4 @@ add_custom_command(OUTPUT "${gen}/index.html.gz" "${gen}/themes.txt"
                    DEPENDS ../tools/pack.py ../web/index.html irc.h ${themes} VERBATIM)
 add_custom_target(isekur_assets DEPENDS "${gen}/index.html.gz" "${gen}/themes.txt")
 add_dependencies(${COMPONENT_LIB} isekur_assets)
+set_source_files_properties(e2e.cpp PROPERTIES COMPILE_OPTIONS "-O2")  # scrypt: seconds of hashing, speed over size
