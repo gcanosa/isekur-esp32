@@ -82,7 +82,9 @@ A channel you join is added to its network's autojoin, and leaving it (`/part`, 
 
 ## More commands
 
-As in the full iSekur, a `/command` the board doesn't know goes to the server as typed, from a network's tab: `/list`, `/oper`, `/kill`, `/rehash`, `/wallops`...
+As in the full iSekur, a `/command` the board doesn't know goes to the server as typed, from a network's tab: `/oper`, `/kill`, `/rehash`, `/wallops`...
+
+`/list` fills a `*channels` tab, as in the full iSekur: busiest first, `/list sort name|users` (again reverses), and a word typed in that tab filters by name or topic (`/list filter` alone shows all). On a very big network the board keeps the busiest 3000 or fewer, with topics cut to 160 bytes. In a `/rawlog` tab, what you type goes to the server as it is.
 
 - `/ignore nick` (this network) or `/ignore -w nick` (all of them), `/unignore`; `/hilight add word` lights up lines with it (`*` works: `ger*`)
 - `/notify add nick`: "nick is online" in the network's tab (MONITOR, or ISON once a minute)
