@@ -85,17 +85,17 @@ static esp_err_t answer(httpd_req_t* r, const char* status, const char* type, co
 }
 static esp_err_t answer(httpd_req_t* r, const char* status, const std::string& json) { return answer(r, status, "application/json", json.data(), json.size()); }
 
-static const char SETUP_PAGE[] = R"(<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iSekur setup</title>
-<style>body{font:16px system-ui,sans-serif;background:#0e0f17;color:#ddd;max-width:26em;margin:2em auto;padding:0 1em}h1{font-size:1.4em}label{display:block;margin:.9em 0 .2em}
+static const char SETUP_PAGE[] = R"(<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iSekur setup</title><link rel="icon" href="/favicon-32.png">
+<style>body{font:16px system-ui,sans-serif;background:#0e0f17;color:#ddd;max-width:26em;margin:2em auto;padding:0 1em}h1{font-size:1.4em;text-align:center;margin:.3em 0 1em}.logo{display:block;margin:0 auto;border-radius:22px}#ver{text-align:center;color:#777;font-size:.8em;margin-top:2em}label{display:block;margin:.9em 0 .2em}
 input,select,button{width:100%;box-sizing:border-box;padding:.55em;font:inherit;border-radius:6px;border:1px solid #444;background:#1a1b26;color:#eee}button{margin-top:1.4em;background:#3d59a1;border:0}
 small{color:#999}#msg{margin-top:1.2em;white-space:pre-line}.err{color:#f7768e}a{color:#7aa2f7}</style></head><body>
-<h1>iSekur setup</h1><form id="f">
+<img class="logo" src="/icon-192.png" alt="" width="96" height="96"><h1>iSekur setup</h1><form id="f">
 <label>Your user name, for SSH and the webchat</label><input name="user" required maxlength="32" pattern="[A-Za-z0-9._\-]+" autocomplete="username">
 <label>Its password <small>(10 characters or more)</small></label><input name="pass" type="password" required minlength="10" maxlength="128" autocomplete="new-password">
 <label>Wi-Fi network <small><a href="#" id="rescan">look again</a></small></label><select id="nets"><option value="">Looking...</option></select>
 <input name="ssid" id="ssid" placeholder="its name" maxlength="32" style="margin-top:.4em;display:none">
 <label>Wi-Fi password <small>(none for an open network)</small></label><input name="wpass" type="password" maxlength="63" autocomplete="off">
-<button>Save</button></form><div id="msg"></div>
+<button>Save</button></form><div id="msg"></div><div id="ver">iSekur v)" ISEKUR_VERSION R"(</div>
 <script>
 const $=s=>document.querySelector(s),nets=$('#nets'),ssid=$('#ssid'),msg=$('#msg');
 function scan(){nets.innerHTML='<option value="">Looking...</option>';fetch('/scan').then(r=>r.json()).then(l=>{nets.innerHTML='';

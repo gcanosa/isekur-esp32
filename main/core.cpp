@@ -142,7 +142,25 @@ void Core::init(const Ini& c) {
     cfg = c;
     if (!load_theme(opt("general", "theme"), theme)) load_theme("default", theme);
     active = home = open(nullptr, BT::STATUS, "cmd");
-    print(home, LK::INFO, "iSekur " ISEKUR_VERSION " on an ESP32-S3. /help lists the commands.");
+    static const char* art[] = {"██╗███████╗███████╗██╗  ██╗██╗   ██╗██████╗ ", "██║██╔════╝██╔════╝██║ ██╔╝██║   ██║██╔══██╗",
+                                "██║███████╗█████╗  █████╔╝ ██║   ██║██████╔╝", "██║╚════██║██╔══╝  ██╔═██╗ ██║   ██║██╔══██╗",
+                                "██║███████║███████╗██║  ██╗╚██████╔╝██║  ██║", "╚═╝╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝"};
+    static const int ends[] = {3, 11, 19, 27, 36, 44};          // the column after each letter: I S E K U R
+    static const char* pal[] = {"\x04" "ff5555", "\x04" "fc7f00", "\x04" "00fc00", "\x04" "00fcfc", "\x04" "5f87ff", "\x04" "ff55ff"};  // iSekur's, for a dark terminal
+    for (const char* row : art) {
+        std::string s = row, line, cur;
+        size_t i = 0;
+        for (int col = 0, letter = 0; i < s.size(); col++) {
+            while (letter < 5 && col >= ends[letter]) letter++;
+            size_t at = i;
+            uint32_t cp = utf8_next(s, i);
+            std::string want = cp == ' ' ? cur : cp == 0x2588 ? pal[letter] : "\x03" "14";  // the full blocks in the letter's color, their shadow gray
+            if (want != cur) line += want, cur = want;
+            line += s.substr(at, i - at);
+        }
+        print(home, LK::INFO, line);
+    }
+    print(home, LK::INFO, "iSekur v" ISEKUR_VERSION " on an ESP32-S3. /help lists the commands.");
     for (auto& [sec, kv] : cfg)
         if (sec.rfind("server.", 0) == 0)
             if (Server* s = add_server(sec.substr(7))) s->want = on(sec, "autoconnect") && !opt(sec, "host").empty();
