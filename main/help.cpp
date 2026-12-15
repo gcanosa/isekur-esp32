@@ -94,6 +94,22 @@ static const std::vector<HelpInfo> HELP = {
     {"rawlog", "Networks", "Opens a tab with every line to and from this network as it goes (passwords hidden), to see what's wrong.", "/rawlog"},
     {"certfp", "Networks", "The board's own certificate fingerprint. /set server.<name>.tls_cert on sends it when connecting; tell NickServ once "
                            "(/msg NickServ CERT ADD <fingerprint>) and server.<name>.sasl_mech external logs you in with it alone.", "/certfp"},
+    {"auth", "Networks", "Starts the SASL login of this network while you are connected (server.<name>.sasl_user and sasl_pass, or the certificate). "
+                         "Rarely needed: when services were down as you connected, or the login failed.", "/auth"},
+    {"register", "Networks", "On servers with IRCv3 account registration, asks for a password (hidden) and registers your nick. Some need an email, "
+                             "some send a code to it: /verify finishes then. Once it works, sasl_user and sasl_pass are set, and SASL logs you in from then on. "
+                             "Elsewhere: /msg NickServ REGISTER.", "/register\n/register you@example.org"},
+    {"verify", "Networks", "Sends the code the server emailed after /register (IRCv3 VERIFY).", "/verify mynick 4f2a9c"},
+    {"umode", "People", "Sends MODE yournick modes from any tab; alone it shows your user modes. server.<name>.umodes sets them at every connect.", "/umode +x\n/umode -w+i\n/umode"},
+    // ---- IRC operators
+    {"oper", "IRC operator", "Logs you in as an IRC operator. Without the password it's asked for, hidden and kept out of the input history.", "/oper admin\n/oper admin s3cret"},
+    {"kill", "IRC operator", "The user sees \"Killed (yournick (reason))\" and may reconnect; /gline keeps them out.", "/kill troll flooding #help"},
+    {"gline", "IRC operator", "/kline (this server) and /zline (an IP, before it registers) take the same; /shun, /ungline, /unkline, /unzline go as typed. "
+                              "Durations: 0 (for good), 3600, 30m, 1d, 1w. Alone it lists them.", "/gline *@1.2.3.4 1d spam bots\n/kline *@bad.isp 0 abuse\n/ungline *@1.2.3.4"},
+    {"rehash", "IRC operator", "Reloads the server's configuration. /squit server reason unlinks one; /raw RESTART and /raw DIE (here /restart is the board's).", "/rehash"},
+    {"sajoin", "IRC operator", "Forces a user into a channel; /sapart out of one, /sanick renames, /samode sets modes, past the channel's rules.", "/sajoin alice #help\n/sapart troll #help\n/samode #chan +o alice"},
+    {"wallops", "IRC operator", "/globops and /locops (opers only, the network or this server) work the same way.", "/wallops services restart in 5 minutes"},
+    {"chghost", "IRC operator", "Changes a user's host; /chgident their ident, /sethost your own.", "/chghost alice staff.example.org\n/sethost my.vhost"},
     // ---- Tabs and the console
     {"win", "Tabs", "Goes to tab N (as Alt+N does).", "/win 3"},
     {"move", "Tabs", "Moves this tab to place N in the list.", "/move 2"},
@@ -104,6 +120,12 @@ static const std::vector<HelpInfo> HELP = {
     {"split", "Tabs", "Shows a second tab next to this one in the SSH console: the next tab, or the one given by number or name. side or stack sets the layout "
                       "(else it goes by the window's width). Alt+O, a click in it, or picking its tab types there.", "/split\n/split 3\n/split #linux stack\n/unsplit"},
     {"keys", "Tabs", "The SSH console's keys.", "/keys"},
+    {"tabstats", "Tabs", "A line such as \"iSekur Stats: 12 tabs: 8 channels, 2 servers, 1 query, 1 main; 2 plugins\" for you; -yes says it here. "
+                         "special counts iSekur's own tabs (*raw, *channels).", "/tabstats\n/tabstats -yes"},
+    {"fold", "Tabs", "Hides this network's channels and chats in the console's tab list (and the webchat's): its tab shows +N, lit as their news. "
+                     "Ctrl+N/P skip them; /win still goes to them. Again: they're back.", "/fold"},
+    {"typing", "Tabs", "Other people's messages type themselves out, letter by letter (2 s at most), in the console and the webchat. Alone it toggles. "
+                       "Quiet mode comes on with it in every channel, and goes off with it where it brought it.", "/typing\n/typing off"},
     {"statusbar", "Tabs", "Items at the right of the console's status bar: up (the board's uptime), cpu (its load), mem (free internal RAM and PSRAM), "
                           "temp (the chip), lag (this network's, else shown only past a second). Alone: what's on. on or off: all of them; "
                           "a list: just those; items then on or off: those added or taken, the rest kept.", "/statusbar\n/statusbar up mem\n/statusbar temp on\n/statusbar off"},
@@ -138,7 +160,7 @@ static const std::vector<HelpInfo> HELP = {
     {"update", "Board", "A new firmware: from update.url (a release's .bin with its .sha256), or sent to https://<board>/update. The sha256, the chip and the project are checked "
                         "before it's written to the other slot; it's kept once it has run a minute, else the board goes back. rollback goes back by hand.",
      "/update\n/update now\n/update rollback"},
-    {"reboot", "Board", "Restarts the board; the networks connect again by themselves.", "/reboot"},
+    {"reboot", "Board", "Restarts the board; the networks connect again by themselves. /restart is the same.", "/reboot"},
     {"about", "Board", "About iSekur: the version, and where it comes from.", "/about"},
     {"help", "Board", "Alone: every command, by group. A command: what it does, with examples. /guide is the first steps.", "/help\n/help join"},
     {"guide", "Board", "The first steps, a page at a time in the *guide tab: Left and Right (with the input line empty), or /guide next, prev, a page number. "

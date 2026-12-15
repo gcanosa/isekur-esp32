@@ -59,7 +59,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"login", "user password", "The login for SSH and the webchat", "passwd"},
     {"wifi", "scan | \"network\" [\"password\"]", "The Wi-Fi: alone, where the board is; scan lists the networks", ""},
     {"status", "", "The board: address, memory, uptime", ""},
-    {"reboot", "", "Restart the board", ""},
+    {"reboot", "", "Restart the board", "restart"},
     {"detach", "", "Close this terminal; iSekur stays connected (Alt+D)", "exit"},
     {"quit", "[message]", "Disconnect from every network", ""},
     {"servers", "", "Your networks and how they are", ""},
@@ -99,6 +99,20 @@ const std::vector<CmdInfo> COMMANDS = {
     {"react", "emoji [nick]", "React to the last message here (or that nick's)", ""},
     {"redact", "[reason]", "Delete your last message here", ""},
     {"certfp", "", "The board's client certificate, for CertFP and SASL EXTERNAL", ""},
+    {"auth", "", "Log in with SASL now", ""},
+    {"register", "[email]", "Register your nick as an account on this server", ""},
+    {"verify", "account code", "Finish a /register with the emailed code", ""},
+    {"oper", "user [password]", "Log in as an IRC operator (no password: asked for, hidden)", ""},
+    {"umode", "[modes]", "Show or change your own user modes", ""},
+    {"tabstats", "[-yes]", "Count your tabs; -yes says it here", ""},
+    {"fold", "", "Hide or show this network's channels in the tab list", ""},
+    {"typing", "[on|off]", "Other people's messages type themselves out", ""},
+    {"kill", "nick reason", "Disconnect a user from the network (IRC operators)", ""},
+    {"gline", "mask [duration] reason", "Ban a user@host from the whole network", "kline zline"},
+    {"rehash", "", "Reload the server's configuration", ""},
+    {"sajoin", "nick #channel", "Force a user into a channel", "sapart sanick samode"},
+    {"wallops", "message", "Message every user with +w (and the opers)", "globops locops"},
+    {"chghost", "nick host", "Change a user's host", "chgident sethost"},
     {"sysinfo", "[host|os|cpu|load|uptime|memory|flash|sd|wifi|temp ...] [-say]", "The board on one line; -say sends it to this chat", ""},
     {"help", "[command]", "This list", "h"},
 };
@@ -111,6 +125,27 @@ const std::vector<Key> KEYS = {
     {"general", "user", "", nullptr, false, "You"},
     {"general", "realname", "iSekur user", nullptr, false, "You"},
     {"general", "quit_message", "iSekur IRC: v" ISEKUR_VERSION, nullptr, false, "You"},
+    {"general", "part_message", "iSekur IRC: v" ISEKUR_VERSION, nullptr, false, "You", "said as you leave a channel (/part's own message wins)"},
+    {"general", "ctcp_version", "on", ONOFF, false, "You", "answer a CTCP VERSION (iSekur and the board)"},
+    {"general", "ctcp_time", "on", ONOFF, false, "You", "answer a CTCP TIME"},
+    {"general", "ctcp_ping", "on", ONOFF, false, "You", "answer a CTCP PING"},
+    {"general", "own_nick_color", "on", ONOFF, false, "Look", "your nick in a color none of the others has (made from the theme's); off: the theme's msg_self"},
+    {"general", "timestamp_align", "left", "left right", false, "Look", "the time at the left, or at the right edge of the chat (console and webchat)"},
+    {"general", "typing_effect", "off", ONOFF, false, "Look", "other people's messages type themselves out, letter by letter (/typing)"},
+    {"general", "web_font", "theme", "theme mono sans serif classic terminal humanist", false, "Webchat", "the webchat's font: the theme's, or one of these"},
+    {"general", "web_font_size", "", "12 13 14 15 16 18 20 22", false, "Webchat", "the webchat's text size in px (empty: the theme's; Alt+[ and Alt+] there)"},
+    {"general", "web_tree_lines", "off", ONOFF, false, "Webchat", "faint lines join the webchat's channels to their network"},
+    {"general", "web_tree_autohide", "off", ONOFF, false, "Webchat", "the webchat's tab list hides, and slides out at the left edge"},
+    {"general", "web_tree_width", "220", nullptr, false, "Webchat", "the webchat's tab list width in px, 120 to 600"},
+    {"general", "web_unread_badge", "on", ONOFF, false, "Webchat", "off: no count of unread messages beside the webchat's tabs"},
+    {"general", "nicklist_side", "right", "right left", false, "Console", "the console's user list: at the right of the chat, or the left"},
+    {"general", "hilight_window", "on", ONOFF, false, "Chat", "a copy of every line that lights up, in the first tab (what did I miss)"},
+    {"general", "rejoin_on_kick", "off", ONOFF, false, "Channels", "join a channel again right after a kick (with its autojoin key)"},
+    {"general", "invite_join", "off", ONOFF, false, "Channels", "join a channel you are invited to (not from someone you ignore)"},
+    {"general", "join_filter", "off", "off smart all", false, "Channels", "what a new channel tab does with joins, parts and the rest: show them, smart (only of who spoke lately), all hidden (/quiet)"},
+    {"general", "sasl_fail_disconnect", "off", ONOFF, false, "Login", "a failed SASL login disconnects (no reconnect until /connect) instead of going on logged out"},
+    {"general", "pre_away", "off", ONOFF, false, "Login", "connecting while nobody is attached: away from the start (draft/pre-away), back when someone attaches"},
+    {"general", "check_updates", "on", ONOFF, false, "Updates", "once a day, <update.url>.version: a newer release is said in the first tab, /about and the webchat"},
     {"general", "theme", "default", "theme", false, "Look"},
     {"general", "timestamp", "", nullptr, false, "Look"},
     {"general", "timezone", "UTC", nullptr, false, "Look", "a city as Europe/Berlin or Berlin, or a POSIX rule"},
@@ -121,11 +156,13 @@ const std::vector<Key> KEYS = {
     {"general", "statusbar", "", nullptr, false, "Console", "what the status bar shows at its right: up cpu mem temp lag (/statusbar)"},
     {"general", "mouse", "on", ONOFF, false, "Console", "the mouse in the SSH console: a click opens a tab, the wheel scrolls (Shift+drag still selects text)"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
+    {"general", "log_keep", "0", nullptr, false, "Logs", "delete the logs of days older than this: 30 (days), 30d, 2w, 6m, 1y; 0 keeps all (a file a day, always)"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
     {"general", "power_save", "off", ONOFF, false, "Board", "on: the CPU slows to 80 MHz when idle and the Wi-Fi sleeps between beacons: less power and heat, replies up to a few tenths of a second later"},
     {"bnc", "enabled", "off", ONOFF, false, "Bouncer", "on: IRC clients (HexChat, irssi, a phone app) connect to the board, TLS on bnc.port, as PASS user/network:password"},
     {"bnc", "port", "6697", nullptr, false, "Bouncer", "the bouncer's port (TLS only)"},
     {"bnc", "replay", "50", nullptr, false, "Bouncer", "lines of each chat a client gets when it connects, 0 to 500"},
+    {"bnc", "motd", "", nullptr, false, "Bouncer", "the message of the day a client gets as it logs in; | starts a new line"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
     {"web", "port", "443", nullptr, false, "Webchat", "the webchat's port (https); it moves at once"},
     {"ssh", "port", "22", nullptr, false, "SSH", "SSH's port; it moves at the next restart (/reboot)"},
@@ -184,6 +221,12 @@ const std::vector<Key> KEYS = {
     {"server", "ignore", "", nullptr, false, "Chat", "masks ignored here (/ignore)"},
     {"server", "mute", "", nullptr, false, "Chat", "muted tabs (/mute)"},
     {"server", "e2e_keys", "", nullptr, true, "On connect"},
+    {"server", "rejoin_on_kick", "", ONOFF, false, "Channels", "this network's; empty: general's"},
+    {"server", "invite_join", "", ONOFF, false, "Channels", "this network's; empty: general's"},
+    {"server", "join_filter", "", "off smart all", false, "Channels", "this network's; empty: general's"},
+    {"server", "hilight_window", "", ONOFF, false, "Chat", "this network's; empty: general's"},
+    {"server", "sasl_fail_disconnect", "", ONOFF, false, "Login", "this network's; empty: general's"},
+    {"server", "pre_away", "", ONOFF, false, "Login", "this network's; empty: general's"},
 };
 static const Key* key_info(const std::string& sec, const std::string& k) {
     std::string s = sec.rfind("server.", 0) == 0 ? "server" : sec;
@@ -192,6 +235,13 @@ static const Key* key_info(const std::string& sec, const std::string& k) {
 }
 static bool name_ok(const std::string& n) {
     return !n.empty() && n.size() <= 32 && std::all_of(n.begin(), n.end(), [](unsigned char c) { return isalnum(c) || strchr("._-", c); });
+}
+// log_keep: 30, 30d, 2w, 6m, 1y as days; 0 keeps all; -1 not one
+int keep_days(const std::string& v) {
+    if (v.empty() || v.size() > 6 || !isdigit((unsigned char)v[0])) return -1;
+    size_t i = v.find_first_not_of("0123456789");
+    int n = atoi(v.c_str()), per = i == std::string::npos ? 1 : v.size() != i + 1 ? 0 : v[i] == 'd' ? 1 : v[i] == 'w' ? 7 : v[i] == 'm' ? 30 : v[i] == 'y' ? 365 : 0;
+    return per && n <= 36500 / per ? n * per : -1;
 }
 static bool number(const std::string& v, long lo, long hi) {
     return !v.empty() && v.size() < 7 && std::all_of(v.begin(), v.end(), [](unsigned char c) { return isdigit(c); }) && atol(v.c_str()) >= lo && atol(v.c_str()) <= hi;
@@ -203,6 +253,17 @@ std::string Core::opt(const std::string& sec, const std::string& k) const {
         if (auto v = s->second.find(k); v != s->second.end() && !v->second.empty()) return v->second;
     const Key* i = key_info(sec, k);
     return i ? i->def : "";
+}
+
+std::string Core::sopt(const Server* s, const std::string& k) const {
+    if (s) if (std::string v = opt("server." + s->name, k); !v.empty()) return v;
+    return opt("general", k);
+}
+
+void Core::ask(Buffer* b, const std::string& label, std::function<void(const std::string&)> done) {
+    ask_buf = b, ask_label = label, ask_done = std::move(done), ask_web = from_web, ask_hidden = true;
+    print(b, LK::INFO, "Type the " + label + " (hidden, kept out of the history; an empty line cancels)");
+    changed(b);  // the webchat's input line turns into a password field
 }
 
 void Core::init(const Ini& c) {
@@ -244,6 +305,11 @@ Buffer* Core::open(Server* s, BT t, const std::string& name) {
     Buffer* b = nb.get();
     b->id = next_id++, b->type = t, b->name = name, b->srv = s;
     if (s) for (auto& w : split(opt("server." + s->name, "mute"), ' ')) b->muted |= !w.empty() && w == irc_lower(name);
+    if (s && t == BT::CHANNEL) {  // join_filter: the default of /quiet; typing_effect quiets channels too
+        std::string jf = sopt(s, "join_filter");
+        b->quiet = jf == "all" ? 'a' : jf == "smart" ? 's' : 0;
+        if (!b->quiet && on("general", "typing_effect")) b->quiet = 'a', b->quiet_typing = true;
+    }
     size_t at = bufs.size();  // after its network's other tabs
     for (size_t i = 0; i < bufs.size(); i++) if (s && bufs[i]->srv == s) at = i + 1;
     bufs.insert(bufs.begin() + at, std::move(nb));
@@ -267,6 +333,7 @@ void Core::close(Buffer* b) {
     if (active == b) select(bufs[i - 1].get());  // home is always first
     int id = b->id;
     if (split_buf == b) split_buf = nullptr;
+    if (ask_buf == b) ask_buf = nullptr, ask_done = nullptr;
     bufs.erase(bufs.begin() + i);
     ver++;
     if (cast) cast("{\"t\":\"close\",\"buf\":" + std::to_string(id) + "}"), cast(web_order());
@@ -290,6 +357,9 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
         if (!l.hilight) l.hilight = hilight_word(b->srv, text);
     }
     if (b->muted) l.hilight = false;
+    if (next_hilight) l.hilight = true, next_hilight = false;
+    if (talk && !self && b->srv && !hist_into && on("general", "typing_effect") && now_ms)
+        l.typed_at = now_ms(), typing_until = std::max(typing_until, l.typed_at + 2100);
     l.msgid = cur_msgid;
     if (b->quiet && !self && (k == LK::JOIN || k == LK::PART || k == LK::QUIT || k == LK::NICK || k == LK::MODE)) {
         auto it = b->nicks.find(irc_lower(nick));
@@ -311,7 +381,15 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
     ver++;
     if (cast) {
         cast("{\"t\":\"line\",\"buf\":" + std::to_string(b->id) + ",\"u\":" + std::to_string(b->unread) + ",\"line\":" + web_line(b->lines.back()) + "}");
-        if (b->lines.back().hilight || (b->type == BT::QUERY && talk && !self)) cast("{\"t\":\"bell\"}");
+        if (b != home && (b->lines.back().hilight || (b->type == BT::QUERY && talk && !self))) cast("{\"t\":\"bell\"}");
+    }
+    // hilight_window: a copy in the first tab, so what happened while you were away is in one place
+    if (b->lines.back().hilight && b != home && b->srv && son(b->srv, "hilight_window")) {
+        const Line& o = b->lines.back();
+        time_t keep = line_ts;
+        line_ts = o.ts, next_hilight = true;
+        print(home, k, "\x02[" + b->srv->name + "/" + b->name + "]\x02 " + o.text, o.nick, false);
+        line_ts = keep;
     }
 }
 
@@ -441,8 +519,10 @@ void Core::feed(Server* s, const char* d, size_t n) {
 // echo-message: ours come back from the server, as sent (soju, iSekur's bouncer, most networks): shown then, once
 // message-tags, batch, chathistory, redaction, read-marker, soju's networks: ircv3.cpp
 static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-prefix", "away-notify", "znc.in/self-message", "echo-message", "message-tags", "batch",
-                                                "draft/chathistory", "chathistory", "draft/message-redaction", "draft/read-marker", "soju.im/bouncer-networks", "setname"};
+                                                "draft/chathistory", "chathistory", "draft/message-redaction", "draft/read-marker", "soju.im/bouncer-networks", "setname",
+                                                "draft/pre-away", "draft/account-registration"};
 static void cap_end(Core& c, Server* s) {  // soju: a connection for one of its networks says which before registering
+    if (s->state == SS::CONNECTED) return;    // a late login (/auth) ends with nothing to end
     if (std::string id = c.opt("server." + s->name, "bouncer_netid"); !id.empty()) c.send(s, "BOUNCER BIND " + id);
     c.send(s, "CAP END");
 }
@@ -468,6 +548,8 @@ void Core::line(Server* s, const Msg& m) {
             else send(s, "CAP REQ :" + req);
         } else if (m.p(1) == "ACK") {
             for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps.insert(w);
+            // pre_away: connecting with nobody attached (back after a drop): away from the start; cleared when someone attaches
+            if (s->caps.count("draft/pre-away") && !s->pre_away && !attached() && s->state != SS::CONNECTED && son(s, "pre_away")) send(s, "AWAY *"), s->pre_away = true;
             s->sasl_mech = s->caps.count("sasl") ? sasl_pick(s) : "", s->scram_bare.clear(), s->scram_server_sig.clear();
             if (s->sasl_mech.empty()) cap_end(*this, s);
             else send(s, "AUTHENTICATE " + s->sasl_mech);
@@ -498,6 +580,12 @@ void Core::line(Server* s, const Msg& m) {
         b->nicks.erase(irc_lower(who));
         if (mine) b->joined = b->want = false, b->nicks.clear();
         changed(b, true);
+        if (kick && mine && son(s, "rejoin_on_kick")) {  // a ban makes it fail once (474): no loop
+            std::string key = b->key;
+            for (auto& x : split(opt(sec, "autojoin"), ',')) { std::string r = trim(x), ch = word(r); if (irc_lower(ch) == irc_lower(b->name) && !trim(r).empty()) key = trim(r); }
+            print(b, LK::INFO, "Rejoining " + b->name + " (rejoin_on_kick)");
+            send(s, "JOIN " + b->name + (key.empty() ? "" : " " + key));
+        }
     } else if (c == "QUIT" || c == "NICK") {
         std::string to = m.p(0);
         bool nick = c == "NICK";
@@ -538,8 +626,28 @@ void Core::line(Server* s, const Msg& m) {
         for (auto& b : bufs)
             if (b->srv == s)
                 if (auto it = b->nicks.find(irc_lower(m.nick)); it != b->nicks.end()) it->second.away = !m.params.empty(), changed(b.get(), true);
-    } else if (c == "INVITE") print(active->srv == s ? active : s->status, LK::INFO, m.nick + " invites you to " + m.last() + ": /join " + m.last(), m.nick);
-    else if (c == "ERROR") print(s->status, LK::ERROR, m.last());
+    } else if (c == "INVITE") {
+        Buffer* to = active->srv == s ? active : s->status;
+        if (ignored(s, m.prefix)) return;
+        print(to, LK::INFO, m.nick + " invites you to " + m.last() + ": /join " + m.last(), m.nick);
+        Buffer* jb = find(s, m.last());
+        if (son(s, "invite_join") && !m.last().empty() && s->chantypes.find(m.last()[0]) != std::string::npos && !(jb && jb->joined) && bufs.size() < MAX_BUFS)
+            print(to, LK::INFO, "Joining " + m.last() + ", " + m.nick + " invited you (invite_join)"), send(s, "JOIN " + m.last());
+    } else if (c == "REGISTER" || c == "VERIFY") {  // draft/account-registration: SUCCESS|VERIFICATION_REQUIRED account :message
+        print(active->srv == s ? active : s->status, LK::INFO, m.last());
+        if (m.p(0) == "SUCCESS" && !s->reg_pass.empty() && opt(sec, "sasl_user").empty()) {  // SASL logs in from now on
+            cfg[sec]["sasl_user"] = m.p(1), cfg[sec]["sasl_pass"] = s->reg_pass, save = true;
+            print(s->status, LK::INFO, "server." + s->name + ".sasl_user and sasl_pass are set: SASL logs you in from the next connect");
+        }
+        if (m.p(0) == "SUCCESS") s->reg_pass.clear();
+    } else if (c == "FAIL" || c == "WARN" || c == "NOTE") {  // standard replies: CMD CODE [context...] :description
+        if (m.p(0) == "REGISTER" && c == "FAIL") s->reg_pass.clear();
+        if (m.p(0) == "MARKREAD" || (m.p(0) == "CHATHISTORY" && m.p(1) == "INVALID_TARGET")) return;  // read markers without an account; no history for a nick
+        std::string ctx;
+        for (size_t i = 2; i + 1 < m.params.size(); i++) ctx += " " + m.params[i];
+        print(active->srv == s ? active : s->status, c == "NOTE" ? LK::INFO : LK::ERROR, (c == "WARN" ? "Warning: " : "") + (m.p(0) == "*" || m.p(0).empty() ? "" : m.p(0) + ": ") +
+              (m.params.size() > 2 ? m.params.back() : m.p(1)) + " (" + m.p(1) + ctx + ")");
+    } else if (c == "ERROR") print(s->status, LK::ERROR, m.last());
 }
 
 void Core::mode(Server* s, Buffer* b, const Msg& m) {
@@ -590,7 +698,9 @@ void Core::message(Server* s, const Msg& m) {
         else if (cmd.rfind("ISEKUR-E2E", 0) == 0) { if (!notice && !locked && irc_lower(m.nick) != irc_lower(s->nick)) e2e_ctcp(s, m.nick, cmd, arg); return; }
         else {
             print(s->status, LK::INFO, "CTCP " + std::string(notice ? "reply" : "request") + " from " + m.nick + ": " + text, m.nick);
-            std::string r = cmd == "VERSION" ? "iSekur " ISEKUR_VERSION " :: ESP32-S3" : cmd == "PING" ? arg : cmd == "TIME" ? fmt_time(time(nullptr), "%a %d %b %Y %H:%M:%S") : "";
+            std::string r = cmd == "VERSION" && on("general", "ctcp_version") ? "iSekur " ISEKUR_VERSION " :: ESP32-S3"
+                            : cmd == "PING" && on("general", "ctcp_ping") ? arg
+                            : cmd == "TIME" && on("general", "ctcp_time") ? fmt_time(time(nullptr), "%a %d %b %Y %H:%M:%S") : "";
             if (!notice && !r.empty() && now_ms() - s->ctcp_at > 2000) s->ctcp_at = now_ms(), send(s, "NOTICE " + m.nick + " :\1" + cmd + " " + r + "\1");
             return;
         }
@@ -651,7 +761,7 @@ void Core::numeric(Server* s, const Msg& m) {
         }
         for (auto& x : bufs) if (x->srv == s) x->web_dirty = true;
         return;
-    case 305: s->away = s->auto_away = false; break;
+    case 305: s->away = s->auto_away = s->pre_away = false; break;
     case 730: case 731: notify_seen(s, m.last(), n == 730, false); return;
     case 303: notify_seen(s, m.last(), true, true); return;
     case 306: s->away = true; break;
@@ -683,7 +793,15 @@ void Core::numeric(Server* s, const Msg& m) {
             return;
         }
         break;
-    case 902: case 904: case 905: case 906: case 908: if (n != 908) cap_end(*this, s); break;
+    case 902: case 904: case 905: case 906: case 908:
+        if (n != 908 && s->state != SS::CONNECTED && son(s, "sasl_fail_disconnect")) {  // 908 only lists the mechanisms
+            print(s->status, LK::ERROR, "SASL: " + m.last());
+            print(s->status, LK::INFO, "SASL failed: disconnected (sasl_fail_disconnect). /connect tries again");
+            send(s, "QUIT"), s->want = false, s->gen++;
+            return;
+        }
+        if (n != 908) cap_end(*this, s);
+        break;
     case 903: cap_end(*this, s); break;
     }
     // what's left is text: an error or a whois goes where you're looking, the rest to the network's tab
@@ -740,6 +858,14 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
 }
 
 void Core::exec(Buffer* b, const std::string& text) {
+    if (b == ask_buf && from_web == ask_web) {  // the line asked for: never sent, shown or kept
+        auto done = std::move(ask_done);
+        ask_buf = nullptr, ask_done = nullptr, changed(b);
+        std::string in = text.substr(0, text.find_first_of("\r\n"));
+        if (in.empty()) return print(b, LK::INFO, "Cancelled");
+        if (done) done(in);
+        return;
+    }
     int id = b->id;
     for (auto& l : split(text, '\n')) {
         std::string t = l;
@@ -760,11 +886,37 @@ void Core::exec(Buffer* b, const std::string& text) {
     }
 }
 
+// a command iSekur passes on: upper case, and the free text at the end after a ':', or the server keeps only its first word
+std::string to_server(const std::string& given, const std::string& args) {
+    std::string cmd = given;
+    for (auto& ch : cmd) ch = (char)toupper((unsigned char)ch);
+    static const std::map<std::string, int> TRAIL = {{"AWAY", 0}, {"WALLOPS", 0}, {"GLOBOPS", 0}, {"LOCOPS", 0}, {"OPERWALL", 0}, {"KILL", 1}, {"SQUIT", 1}, {"KICK", 2},
+                                                     {"KLINE", -1}, {"GLINE", -1}, {"ZLINE", -1}, {"DLINE", -1}, {"SHUN", -1}, {"ELINE", -1}};  // -1: mask [duration]
+    std::vector<std::string> w;
+    for (auto& x : split(args, ' ')) if (!x.empty()) w.push_back(x);
+    std::string a = args;
+    if (auto t = TRAIL.find(cmd); t != TRAIL.end()) {
+        auto dur = [](const std::string& x) { return !x.empty() && isdigit((unsigned char)x[0]) && x.find_first_not_of("0123456789smhdwy") == std::string::npos; };
+        size_t n = t->second >= 0 ? (size_t)t->second : 1 + ((w.size() > 2 && dur(w[1])) || (w.size() > 1 && dur(w[0])));  // a duration after the mask or before it
+        size_t at = 0;
+        for (size_t i = 0; i < n && at != std::string::npos; i++) at = a.find_first_not_of(' ', at), at = at == std::string::npos ? at : a.find(' ', at);
+        if (at != std::string::npos) at = a.find_first_not_of(' ', at);
+        if (at != std::string::npos && a[at] != ':') a.insert(at, ":");
+    }
+    return cmd + (a.empty() ? "" : " " + a);
+}
+
 void Core::command(Buffer* b, const std::string& given, std::string args) {
     const CmdInfo* ci = nullptr;
     for (auto& c : COMMANDS) {
         std::string al = std::string(" ") + c.aliases + " ";
         if (given == c.name || al.find(" " + given + " ") != std::string::npos) ci = &c;
+    }
+    static const std::set<std::string> OPER = {"kill", "gline", "rehash", "sajoin", "wallops", "chghost"};  // in /help, but the server's
+    if (ci && OPER.count(ci->name)) {
+        if ((given == "sethost" && trim(args).empty()) || ((given == "chghost" || given == "chgident") && split(trim(args), ' ').size() < 2))
+            return print(b, LK::ERROR, "Usage: /" + given + (given == "sethost" ? " host" : given == "chghost" ? " nick host" : " nick ident"));  // an empty host could be taken as one
+        ci = nullptr;
     }
     Server* s = b->srv;
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
@@ -773,9 +925,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         if (alias_run(b, given, args)) return;
         if (!s) return err("No /" + given + " here: /help lists the commands; in a network's tab it goes to the server");
         if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
-        std::string up = given;
-        for (auto& ch : up) ch = (char)toupper((unsigned char)ch);
-        return send(s, up + (args.empty() ? "" : " " + args));  // /list, /oper, /kill, /rehash...: as iSekur, to the server as typed
+        return send(s, to_server(given, args));  // /list, /kill, /rehash...: as iSekur, to the server as typed
     }
     std::string cmd = ci->name;
     auto usage = [&] { err("Usage: /" + cmd + " " + ci->usage); };
@@ -801,11 +951,11 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         std::string ch = chan(trim(args)) ? word(args) : b->name;
         if (!chan(ch)) return usage();
         if (on("general", "autojoin_sync")) autojoin_edit(s, ch, "", false);
-        send(s, "PART " + ch + (args.empty() ? "" : " :" + args));
+        send(s, "PART " + ch + " :" + (args.empty() ? opt("general", "part_message") : args));
     } else if (cmd == "close") {
         if (b == home) return err("The home tab stays");
         if (b->type == BT::STATUS) return err("/disconnect leaves this network, /server del " + s->name + " removes it");
-        if (b->joined) send(s, "PART " + b->name);
+        if (b->joined) send(s, "PART " + b->name + " :" + opt("general", "part_message"));
         if (b->type == BT::CHANNEL && on("general", "autojoin_sync")) autojoin_edit(s, b->name, "", false);
         close(b);
     } else if (is({"msg", "notice", "query"})) {
@@ -846,7 +996,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             send(s, "MODE " + b->name + (cmd[0] == 'd' || cmd[0] == 'u' ? " -" : " +") + (is({"ban", "unban"}) ? "b " : is({"op", "deop"}) ? "o " : "v ") + n);
         }
     } else if (cmd == "mode") {
-        if (args.empty() || args[0] == '+' || args[0] == '-') args = (b->type == BT::CHANNEL ? b->name : s->nick) + " " + args;
+        if (args.empty() || args[0] == '+' || args[0] == '-') args = (b->type == BT::CHANNEL ? b->name : s->nick) + (args.empty() ? "" : " " + args);
         send(s, "MODE " + args);
     } else if (cmd == "invite") {
         std::string n = word(args), ch = args.empty() ? b->name : word(args);
@@ -1060,7 +1210,7 @@ void Core::set(Buffer* b, std::string args) {
     if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return err(k + " is one of: " + i->choices);
     if (k == "port" && !v.empty() && !number(v, 1, 65535)) return err("The port is 1 to 65535");
     if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return err("scrollback is 50 to 1000 lines");
-    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}};
+    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"general", "web_tree_width", 120, 600}};
     for (auto& r : RANGE) if (sec == r.sec && k == r.key && !v.empty() && !number(v, r.lo, r.hi)) return err(k + " is " + std::to_string(r.lo) + " to " + std::to_string(r.hi));
     double la, lo;
     if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
@@ -1081,6 +1231,8 @@ void Core::set(Buffer* b, std::string args) {
         if ((p.size() != 3 && p.size() != 4) || seen.size() != p.size()) return err("pins is clk,mosi,miso,cs for an SPI module or clk,cmd,d0 for the SD bus: GPIO numbers 0 to 48, all different");
     }
     if (k == "timezone" && !v.empty() && tz_rule(v).empty()) return err("No timezone " + v + ": a city as Europe/Berlin or Berlin, or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3");
+    if (k == "log_keep" && !v.empty() && keep_days(v) < 0) return err("log_keep is days as 30 (or 30d), weeks 2w, months 6m, years 1y; 0 keeps all");
+    if (k == "motd" && v.size() > 1000) return err("At most 1000 characters");
     if (k == "ntp_server" && v.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) return err("That isn't a host name");
     if (clear) cfg[sec].erase(k);
     else cfg[sec][k] = v;
@@ -1090,7 +1242,11 @@ void Core::set(Buffer* b, std::string args) {
     if (k == "pins" && sd_apply) sd_apply();
     if (k == "log" && cast) cast(web_theme());
     if (sec == "eventshidemgr" || sec == "dropzone") for (auto& x : bufs) changed(x.get());
-    if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback")) {
+    if (k == "typing_effect") typing_quiet(on("general", "typing_effect"));
+    if (k == "log_keep") log_prune();
+    if ((sec == "update" && k == "url") || k == "check_updates") update_at = 0, update_ver.clear();
+    if (cast && (k.rfind("web_", 0) == 0 || k == "own_nick_color")) cast(web_theme());
+    if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback" || k == "timestamp_align")) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));
     }
@@ -1107,6 +1263,12 @@ void Core::tick() {
         if (now - s->rx_at > 180000) { if (s->rx_at) print(s->status, LK::ERROR, "No answer for 3 minutes"), s->gen++, s->rx_at = now; }
         else if (s->state == SS::CONNECTED && !s->ping_at && now - s->rx_at > 60000) s->ping_at = now, send(s.get(), "PING :lag");
     }
+    if (bool a = attached(); a != was_attached) {
+        was_attached = a;
+        for (auto& x : servers) if (a && x->pre_away && x->state >= SS::REGISTERING) send(x.get(), "AWAY"), x->pre_away = false;  // the AWAY * sent while nobody was here
+    }
+    update_tick();
+    if (now >= prune_at) prune_at = now + 6 * 3600 * 1000LL, log_prune();
     extras();
     web_flush();
 }

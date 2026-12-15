@@ -220,7 +220,12 @@ void Core::bnc_login(BncClient& c, bool ok) {
     num("004", "isekur iSekur-" ISEKUR_VERSION " o o");
     num("005", "CHANTYPES=" + s->chantypes + " PREFIX=(" + s->prefix_modes + ")" + s->prefix_chars + " CHANMODES=" + s->chanmodes + " NETWORK=" + net + " CASEMAPPING=rfc1459" +
                    (c.caps.count("draft/chathistory") ? " CHATHISTORY=" + std::to_string(std::max(1, atoi(opt("bnc", "replay").c_str()))) : "") + " :are supported");
-    num("422", ":No MOTD");
+    if (std::string motd = opt("bnc", "motd"); motd.empty()) num("422", ":No MOTD");
+    else {  // bnc.motd, | between lines
+        num("375", ":- isekur Message of the day -");
+        for (auto& l : split(motd, '|')) num("372", ":- " + trim(l));
+        num("376", ":End of /MOTD command");
+    }
     if (c.nick != n) bnc_put(c, ":" + c.nick + " NICK :" + n);
     c.nick = n;
     if (s->state != SS::CONNECTED) bnc_put(c, ":isekur NOTICE " + n + " :The board isn't connected to " + s->name + " right now");

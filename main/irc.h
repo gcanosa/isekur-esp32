@@ -26,6 +26,7 @@ struct Theme {
     std::map<std::string, Style> el;
     std::vector<RGB> nicks;
     std::map<std::string, std::string> layout;
+    RGB self_nick = -1;  // own_nick_color: your nick in a color none of the palette has (tools/pack.py works it out, as iSekur does); -1 none
     Style get(const std::string& k, const char* other = "default") const;
     std::string lay(const std::string& k, const std::string& def) const;
 };
@@ -64,7 +65,7 @@ std::string escape_tag(const std::string& v);
 
 // ---- core.cpp --------------------------------------------------------------
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; };  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0; };  // typed_at: typing_effect, when it started typing itself out (ms)  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
 enum class BT { STATUS, CHANNEL, QUERY };
 enum class SS { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED };
 struct Nick { std::string nick, prefix; bool away = false; time_t spoke = 0; };  // spoke: /quiet smart
@@ -87,6 +88,8 @@ struct Buffer {
     time_t read_sent = 0;                     // draft/read-marker: the last MARKREAD we sent
     long long join_id = 0;                    // the "You have joined" line: history goes above it
     char quiet = 0;      // /quiet: 0 shows joins and the rest, 'a' hides them, 's' but for who spoke lately
+    bool quiet_typing = false;  // made quiet by /typing, not by you
+    bool collapsed = false;     // /fold, on a network's tab: its channels are out of the tab list
 };
 struct Server {
     std::string name;  // [server.<name>]
@@ -128,10 +131,14 @@ struct Server {
     std::string typing_to;                   // and where
     std::map<std::string, std::string> cap_vals;  // CAP LS values: "sasl" -> "PLAIN,SCRAM-SHA-256"
     std::string sasl_mech, scram_bare, scram_server_sig, scram_nonce;  // the SASL exchange under way
+    std::string reg_pass;                    // /register: the password, kept for sasl_pass once it succeeds
+    bool pre_away = false;                   // pre_away: the AWAY * we sent while nobody was attached
 };
 struct TempBan { std::string net, chan, mask; time_t at; };
 struct Rotate { std::string net, chan; std::vector<std::string> topics; int every; size_t i; long long next; };
 bool glob(const std::string& pattern, const std::string& s);  // * and ?
+int keep_days(const std::string& v);  // log_keep: "2w" -> 14; 0 keeps all; -1 not one
+std::string to_server(const std::string& given, const std::string& args);  // /kill bob you are bad -> KILL bob :you are bad
 struct CmdInfo { const char *name, *usage, *summary, *aliases; };
 extern const std::vector<CmdInfo> COMMANDS;
 
@@ -184,6 +191,7 @@ std::string backup_salt(const std::string& in);
 bool help_has(const std::string& name);  // help.cpp: /help <name> has its details
 size_t guide_pages();
 const std::vector<const char*>& guide_page(size_t i);
+bool ver_newer(const std::string& a, const std::string& b);  // update.cpp: 0.2.0-esp32 after 0.1.9
 std::string ota_check(const std::string& img, const std::string& sha, std::string& version);
 bool backup_open(const std::string& in, const std::string& key, std::vector<std::pair<std::string, std::string>>& out, std::string& err);
 std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter);
@@ -295,6 +303,7 @@ struct Core {
     std::function<std::string(const std::string&)> sys_part;
     std::function<std::string(const std::string&)> bar_part;  // /statusbar: "up 3h12m", "cpu 4%", "mem 180K·7.6M", "temp 41°C"; "" none  // /sysinfo: the board's "cpu", "memory"...; "" = nothing to say
     bool alias_run(Buffer* b, const std::string& name, const std::string& args);
+    int typing_quiet(bool on);  // /typing: quiet channels while it is on; how many changed
     bool ignored(Server* s, const std::string& prefix);
     bool hilight_word(Server* s, const std::string& text);
     void notify_seen(Server* s, const std::string& nicks, bool on, bool all);
@@ -335,6 +344,25 @@ struct Core {
     std::vector<std::string> web_logs(const std::string& t, std::map<std::string, std::string>& m, Buffer* b);
     long long clock_base = 0;   // before that: time() - uptime
 
+    // a line asked for (the /oper or /register password): the next one typed in that tab, from the side that asked, is it
+    Buffer* ask_buf = nullptr;
+    std::string ask_label;
+    bool ask_hidden = true, ask_web = false, from_web = false;  // from_web: what exec() runs came from a browser
+    std::function<void(const std::string&)> ask_done;
+    void ask(Buffer* b, const std::string& label, std::function<void(const std::string&)> done);
+    long long typing_until = 0;  // typing_effect: a line is still typing itself out (the console draws more often)
+    bool next_hilight = false;   // print(): the hilight_window copy of a line
+    // check_updates (update.cpp): once a day <update.url>.version, a newer one is said once
+    std::string update_ver;      // the newer release, "" none
+    long long update_at = 0;
+    std::function<void(const std::string& url)> ota_peek;  // gets that small file, then update_seen() under mu
+    void update_seen(const std::string& got);
+    void update_tick();
+    void log_prune();            // log_keep: the old days' files off the card
+    long long prune_at = 0;
+    bool was_attached = false;  // pre_away: someone attached since
+    std::string sopt(const Server* s, const std::string& k) const;  // the network's setting, else general's
+    bool son(const Server* s, const std::string& k) const { std::string v = sopt(s, k); return v == "on" || v == "true" || v == "yes" || v == "1"; }
     void init(const Ini& c);
     std::string opt(const std::string& sec, const std::string& k) const;  // the setting, else its default
     bool on(const std::string& sec, const std::string& k) const { std::string v = opt(sec, k); return v == "on" || v == "true" || v == "yes" || v == "1"; }
@@ -419,7 +447,9 @@ private:
     void complete();
     std::vector<std::pair<std::string, std::string>> suggest() const;
     bool mouse = false;              // reports on, as sent to the terminal
-    int tabs_w = 0, tabs_from = 0;   // the tab list as drawn: its width, the first shown
+    int tabs_w = 0, tabs_from = 0;   // the tab list as drawn: its width, the first row shown
+    std::vector<int> tab_rows;       // the tabs' places in bufs, row by row (a /fold hides some)
+    long long anim_at = 0;           // typing_effect: the last frame
     void step(int d);
     void scroll(int d);
     int put(int x, int y, int x1, const std::string& s, Style st);

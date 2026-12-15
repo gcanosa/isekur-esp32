@@ -199,12 +199,86 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         cfg["general"]["statusbar"] = v, save = true, ver++;
         return info("In the status bar: " + (v.empty() ? std::string("nothing") : v));
     }
+    if (is({"auth", "register", "verify", "oper", "umode"})) {
+        if (!s) return err("Go to a network's tab first");
+        if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
+    }
+    if (cmd == "umode") return send(s, "MODE " + s->nick + (trim(args).empty() ? "" : " " + trim(args))), true;
+    if (cmd == "oper") {
+        std::string user = word(args), pass = trim(args);
+        if (user.empty()) return err("Usage: /oper user [password]");
+        if (!pass.empty()) return send(s, "OPER " + user + " :" + pass), true;
+        std::string net = s->name;
+        return ask(b, "oper password for " + user, [this, net, user](const std::string& p) { if (Server* x = by_name(net); x && x->state == SS::CONNECTED) send(x, "OPER " + user + " :" + p); }), true;
+    }
+    if (cmd == "auth") {  // log in with SASL now: what a late CAP NEW sasl would do
+        if (sasl_pick(s).empty()) return err(s->name + " has no SASL login: /set server." + s->name + ".sasl_user and sasl_pass (or a certificate, /certfp)");
+        if (s->caps.count("sasl")) return s->sasl_mech = sasl_pick(s), s->scram_bare.clear(), s->scram_server_sig.clear(), send(s, "AUTHENTICATE " + s->sasl_mech), info("Logging in with SASL " + s->sasl_mech + "..."), true;
+        if (s->caps_ls.count("sasl")) return send(s, "CAP REQ :sasl"), info("Asking " + s->name + " for SASL..."), true;  // its ACK starts the login
+        return err(s->name + " doesn't offer SASL");
+    }
+    if (cmd == "register" || cmd == "verify") {  // draft/account-registration
+        if (!s->caps.count("draft/account-registration")) return err(s->name + " has no account registration command: try /msg NickServ REGISTER password email");
+        if (cmd == "verify") {
+            std::string acc = word(args), code = word(args);
+            if (acc.empty() || code.empty() || !trim(args).empty()) return err("Usage: /verify account code");
+            return send(s, "VERIFY " + acc + " " + code), true;
+        }
+        std::string mail = word(args);
+        if (mail.empty()) mail = "*";
+        if (mail == "*" && s->cap_vals["draft/account-registration"].find("email-required") != std::string::npos) return err(s->name + " needs an email: /register you@example.org");
+        std::string net = s->name;
+        return ask(b, "password for the account " + s->nick, [this, net, mail](const std::string& p) {
+            Server* x = by_name(net);
+            if (!x || x->state != SS::CONNECTED) return;
+            x->reg_pass = p;
+            send(x, "REGISTER * " + mail + " :" + p);
+        }), true;
+    }
+    if (cmd == "tabstats") {  // not /stats: that is IRC's, and goes to the server
+        int chans = 0, srvs = 0, queries = 0, own = 0, main = 0;
+        for (auto& t : bufs) {
+            if (t->type == BT::CHANNEL) chans++;
+            else if (t->type == BT::STATUS) (t->srv ? srvs : main)++;
+            else (t->name[0] == '*' ? own : queries)++;  // *raw, *channels, *guide
+        }
+        auto count = [](size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); };
+        std::string text = "iSekur Stats: " + count(bufs.size(), "tab", "tabs");
+        const char* sep = ": ";
+        auto part = [&](int n, const char* one, const char* many) { if (n) text += sep + count(n, one, many), sep = ", "; };
+        part(chans, "channel", "channels"), part(srvs, "server", "servers"), part(queries, "query", "queries"), part(own, "special", "special"), part(main, "main", "main");
+        int plugs = 0;
+        for (auto& x : PLUGINS) plugs += on(x.name, "enabled");
+        text += "; " + count(plugs, "plugin", "plugins");
+        if (trim(args) != "-yes") return info(text);
+        if (!chat) return err("Go to a channel or a private chat");
+        return say(b, text, LK::MSG), true;
+    }
+    if (cmd == "fold") {  // a network's channels out of the tab list, and back
+        if (!s) return err("Not a network's tab");
+        Buffer* st = s->status;
+        st->collapsed = !st->collapsed, changed(st), ver++;
+        if (st->collapsed && active->srv == s && active != st) select(st);
+        int n = 0;
+        for (auto& x : bufs) n += x->srv == s && x.get() != st;
+        return info(st->collapsed ? s->name + "'s " + std::to_string(n) + " tabs are folded into it (+" + std::to_string(n) + "); /fold again shows them" : s->name + "'s tabs show again");
+    }
+    if (cmd == "typing") {  // /typing [on|off]: typing_effect
+        if (!args.empty() && args != "on" && args != "off") return err("Usage: /typing [on|off]");
+        bool t = args.empty() ? !on("general", "typing_effect") : args == "on";
+        cfg["general"]["typing_effect"] = t ? "on" : "off", save = true;
+        int n = typing_quiet(t);
+        info(std::string("Typing effect ") + (t ? "on: messages type themselves out" : "off"));
+        return info(t ? "Quiet mode is on as well" + std::string(n ? " in " + std::to_string(n) + " channel" + (n > 1 ? "s" : "") : "") + ": joins, parts, quits, nick and mode changes are hidden while typing is on"
+                      : n ? "Quiet mode is off again in " + std::to_string(n) + " channel" + (n > 1 ? "s" : "") + " (the ones you made quiet yourself stay quiet)"
+                          : "Quiet mode unchanged: the quiet channels were made quiet by you");
+    }
     if (is({"cycle", "halfop", "dehalfop", "kickban", "tempban", "bans", "massop", "massdeop", "massvoice", "massdevoice", "masskick", "lockdown", "unlock", "topicrotate", "chanstats", "quiet"}) && !in_chan)
         return err("Only in a channel's tab");
 
     if (cmd == "about")
         return info("iSekur v" ISEKUR_VERSION " for the ESP32-S3: the lite iSekur, with SSH, the webchat and a bouncer on the board. "
-                    "The full iSekur: https://github.com/gcanosa/iSekur");
+                    "The full iSekur: https://github.com/gcanosa/iSekur" + (update_ver.empty() ? std::string() : ". iSekur " + update_ver + " is out: /update now"));
     if (cmd == "sysinfo") {
         static const char* PARTS = " host os cpu load uptime memory flash sd wifi temp ";
         bool tell = false;
@@ -375,7 +449,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
     }
     if (cmd == "quiet") {
         char q = args == "off" ? 0 : args == "smart" ? 's' : args == "all" || args == "on" ? 'a' : b->quiet ? 0 : 'a';
-        b->quiet = q;
+        b->quiet = q, b->quiet_typing = false, changed(b);
         return info(q == 'a' ? "Joins, parts, quits, nick and mode changes are hidden here" : q == 's' ? "Hidden, but for people who spoke in the last 5 minutes" : "Joins, parts and the rest show here");
     }
     if (cmd == "win" || cmd == "move") {
@@ -472,12 +546,24 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
     return false;
 }
 
+int Core::typing_quiet(bool t) {
+    int n = 0;
+    for (auto& x : bufs) {
+        if (x->type != BT::CHANNEL) continue;
+        if (t && !x->quiet) x->quiet = 'a', x->quiet_typing = true, n++;
+        else if (!t && x->quiet_typing) x->quiet = 0, x->quiet_typing = false, n++;
+        else continue;
+        changed(x.get());
+    }
+    return n;
+}
+
 void Core::raw_show(Server* s, const char* dir, std::string l) {  // /rawlog's tab, while it is open
     Buffer* r = by_id(s->raw_id);
     if (!r) { s->raw_id = 0; return; }
     std::string up = l.substr(0, 40);
     for (auto& c : up) c = (char)toupper((unsigned char)c);
-    for (const char* p : {"PASS ", "AUTHENTICATE ", "OPER ", "PRIVMSG NICKSERV :IDENTIFY", "NS IDENTIFY", "PRIVMSG NICKSERV :REGISTER"})
+    for (const char* p : {"PASS ", "AUTHENTICATE ", "OPER ", "PRIVMSG NICKSERV :IDENTIFY", "NS IDENTIFY", "PRIVMSG NICKSERV :REGISTER", "REGISTER "})
         if (up.rfind(p, 0) == 0) { l = l.substr(0, strlen(p)) + "***"; break; }  // a password never shows
     print(r, LK::INFO, dir + l);
 }

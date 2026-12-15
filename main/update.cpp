@@ -55,3 +55,33 @@ void Core::update_got(std::string img, const std::string& sha, const std::string
     print(home, LK::INFO, "iSekur " + version + " (" + std::to_string(img.size() / 1024) + " KB, sha256 right): writing it, then the board starts again with it");
     ota_flash(std::move(img));
 }
+
+// check_updates: once a day the release's <update.url>.version (a line like 0.2.0-esp32), the first time two minutes after
+// the start (the Wi-Fi and the clock first). Nothing is fetched while update.url is empty
+static std::vector<int> ver_nums(const std::string& v) {  // "0.10.2-esp32" -> 0 10 2
+    std::vector<int> n;
+    for (size_t i = 0; i < v.size() && (isdigit((unsigned char)v[i]) || v[i] == '.');) {
+        n.push_back(atoi(v.c_str() + i));
+        while (i < v.size() && isdigit((unsigned char)v[i])) i++;
+        if (i < v.size() && v[i] == '.') i++;
+    }
+    return n;
+}
+bool ver_newer(const std::string& a, const std::string& b) { auto x = ver_nums(a), y = ver_nums(b); return !x.empty() && x > y; }
+
+void Core::update_tick() {
+    long long now = now_ms();
+    std::string url = opt("update", "url");
+    if (!ota_peek || ota_busy || !on("general", "check_updates") || url.rfind("https://", 0) != 0 || now < update_at) return;
+    if (!update_at && now < 120000) { update_at = 120000; return; }
+    update_at = now + 24 * 3600 * 1000LL;
+    ota_peek(url + ".version");
+}
+void Core::update_seen(const std::string& got) {
+    std::string v = trim(got.substr(0, got.find('\n')));
+    if (v.size() > 32 || v.find_first_not_of("0123456789.-abcdefghijklmnopqrstuvwxyz") != std::string::npos || !ver_newer(v, ISEKUR_VERSION)) v.clear();
+    if (v == update_ver) return;
+    update_ver = v;
+    if (!v.empty()) print(home, LK::INFO, "iSekur " + v + " is out (this is " ISEKUR_VERSION "): /update now puts it on");
+    if (cast) cast("{\"t\":\"update\",\"ver\":" + json_str(update_ver) + "}");
+}

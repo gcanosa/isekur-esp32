@@ -46,6 +46,18 @@ void ota_start() {
         if (!spawn(get_task, "ota", 12288, new std::string(url))) core.update_got("", "out of memory", url);
     };
     core.ota_flash = [](std::string i) { img = std::move(i), want = true; };
+    core.ota_peek = [](const std::string& url) {  // check_updates: a few bytes, in a small task of its own
+        spawn([](void* a) {
+            std::string* u = (std::string*)a, v;
+            if (!fetch_file(*u, 256, v)) v.clear();
+            {
+                std::lock_guard<std::recursive_mutex> l(core.mu);
+                core.update_seen(v);
+            }
+            delete u;
+            vTaskDelete(nullptr);
+        }, "upd", 8192, new std::string(url));
+    };
 }
 
 // the main loop, each turn

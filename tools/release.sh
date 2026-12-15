@@ -15,4 +15,7 @@ cp "$IDF_PATH/LICENSE" build/$d/LICENSE.esp-idf
 # for /update: the firmware alone, and its sha256 beside it (the board won't take one it can't check)
 cp build/isekur-esp32.bin build/$d.bin
 (cd build && python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest() + '  ' + sys.argv[1])" $d.bin > $d.bin.sha256)
-ls -l build/$d build/$d.zip build/$d.bin build/$d.bin.sha256
+# for check_updates: the version alone, beside them (<update.url>.version)
+sed -n 's/^#define ISEKUR_VERSION "\(.*\)"$/\1/p' main/irc.h > build/$d.bin.version
+test -s build/$d.bin.version
+ls -l build/$d build/$d.zip build/$d.bin build/$d.bin.sha256 build/$d.bin.version

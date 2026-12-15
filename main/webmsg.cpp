@@ -16,7 +16,7 @@ std::string Core::web_line(const Line& l) {
     std::string f = opt("general", "timestamp");
     return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
            ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + "}";
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
@@ -37,8 +37,8 @@ std::string Core::web_buf(Buffer* b, bool nicks) {
     Server* s = b->srv;
     std::string o = "{\"t\":\"buf\",\"id\":" + num(b->id) + ",\"name\":" + json_str(b->name) + ",\"type\":\"" + TYPE[(int)b->type] + "\",\"srv\":" + json_str(s ? net_label(s) : "cmd") +
                     ",\"net\":" + json_str(s ? s->name : "") + ",\"topic\":" + json_str(b->topic) + ",\"modes\":" + json_str(b->modes) + ",\"home\":" + (s ? "0" : "1") +
-                    ",\"fold\":0,\"q\":0," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":0,\"e2e\":" + std::string(e2e_on(b) ? "1" : "0") + ",\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
-                    ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5,\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
+                    ",\"fold\":" + (b->collapsed ? "1" : "0") + ",\"q\":" + (b->quiet == 'a' ? "1" : b->quiet == 's' ? "2" : "0") + "," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":" + std::string(b->muted ? "1" : "0") + ",\"e2e\":" + std::string(e2e_on(b) ? "1" : "0") + ",\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
+                    ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5," + (ask_buf == b && ask_web ? "\"ask\":{\"title\":\"\",\"label\":" + json_str(ask_label) + ",\"hidden\":true,\"info\":[]}," : std::string()) + "\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
     if (nicks) {
         o += ",\"nicks\":[";
         for (auto& [k, e] : b->nicks) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + ",0]";
@@ -52,8 +52,10 @@ std::string Core::web_order() {
     return o + "]}";
 }
 std::string Core::web_theme() {
-    std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":\"\",\"fsize\":" + json_str(theme.lay("font_size", "")) +
-                    ",\"tsa\":\"\",\"tsh\":\"\",\"tree\":\"\",\"treew\":\"\",\"ah\":\"\",\"ub\":\"on\",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
+    std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":" + json_str(opt("general", "web_font") == "theme" ? "" : opt("general", "web_font")) +
+                    ",\"fsize\":" + json_str(opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")) +
+                    ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":\"\",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
+                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     if (tinted()) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,1]", tint[0], tint[1], tint[2]);
     o += std::string(tj) + ",\"el\":{";
@@ -73,7 +75,8 @@ std::string Core::web_theme() {
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
     o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":\":\"},\"nicks\":[";
     for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg).fg));
-    o += "],\"self\":" + json_str(rgb_hex(shade(theme.get("msg_self"), dbg).fg)) + ",\"themes\":[";
+    RGB self = on("general", "own_nick_color") && theme.self_nick >= 0 ? theme.self_nick : theme.get("msg_self").fg;  // own_nick_color: a color no other nick has
+    o += "],\"self\":" + json_str(rgb_hex(shade({self, -1, 0}, dbg).fg)) + ",\"themes\":[";
     for (auto& n : theme_names()) o += std::string(o.back() == '[' ? "" : ",") + json_str(n);
     return o + "]}";
 }
@@ -102,7 +105,7 @@ std::vector<std::string> Core::web_snapshot() {
     auto lines = [&](Buffer* b) { v.push_back(web_lines(b, "lines", b->lines.size() - std::min(b->lines.size(), PAGE), b->lines.size())); };
     lines(active);
     for (auto& b : bufs) if (b.get() != active) lines(b.get());
-    v.push_back("{\"t\":\"update\",\"ver\":\"\"}");
+    v.push_back("{\"t\":\"update\",\"ver\":" + json_str(update_ver) + "}");
     return v;
 }
 
@@ -132,7 +135,15 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     if (t == "ssize") { web_w = std::clamp(atoi(m["w"].c_str()), 1, 250), web_h = std::clamp(atoi(m["h"].c_str()), 1, 80), web_full = true; return {}; }
     Buffer* b = by_id(atoi(m["buf"].c_str()));
     if (!b) return {};
-    if (t == "input") poke(), exec(b, m["text"]);
+    if (t == "input") poke(), from_web = true, exec(b, m["text"]), from_web = false;
+    else if (t == "font") {  // Alt+[ / Alt+] in the webchat: web_font_size a step
+        static const int SZ[] = {12, 13, 14, 15, 16, 18, 20, 22};
+        int was = atoi((opt("general", "web_font_size").empty() ? theme.lay("font_size", "14") : opt("general", "web_font_size")).c_str()), i = 0;
+        while (i < 7 && SZ[i] < was) i++;
+        i = std::clamp(i + (m["d"] == "-1" ? -1 : 1), 0, 7);
+        cfg["general"]["web_font_size"] = std::to_string(SZ[i]), save = true;
+        if (cast) cast(web_theme());
+    }
     else if (t == "focus") { if (m["pick"] == "1" && b != active) select(b); }
     else if (t == "read" || t == "seen") { if (b->activity || b->unread) b->activity = b->unread = 0, changed(b); mark_read(b); }
     else if (t == "typing") typed(b, m["text"]);
@@ -148,7 +159,7 @@ std::vector<std::string> Core::web_input(const std::string& json) {
         size_t to = (size_t)std::clamp(end, 0LL, (long long)b->lines.size());
         return {web_lines(b, "older", to > PAGE ? to - PAGE : 0, to)};
     } else if (t == "settings") return {settings_json(*this) + "],\"poll\":" + (m.count("poll") ? "1" : "0") + ",\"err\":\"\"}"};
-    else if (t == "about") return {"{\"t\":\"about\",\"lines\":[" + json_str("\2iSekur\2 " ISEKUR_VERSION) + "," + json_str("The small one, on an ESP32-S3") + "," + json_str("https://github.com/gcanosa/iSekur") + "],\"typed\":[]}"};
+    else if (t == "about") return {"{\"t\":\"about\",\"lines\":[" + json_str("\2iSekur\2 " ISEKUR_VERSION) + "," + json_str("The small one, on an ESP32-S3") + "," + json_str("https://github.com/gcanosa/iSekur") + (update_ver.empty() ? "" : "," + json_str("iSekur " + update_ver + " is out: /update now")) + "],\"typed\":[]}"};
     else if (t == "emoji") return {"{\"t\":\"emoji\",\"list\":[]}"};
     else if (t == "plugins") return {plugins_json(b)};
     else if (t == "logs" || t == "logread" || t == "logfind" || t == "logrm") return web_logs(t, m, b);

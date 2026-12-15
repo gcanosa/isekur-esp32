@@ -356,7 +356,7 @@ void Core::extras() {
     autoaway(*this), twilight(*this), log_flush(), chan_timers();
     if (time_t t = time(nullptr); !clock_ok && t > 1700000000) {  // the time came: lines from before it get theirs
         long long shift = (long long)t - now / 1000 - clock_base;
-        clock_ok = true;
+        clock_ok = true, prune_at = 0;  // log_keep can tell old files now
         for (auto& b : bufs) {
             for (auto& l : b->lines) if (l.ts < 1700000000) l.ts += shift;
             if (cast) cast(web_lines(b.get(), "lines", 0, b->lines.size()));

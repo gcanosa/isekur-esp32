@@ -381,7 +381,7 @@ int main(int, char** argv) {
     {
         auto last = [](Buffer* x) { return x->lines.back().text; };
         clock += 60000, c.take(s);
-        c.exec(b, "/wallops hi all"), assert(all(c.take(s)) == "WALLOPS hi all\r\n");  // unknown: to the server as typed
+        c.exec(b, "/wallops hi all"), assert(all(c.take(s)) == "WALLOPS :hi all\r\n");  // the server's: as typed, the free text after a :
         c.exec(b, "/list *linux*"), assert(all(c.take(s)) == "LIST *linux*\r\n");
         Buffer* ch = c.find(s, "*channels");
         assert(ch && c.active == ch);
@@ -738,6 +738,114 @@ int main(int, char** argv) {
     for (auto& x : web) js << x << "\n";
     js << c.web_snapshot()[0] << "\n";
     js.close();
+
+    // what the full iSekur has besides: oper commands, /oper's hidden prompt, /register, rejoin_on_kick, invite_join,
+    // hilight_window, join_filter, CTCP switches, /fold, /typing, log_keep, check_updates
+    {
+        c.select(b), clock += 60000, c.take(s);
+        assert(to_server("kill", "bob you are bad") == "KILL bob :you are bad" && to_server("kill", "bob") == "KILL bob");
+        assert(to_server("gline", "*@h 1d spam bots") == "GLINE *@h 1d :spam bots" && to_server("kline", "3600 *@h abuse") == "KLINE 3600 *@h :abuse");
+        assert(to_server("gline", "*@h spam") == "GLINE *@h :spam" && to_server("wallops", ":already") == "WALLOPS :already" && to_server("rehash", "") == "REHASH");
+        c.exec(b, "/kill bob go away"), c.exec(b, "/sapart bob #auto"), c.exec(b, "/chghost bob"), assert(b->lines.back().kind == LK::ERROR);
+        assert((clock += 60000, all(c.take(s))) == "KILL bob :go away\r\nSAPART bob #auto\r\n");
+        c.exec(b, "/umode +x"), assert((clock += 60000, all(c.take(s))) == "MODE me_ +x\r\n");
+        c.exec(b, "/oper admin"), assert(c.ask_buf == b && c.take(s).empty() && has(c.web_buf(b, false), "\"ask\":") == false);  // asked in the console
+        size_t n = b->lines.size();
+        c.exec(b, "s3cret"), assert((clock += 60000, all(c.take(s))) == "OPER admin :s3cret\r\n" && !c.ask_buf && b->lines.size() == n);  // never shown
+        c.from_web = true, c.exec(b, "/oper admin"), c.from_web = false;
+        assert(has(c.web_buf(b, false), "\"ask\":{\"title\":\"\",\"label\":\"oper password for admin\""));
+        c.exec(b, "typed in the console"), assert(c.ask_buf == b);  // only the side that asked answers
+        c.take(s), c.web_input("{\"t\":\"input\",\"buf\":" + std::to_string(b->id) + ",\"text\":\"\"}");
+        assert(!c.ask_buf && b->lines.back().text == "Cancelled" && c.take(s).empty());
+        c.exec(b, "/oper admin pw"), assert((clock += 60000, all(c.take(s))) == "OPER admin :pw\r\n");
+        // /register: draft/account-registration; the password becomes sasl_pass once it worked
+        c.exec(b, "/register"), assert(has(b->lines.back().text, "no account registration"));
+        s->caps.insert("draft/account-registration"), s->cap_vals["draft/account-registration"] = "email-required";
+        c.exec(b, "/register"), assert(has(b->lines.back().text, "needs an email"));
+        c.exec(b, "/register me@example.org"), c.exec(b, "acc0untpw"), assert((clock += 60000, all(c.take(s))) == "REGISTER * me@example.org :acc0untpw\r\n");
+        std::string su = c.cfg["server.ex"]["sasl_user"];
+        c.cfg["server.ex"].erase("sasl_user"), feed(":x REGISTER SUCCESS me_ :Account created\r\n");
+        assert(c.cfg["server.ex"]["sasl_user"] == "me_" && c.cfg["server.ex"]["sasl_pass"] == "acc0untpw" && s->reg_pass.empty());
+        c.cfg["server.ex"]["sasl_user"] = su, c.cfg["server.ex"]["sasl_pass"] = "hunter2";
+        c.exec(b, "/verify me_ 4f2a"), assert((clock += 60000, all(c.take(s))) == "VERIFY me_ 4f2a\r\n");
+        feed(":x FAIL REGISTER WEAK_PASSWORD :Too short\r\n"), assert(b->lines.back().text == "REGISTER: Too short (WEAK_PASSWORD)");
+        s->caps.erase("draft/account-registration");
+        c.exec(b, "/auth"), assert((clock += 60000, all(c.take(s))) == "AUTHENTICATE PLAIN\r\n"), feed("AUTHENTICATE +\r\n:x 903 me_ :ok\r\n"), assert(!has((clock += 60000, all(c.take(s))), "CAP END"));
+        // rejoin_on_kick, invite_join, part_message
+        feed(":op!u@h KICK #auto me_ :out\r\n"), assert(!b->joined && c.take(s).empty());
+        c.exec(b, "/set server.ex.rejoin_on_kick on"), feed(":me_!u@h JOIN #auto\r\n"), c.take(s), feed(":op!u@h KICK #auto me_ :out\r\n");
+        assert(has((clock += 60000, all(c.take(s))), "JOIN #auto key\r\n") && b->lines.back().text == "Rejoining #auto (rejoin_on_kick)");
+        feed(":me_!u@h JOIN #auto\r\n"), c.take(s);
+        feed(":bob!u@h INVITE me_ :#inv\r\n"), assert(c.take(s).empty());
+        c.exec(b, "/set general.invite_join on"), feed(":bob!u@h INVITE me_ :#inv\r\n"), assert((clock += 60000, all(c.take(s))) == "JOIN #inv\r\n");
+        c.exec(b, "/ignore bob"), feed(":bob!u@h INVITE me_ :#inv2\r\n"), assert(c.take(s).empty()), c.exec(b, "/unignore bob");
+        c.exec(b, "/set general.invite_join off");
+        feed(":me_!u@h JOIN #pm\r\n"), c.take(s), c.exec(c.find(s, "#pm"), "/part"), assert(has((clock += 60000, all(c.take(s))), "PART #pm :iSekur IRC: v" ISEKUR_VERSION "\r\n"));
+        // CTCP answers can be turned off
+        feed(":zed!u@h PRIVMSG me_ :\1VERSION\1\r\n"), assert(has((clock += 60000, all(c.take(s))), "NOTICE zed :\1VERSION iSekur"));
+        c.exec(b, "/set ctcp_version off"), clock += 3000, feed(":zed!u@h PRIVMSG me_ :\1VERSION\1\r\n"), assert(c.take(s).empty()), c.exec(b, "/set ctcp_version on");
+        // hilight_window: a copy in the first tab; off per network
+        feed(":carol!u@h PRIVMSG #auto :me_: look\r\n");
+        assert(c.home->lines.back().text == "\x02[ex/#auto]\x02 me_: look" && c.home->lines.back().hilight && c.home->activity == 3);
+        c.exec(b, "/set server.ex.hilight_window off"), n = c.home->lines.size(), feed(":carol!u@h PRIVMSG #auto :me_: again\r\n"), assert(c.home->lines.size() == n);
+        // join_filter: a new channel's /quiet
+        c.exec(b, "/set general.join_filter smart"), feed(":me_!u@h JOIN #jf\r\n"), assert(c.find(s, "#jf")->quiet == 's' && has(c.web_buf(c.find(s, "#jf"), false), "\"q\":2"));
+        c.exec(b, "/set general.join_filter bogus"), assert(b->lines.back().kind == LK::ERROR), c.exec(b, "/set general.join_filter off");
+        // /typing: the line types itself out (and channels go quiet while it's on)
+        c.exec(b, "/typing on"), assert(c.on("general", "typing_effect") && c.find(s, "#jf")->quiet == 's' && b->quiet == 'a' && b->quiet_typing);
+        feed(":carol!u@h PRIVMSG #auto :typing out a long line here\r\n");
+        assert(b->lines.back().typed_at == clock && has(c.web_line(b->lines.back()), "\"ty\":1") && c.typing_until == clock + 2100);
+        {
+            Tui ty(c);
+            c.select(b), ty.resize(100, 20), clock += 300;
+            std::string o = ty.render();
+            assert(has(o, "▌") && !has(o, "line here"));  // a part of it, and the cursor
+            clock += 3000, o = ty.render(), assert(!has(o, "▌"));
+        }
+        c.exec(b, "/typing"), assert(!c.on("general", "typing_effect") && b->quiet == 0 && c.find(s, "#jf")->quiet == 's');
+        feed(":carol!u@h PRIVMSG #auto :plain\r\n"), assert(!b->lines.back().typed_at);
+        // /fold: the network's tabs out of the list
+        c.exec(b, "/fold"), assert(s->status->collapsed && c.active == s->status && has(c.web_buf(s->status, false), "\"fold\":1"));
+        {
+            Tui fo(c);
+            fo.resize(100, 30);
+            std::string o = fo.render();
+            int hid = 0;
+            for (auto& x : c.bufs) hid += x->srv == s && x.get() != s->status;
+            assert(has(o, " +" + std::to_string(hid)) && !has(o, "   #auto"));  // a tab's row: "3   #auto"
+            c.exec(s->status, "/set general.nicklist_side left"), c.exec(s->status, "/set general.timestamp_align right"), c.exec(s->status, "/fold"), c.select(b);
+            o = fo.render(), assert(has(o, "   #auto"));
+            c.exec(b, "/set general.nicklist_side right"), c.exec(b, "/set general.timestamp_align left");
+        }
+        c.exec(b, "/tabstats"), assert(b->lines.back().text.rfind("iSekur Stats: ", 0) == 0 && has(b->lines.back().text, " channels, ") && has(b->lines.back().text, "1 main"));
+        c.exec(b, "/tabstats -yes"), assert(has((clock += 60000, all(c.take(s))), "PRIVMSG #auto :iSekur Stats: "));
+        // the standard replies show; sasl_fail_disconnect
+        feed(":x FAIL JOIN CHANNEL_FULL #big :It's full\r\n"), assert(b->lines.back().text == "JOIN: It's full (CHANNEL_FULL #big)");
+        s->state = SS::REGISTERING, c.exec(c.home, "/set server.ex.sasl_fail_disconnect on"), feed(":x 904 me_ :SASL failed\r\n");
+        assert(!s->want && has((clock += 60000, all(c.take(s))), "QUIT")), s->state = SS::CONNECTED, s->want = true, c.exec(c.home, "/set server.ex.sasl_fail_disconnect \"\"");
+        // own_nick_color, the webchat's look
+        Theme nord;
+        assert(load_theme("nord", nord) && nord.self_nick >= 0 && std::find(nord.nicks.begin(), nord.nicks.end(), nord.self_nick) == nord.nicks.end());
+        c.exec(b, "/set general.web_tree_width 300"), c.exec(b, "/set general.web_tree_width 90"), assert(b->lines.back().kind == LK::ERROR);
+        assert(has(c.web_theme(), "\"treew\":\"300\"") && has(c.web_theme(), "\"tsa\":\"left\""));
+        c.web_input("{\"t\":\"font\",\"d\":\"1\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.opt("general", "web_font_size") == "15");
+        // log_keep, check_updates
+        assert(keep_days("30") == 30 && keep_days("2w") == 14 && keep_days("6m") == 180 && keep_days("1y") == 365 && keep_days("0") == 0);
+        assert(keep_days("x") < 0 && keep_days("3q") < 0 && keep_days("12dd") < 0 && keep_days("") < 0);
+        assert(ver_newer("0.2.0-esp32", "0.1.0-esp32") && ver_newer("0.10.0", "0.9.9") && !ver_newer("0.1.0-esp32", "0.1.0-esp32") && !ver_newer("junk", "0.1.0"));
+        std::string peeked;
+        c.ota_peek = [&](const std::string& u) { peeked = u; };
+        c.update_at = 0, c.update_tick(), assert(peeked.empty());  // no update.url
+        c.exec(c.home, "/set update.url https://example.org/r/isekur-esp32-n16r8.bin"), clock += 200000, c.update_tick();
+        assert(peeked == "https://example.org/r/isekur-esp32-n16r8.bin.version");
+        peeked.clear(), c.update_tick(), assert(peeked.empty());  // once a day
+        c.update_seen("0.9.0-esp32\n"), assert(c.update_ver == "0.9.0-esp32" && has(c.home->lines.back().text, "0.9.0-esp32 is out"));
+        c.update_seen("0.0.1"), assert(c.update_ver.empty());
+        c.ota_peek = nullptr, c.exec(c.home, "/set update.url \"\"");
+        c.exec(c.home, "/set log_keep 2w"), assert(c.opt("general", "log_keep") == "2w"), c.exec(c.home, "/set log_keep soon"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.exec(c.home, "/set log_keep 0");
+        assert(help_has("oper") && help_has("fold") && help_has("register"));
+    }
 
     // a drop: back with the same channels; gone for good when removed
     c.disconnected(s, "test");

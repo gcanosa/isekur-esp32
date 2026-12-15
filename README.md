@@ -92,7 +92,7 @@ While you type a command its usage shows above the line (with `/set `, the setti
 
 ## More commands
 
-As in the full iSekur, a `/command` the board doesn't know goes to the server as typed, from a network's tab: `/oper`, `/kill`, `/rehash`, `/wallops`...
+As in the full iSekur, a `/command` the board doesn't know goes to the server as typed, from a network's tab, with a `:` before the free text where the server needs one: `/kill nick reason`, `/gline`, `/kline`, `/rehash`, `/sajoin`, `/wallops`, `/chghost`... (`/help` has them under IRC operator). `/oper user` alone asks for the password, hidden and kept out of the history; `/umode +x` sets your own modes from any tab.
 
 `/list` fills a `*channels` tab, as in the full iSekur: busiest first, `/list sort name|users` (again reverses), and a word typed in that tab filters by name or topic (`/list filter` alone shows all). On a very big network the board keeps the busiest 3000 or fewer, with topics cut to 160 bytes. In a `/rawlog` tab, what you type goes to the server as it is.
 
@@ -101,8 +101,12 @@ As in the full iSekur, a `/command` the board doesn't know goes to the server as
 - `/alias name /command && /command`, with `$1..$9`, `$1-`, `$*`, `$nick`, `$channel`, `$server`
 - `/mute` and `/quiet [smart]` for one tab, `/grep [-all] text`, `/win N`, `/move N`, `/rawlog` (passwords hidden)
 - `/sysinfo` shows the board on one line: name and address, iSekur and ESP-IDF versions, cores and clock, load per core since the last `/sysinfo`, memory and PSRAM, flash, SD card, Wi-Fi, chip temperature. `/sysinfo cpu memory` shows only those; `-say` sends it to the chat. `sysinfo.parts` and `sysinfo.separator` set the default
-- `/perform`, `/autoconnect on|off`, `/servers`, `/cycle`, `/setname`, `/ctcp`
+- `/perform`, `/autoconnect on|off`, `/servers`, `/cycle`, `/setname`, `/ctcp`; `/auth` logs in by SASL while connected
+- `/register [email]` makes your nick an account where the server allows it (the password is asked for, hidden), `/verify account code` finishes it; then SASL logs you in
+- `/fold` takes a network's channels out of the tab list (its tab shows `+N`), `/tabstats [-yes]` counts the tabs, `/typing` makes other people's messages type themselves out
 - For ops: `/halfop`, `/kickban`, `/tempban nick minutes`, `/bans`, `/massop`, `/massvoice` and their `de` forms, `/masskick -yes`, `/lockdown`, `/unlock`, `/topicrotate minutes a | b`, `/chanstats`. Temp bans and topic rotation last while the board runs.
+
+Settings of the full iSekur that are here too (`/set` shows them all): `part_message`, `ctcp_version`, `ctcp_time`, `ctcp_ping`, `own_nick_color` (your nick in a color no other nick has), `timestamp_align left|right`, `nicklist_side right|left`, `hilight_window` (a copy of what lights up, in the first tab), `rejoin_on_kick`, `invite_join`, `join_filter off|smart|all`, `sasl_fail_disconnect`, `pre_away`, the webchat's `web_font`, `web_font_size`, `web_tree_lines`, `web_tree_autohide`, `web_tree_width`, `web_unread_badge`, and `bnc.motd` for the bouncer's clients (`|` between lines). The ones that make sense for one network can be set per network too: `/set server.libera.rejoin_on_kick on`.
 
 ## Modern IRC (IRCv3)
 
@@ -135,6 +139,8 @@ The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server
     /update              # what is running, and from which slot
     /update rollback     # back to the firmware before
 
+With `general.check_updates` on (it is), the board fetches `<update.url>.version` once a day and says in the first tab, `/about` and the webchat when a newer release is out; nothing is fetched while `update.url` is empty.
+
 Or open `https://<board>/update` (logged in to the webchat) and send the `.bin` from there. Before a byte is written the board checks the sha256, that it is an ESP32-S3 image and that it is isekur-esp32's; a firmware it already runs needs `/update force`. The new one goes to the other slot; it is kept once it has run a minute, and if it resets before that the board starts the old one again. Settings stay as they are. The first install, and `new-board.bin`, are still by cable (see above).
 
 ## Backup and restore
@@ -153,7 +159,7 @@ Logs go only to an SD card, never the board's own flash, which would wear out an
     /set sd.pins 12,11,13,10    # an SPI card module: clk,mosi,miso,cs
     /set sd.pins 39,38,40       # a card slot on the SD bus: clk,cmd,d0
 
-The card must be FAT (as cards come); it is never formatted. With a card in, `/log on` logs channels and private chats to `logs/<network>/<name>.YYYY-MM-DD.log`, the files iSekur writes, so its `/logs` reads a card put in a computer. The webchat's Logs window browses and searches them. Take the card out and logging stops until it is back; `/status` shows the card.
+The card must be FAT (as cards come); it is never formatted. With a card in, `/log on` logs channels and private chats to `logs/<network>/<name>.YYYY-MM-DD.log`, the files iSekur writes, so its `/logs` reads a card put in a computer. The webchat's Logs window browses and searches them. Take the card out and logging stops until it is back; `/status` shows the card. `/set log_keep 30` (or `2w`, `6m`, `1y`) deletes the days older than that; the default, 0, keeps them all.
 
 ## Good to know
 

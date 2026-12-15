@@ -43,8 +43,18 @@ void Core::log_flush() {  // once a second: each file opened once for what came
         if (!ok) return card_gone("The SD card took no more: logging stops until it is back (full, or taken out?)");
     }
 }
+// log_keep: the files of days older than that go (each file is a day: name.YYYY-MM-DD.log)
+void Core::log_prune() {
+    int days = keep_days(opt("general", "log_keep"));
+    if (days <= 0 || log_dir.empty() || !clock_ok) return;  // no clock: no telling what's old
+    std::string cut = fmt_time(time(nullptr) - days * 86400LL, "%Y-%m-%d");
+    int n = 0;
+    for (auto& f : log_files()) if (f.day < cut && !remove(f.path.c_str())) n++;
+    if (n) print(home, LK::INFO, "log_keep: " + std::to_string(n) + " log file" + (n > 1 ? "s" : "") + " older than " + std::to_string(days) + " days deleted");
+}
 void Core::card_in(const std::string& dir) {
     log_dir = dir, ver++;
+    log_prune();
     if (on("general", "log")) print(home, LK::INFO, "SD card in: logging to it");
     if (cast) cast(web_theme());
 }

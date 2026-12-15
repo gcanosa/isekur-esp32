@@ -140,6 +140,7 @@ bool load_theme(const std::string& name, Theme& out) {
         std::string pal = ini["nicks"]["palette"];
         for (std::string c = word(pal); !c.empty(); c = word(pal)) t.nicks.push_back(parse_color(c));
         t.layout = ini["layout"];
+        t.self_nick = parse_color(t.lay("self_nick", ""));  // tools/pack.py's
         mirc_colors = t.lay("mirc_colors", "on") != "off";
         out = t, ok = true;
     });
