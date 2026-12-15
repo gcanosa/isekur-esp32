@@ -504,6 +504,15 @@ extern "C" void app_main() {
 
     core.now_ms = [] { return (long long)(esp_timer_get_time() / 1000); };
     core.hash_pw = hash_password;
+    core.check_pw = [](const std::string& pass, const std::string& h) {  // /lock: the same hash as the login's
+        auto p = split(h, '$');
+        if (p.size() != 5 || p[4].size() != 64 || pass.empty() || pass.size() > 256) return false;
+        std::string got = hex(pbkdf2(pass, p[3], atoi(p[2].c_str())));
+        unsigned char diff = got.size() != 64;
+        for (size_t i = 0; i < got.size() && i < 64; i++) diff |= got[i] ^ p[4][i];
+        return !diff;
+    };
+    core.cfg_load = [] { return kept("conf"); };
     core.board_status = status;
     core.sys_part = sys_part;
     core.bar_part = bar_part;

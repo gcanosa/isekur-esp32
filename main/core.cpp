@@ -37,7 +37,8 @@ const std::vector<CmdInfo> COMMANDS = {
     {"sv", "[-yes]", "Your iSekur version; -yes shows it off here", ""},
     {"statusbar", "[on|off] | item... [on|off]", "up, cpu, mem, temp, lag at the right of the console's status bar", ""},
     {"guide", "[next|prev|N|on|off]", "The first steps, a page at a time", ""},
-    {"split", "[side|stack] [N|name|off]", "Two tabs at once in the SSH console; Alt+O or a click switches", "unsplit"},
+    {"split", "[side|stack] [N|name|off]", "Two tabs at once in the SSH console; Alt+O or a click switches", ""},
+    {"unsplit", "", "Back to one tab at a time", ""},
     {"update", "[status | now | force | rollback | https://...bin]", "A new firmware from update.url or https://<board>/update, checked, with a way back", ""},
     {"restore", "passphrase [file.isebak]", "Put a backup back (this board's or iSekur's) and start again", ""},
     {"away", "[message]", "Mark yourself away; alone: back", ""},
@@ -61,8 +62,14 @@ const std::vector<CmdInfo> COMMANDS = {
     {"login", "user password", "The login for SSH and the webchat", "passwd"},
     {"wifi", "scan | \"network\" [\"password\"]", "The Wi-Fi: alone, where the board is; scan lists the networks", ""},
     {"status", "", "The board: address, memory, uptime", ""},
-    {"reboot", "", "Restart the board", "restart"},
-    {"detach", "", "Close this terminal; iSekur stays connected (Alt+D)", "exit"},
+    {"reboot", "", "Restart the board", ""},
+    {"restart", "[message]", "Leave every network, then restart the board", ""},
+    {"exit", "[message]", "Leave every network and close the SSH consoles (the board stays on)", ""},
+    {"lock", "[on|off]", "Lock the console and the webchat with a password; on sets it, off stops", ""},
+    {"save", "", "Write the settings to flash now", ""},
+    {"reload", "", "Read the settings from flash again", ""},
+    {"checkconf", "", "List the settings' problems", ""},
+    {"detach", "", "Close this terminal; iSekur stays connected (Alt+D)", ""},
     {"quit", "[message]", "Disconnect from every network", ""},
     {"servers", "", "Your networks and how they are", ""},
     {"list", "[*mask*] | sort name|users | filter [text]", "The network's channels, in a table of their own (*channels)", ""},
@@ -171,6 +178,7 @@ const std::vector<Key> KEYS = {
     {"general", "mem_levels", "70 85 95", nullptr, false, "Console", "/statusbar mem (internal RAM in use) turns yellow, orange, red at these percents"},
     {"general", "banner_mono", "off", ONOFF, false, "Console", "the iSekur banner in the first tab in white and gray instead of colors (at the next start)"},
     {"general", "timestamp_hover", "off", "off web", false, "Webchat", "web: the time hides in the webchat, it fades in under the mouse"},
+    {"general", "lock_idle", "0", nullptr, false, "Security", "minutes without a key before the console and the webchat lock (/lock sets the password); 0 never"},
     {"general", "theme_url", "https://raw.githubusercontent.com/gcanosa/isekur-themes/main/", nullptr, false, "Look", "the theme catalog /theme available and /theme install read (index.json and themes/)"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"general", "log_keep", "0", nullptr, false, "Logs", "delete the logs of days older than this: 30 (days), 30d, 2w, 6m, 1y; 0 keeps all (a file a day, always)"},
@@ -286,6 +294,7 @@ void Core::ask(Buffer* b, const std::string& label, std::function<void(const std
 void Core::init(const Ini& c) {
     cfg = c;
     if (!load_theme(opt("general", "theme"), theme)) load_theme("default", theme);
+    locked = lock_on();  // /lock: the box first, before anything of the session shows
     active = home = open(nullptr, BT::STATUS, "cmd");
     static const char* art[] = {"██╗███████╗███████╗██╗  ██╗██╗   ██╗██████╗ ", "██║██╔════╝██╔════╝██║ ██╔╝██║   ██║██╔══██╗",
                                 "██║███████╗█████╗  █████╔╝ ██║   ██║██████╔╝", "██║╚════██║██╔══╝  ██╔═██╗ ██║   ██║██╔══██╗",
@@ -942,7 +951,6 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     }
     Server* s = b->srv;
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
-    if (given == "save") return print(b, LK::INFO, "Settings are saved as you change them");
     if (!ci) {
         if (alias_run(b, given, args)) return;
         if (!s) return err("No /" + given + " here: /help lists the commands; in a network's tab it goes to the server");
@@ -1080,7 +1088,11 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     else if (cmd == "backup") backup_cmd(b, args);
     else if (cmd == "restore") restore_cmd(b, args);
     else if (cmd == "update") update_cmd(b, args);
-    else if (cmd == "split") split_cmd(b, given == "unsplit" ? "off" : args);
+    else if (cmd == "split") split_cmd(b, args);
+    else if (cmd == "unsplit") split_cmd(b, "off");
+    else if (cmd == "lock") lock_cmd(b, args);
+    else if (cmd == "exit" || cmd == "restart") exit_cmd(b, cmd, args);
+    else if (cmd == "save" || cmd == "reload" || cmd == "checkconf") conf_cmd(b, cmd);
     else if (cmd == "keys") keys_cmd(b, args);
     else if (cmd == "log") {
         if (args == "on" || args == "off") return set(b, "general.log " + args);
@@ -1196,6 +1208,46 @@ bool Core::autojoin_edit(Server* s, const std::string& chan, const std::string& 
     return true;
 }
 
+// what is wrong with that value for that setting, "" nothing: /set refuses it, /checkconf lists it
+std::string Core::value_err(const std::string& sec, const std::string& k, const std::string& v) const {
+    Theme t;
+    if (k == "theme" && !load_theme(v.empty() ? "default" : v, t)) return "No theme " + v + ": /theme lists them";
+    const Key* i = key_info(sec, k);
+    if (!i) return "not a setting here";
+    if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return k + " is one of: " + i->choices;
+    if (k == "port" && !v.empty() && !number(v, 1, 65535)) return "The port is 1 to 65535";
+    if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return "scrollback is 50 to 1000 lines";
+    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"general", "web_tree_width", 120, 600}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}, {"general", "lock_idle", 0, 1440}};
+    for (auto& r : RANGE) if (sec == r.sec && k == r.key && !v.empty() && !number(v, r.lo, r.hi)) return k + " is " + std::to_string(r.lo) + " to " + std::to_string(r.hi);
+    if ((k == "cpu_levels" || k == "mem_levels") && !v.empty()) {
+        int l[3], n = 0;
+        if (sscanf(v.c_str(), "%d %d %d %n", &l[0], &l[1], &l[2], &n) != 3 || v[n] || l[0] < 0 || l[0] > l[1] || l[1] > l[2] || l[2] > 100) return k + " is three rising percents, as 50 75 90";
+    }
+    double la, lo;
+    if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return "location is latitude,longitude, as 52.52,13.40";
+    if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return k + " is an hour, as 21:00";
+    if (sec == "general" && k == "log" && v == "on" && log_dir.empty()) return "No SD card: logs go only to one" + std::string(opt("sd", "pins").empty() ? ". Its pins first: /set sd.pins clk,mosi,miso,cs" : "");
+    if (sec == "wifi" && k == "ap_password" && !v.empty() && (v.size() < 8 || v.size() > 63)) return "8 to 63 characters, or empty for an open network";
+    if (sec == "dropzone" && k == "service" && !v.empty())
+        for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox") return "service is one or more of: litterbox uguu catbox";
+    if (k == "port" && (sec == "web" || sec == "ssh" || sec == "bnc")) {
+        if (!number(v, 1, 65535)) return "A port is 1 to 65535";
+        for (const char* o : {"web", "ssh", "bnc"}) if (sec != o && v == opt(o, "port")) return std::string("That is ") + o + "'s port: each needs its own";
+    }
+    if (sec == "bnc" && k == "replay" && !number(v, 0, 500)) return "0 to 500 lines";
+    if (k == "pins" && !v.empty()) {
+        auto p = split(v, ',');
+        std::set<long> seen;
+        for (auto& x : p) if (number(trim(x), 0, 48)) seen.insert(atol(trim(x).c_str()));
+        if ((p.size() != 3 && p.size() != 4) || seen.size() != p.size()) return "pins is clk,mosi,miso,cs for an SPI module or clk,cmd,d0 for the SD bus: GPIO numbers 0 to 48, all different";
+    }
+    if (k == "timezone" && !v.empty() && tz_rule(v).empty()) return "No timezone " + v + ": a city as Europe/Berlin or Berlin, or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3";
+    if (k == "log_keep" && !v.empty() && keep_days(v) < 0) return "log_keep is days as 30 (or 30d), weeks 2w, months 6m, years 1y; 0 keeps all";
+    if (k == "motd" && v.size() > 1000) return "At most 1000 characters";
+    if (k == "ntp_server" && v.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) return "That isn't a host name";
+    return "";
+}
+
 void Core::set(Buffer* b, std::string args) {
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
     std::string k = word(args);
@@ -1214,38 +1266,8 @@ void Core::set(Buffer* b, std::string args) {
     const Key* i = key_info(sec, k);
     if (!i || (sec.rfind("server.", 0) == 0 && !name_ok(sec.substr(7)))) return err("No setting " + sec + "." + k + " here: /set lists them");
     if (args.empty()) return print(b, LK::INFO, sec + "." + k + " = " + (i->secret && !opt(sec, k).empty() ? "********" : opt(sec, k)));
-    if (k == "theme" && !load_theme(v.empty() ? "default" : v, theme)) return err("No theme " + v + ": /theme lists them");
-    if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return err(k + " is one of: " + i->choices);
-    if (k == "port" && !v.empty() && !number(v, 1, 65535)) return err("The port is 1 to 65535");
-    if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return err("scrollback is 50 to 1000 lines");
-    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"general", "web_tree_width", 120, 600}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}};
-    for (auto& r : RANGE) if (sec == r.sec && k == r.key && !v.empty() && !number(v, r.lo, r.hi)) return err(k + " is " + std::to_string(r.lo) + " to " + std::to_string(r.hi));
-    if ((k == "cpu_levels" || k == "mem_levels") && !v.empty()) {
-        int l[3], n = 0;
-        if (sscanf(v.c_str(), "%d %d %d %n", &l[0], &l[1], &l[2], &n) != 3 || v[n] || l[0] < 0 || l[0] > l[1] || l[1] > l[2] || l[2] > 100) return err(k + " is three rising percents, as 50 75 90");
-    }
-    double la, lo;
-    if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
-    if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return err(k + " is an hour, as 21:00");
-    if (sec == "general" && k == "log" && v == "on" && log_dir.empty()) return err("No SD card: logs go only to one" + std::string(opt("sd", "pins").empty() ? ". Its pins first: /set sd.pins clk,mosi,miso,cs" : ""));
-    if (sec == "wifi" && k == "ap_password" && !v.empty() && (v.size() < 8 || v.size() > 63)) return err("8 to 63 characters, or empty for an open network");
-    if (sec == "dropzone" && k == "service" && !v.empty())
-        for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox") return err("service is one or more of: litterbox uguu catbox");
-    if (k == "port" && (sec == "web" || sec == "ssh" || sec == "bnc")) {
-        if (!number(v, 1, 65535)) return err("A port is 1 to 65535");
-        for (const char* o : {"web", "ssh", "bnc"}) if (sec != o && v == opt(o, "port")) return err(std::string("That is ") + o + "'s port: each needs its own");
-    }
-    if (sec == "bnc" && k == "replay" && !number(v, 0, 500)) return err("0 to 500 lines");
-    if (k == "pins" && !v.empty()) {
-        auto p = split(v, ',');
-        std::set<long> seen;
-        for (auto& x : p) if (number(trim(x), 0, 48)) seen.insert(atol(trim(x).c_str()));
-        if ((p.size() != 3 && p.size() != 4) || seen.size() != p.size()) return err("pins is clk,mosi,miso,cs for an SPI module or clk,cmd,d0 for the SD bus: GPIO numbers 0 to 48, all different");
-    }
-    if (k == "timezone" && !v.empty() && tz_rule(v).empty()) return err("No timezone " + v + ": a city as Europe/Berlin or Berlin, or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3");
-    if (k == "log_keep" && !v.empty() && keep_days(v) < 0) return err("log_keep is days as 30 (or 30d), weeks 2w, months 6m, years 1y; 0 keeps all");
-    if (k == "motd" && v.size() > 1000) return err("At most 1000 characters");
-    if (k == "ntp_server" && v.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) return err("That isn't a host name");
+    if (std::string e = value_err(sec, k, v); !e.empty()) return err(e);
+    if (k == "theme") load_theme(v.empty() ? "default" : v, theme);
     if (clear) cfg[sec].erase(k);
     else cfg[sec][k] = v;
     save = true, ver++;
@@ -1280,6 +1302,7 @@ void Core::tick() {
         for (auto& x : servers) if (a && x->pre_away && x->state >= SS::REGISTERING) send(x.get(), "AWAY"), x->pre_away = false;  // the AWAY * sent while nobody was here
     }
     update_tick();
+    lock_tick();
     if (now >= prune_at) prune_at = now + 6 * 3600 * 1000LL, log_prune();
     extras();
     web_flush();

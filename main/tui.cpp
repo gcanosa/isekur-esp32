@@ -220,6 +220,24 @@ std::string Tui::flush(bool full) {  // the cells that changed
 }
 
 std::string Tui::render() {
+    if (c.exits != exits_seen) { quit = true; return ""; }  // /exit
+    if (c.locked && c.saver.empty()) {  // /lock: only the box. ponytail: drawn whole each time, flush() sends what changed
+        bool full = stale || shown.size() != (size_t)w * h;
+        stale = false, clock.clear(), seen = ~0u;
+        const Theme& T = c.theme;
+        Style def = T.get("default"), box = over(T.get("status"), def), hi = over(T.get("status_hi"), box), er = over(T.get("error"), box);
+        g.assign((size_t)w * h, {' ', def});
+        int bw = std::min(w, 48), x0 = (w - bw) / 2, y0 = std::max(0, h / 2 - 3), x1 = x0 + bw;
+        for (int y = y0; y < y0 + 6 && y < h; y++) fill(x0, y, x1, box);
+        put(x0 + 2, y0 + 1, x1, "iSekur is locked", hi);
+        int px = put(x0 + 2, y0 + 2, x1, "Password: ", box);
+        int dots = 0;
+        for (unsigned char ch : lockp) dots += (ch & 0xc0) != 0x80;
+        int cx = put(px, y0 + 2, x1 - 1, std::string(std::min(dots, std::max(0, x1 - 1 - px)), '*'), hi);
+        if (y0 + 3 < h) put(x0 + 2, y0 + 3, x1, c.lock_msg, er);
+        if (y0 + 4 < h) put(x0 + 2, y0 + 4, x1, "Enter: unlock · Esc: screensaver · Alt+D: detach", box);
+        return "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(std::min(h, y0 + 3)) + ";" + std::to_string(std::min(w, cx + 1)) + "H\x1b[?25h";
+    }
     if (!c.saver.empty()) {
         long long ms = c.now_ms();
         if (ms - saver_at < 90) return "";  // ponytail: ~10 frames a second, SSH encrypts each
@@ -448,6 +466,29 @@ void Tui::input(const char* d, size_t n) {
     bool asleep = !c.saver.empty();
     c.poke();
     if (asleep) return;  // that key only woke it
+    if (c.locked) {  // /lock: the box takes every key
+        for (size_t i = 0; i < n; i++) {
+            unsigned char ch = d[i];
+            if (!esc.empty()) {  // a sequence (arrows, a paste's markers): nothing here. Alt+D detaches
+                esc += (char)ch;
+                if (esc == "\x1b" "d") { quit = true, esc.clear(); continue; }
+                if (esc.size() == 2 && ch != '[' && ch != 'O') esc.clear();
+                else if (esc.size() > 2 && (ch >= 0x40 || esc.size() > 16)) esc.clear();
+            } else if (ch == 0x1b) esc = "\x1b";
+            else if (ch == '\r' || ch == '\n') { std::string p; p.swap(lockp); c.unlock(p); }
+            else if (ch == 0x7f || ch == 8) { while (!lockp.empty() && ((unsigned char)lockp.back() & 0xc0) == 0x80) lockp.pop_back(); if (!lockp.empty()) lockp.pop_back(); }
+            else if (ch == 0x15) lockp.clear();  // Ctrl+U
+            else if (ch == 0x1a || ch == 0x04) quit = true;  // Ctrl+Z, Ctrl+D: detach
+            else if (ch >= 0x20 && lockp.size() < 256) lockp += (char)ch;
+        }
+        if (esc == "\x1b") {  // a lone Esc: the screensaver (with nothing typed), else the box empties
+            esc.clear();
+            if (lockp.empty()) c.saver_start(c.opt("screensaver", "saver"));
+            lockp.clear();
+        }
+        return;
+    }
+    lockp.clear();
     std::string was = line;
     Buffer* at = c.active;
     flash.clear();
@@ -614,6 +655,7 @@ bool Tui::action(const std::string& a) {
         flash = mouse_off ? "Mouse off" : "Mouse on";
     } else if (a == "other_pane") swap_panes();
     else if (a == "keys") c.exec(c.active, "/keys");
+    else if (a == "lock") { if (c.lock_on()) c.set_lock(true); else flash = "No lock password yet: /lock sets one"; }
     else if (a == "detach") quit = true;
     else return false;  // the webchat's own (font_*, find_tab)
     stale = true;

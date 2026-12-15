@@ -5,7 +5,7 @@ A small iSekur IRC client that lives on the board and stays connected. You use i
 - **SSH**: `ssh <user>@<board>` opens the client in your terminal.
 - **Webchat**: `https://<board>` serves iSekur's own webchat page.
 
-All 46 iSekur themes are in the firmware, and the community catalog's ([isekur-themes](https://github.com/gcanosa/isekur-themes)) can be added: `/theme available` lists them, `/theme install amoled` puts one on (checked against the catalog's sha256, kept in flash, up to 40 KB together), `/theme update` gets their newer versions, `/theme remove amoled` takes one off. `general.theme_url` points at another catalog. There is no plugin system, but four of iSekur's plugins are built in (below).
+All 46 iSekur themes are in the firmware, and the community catalog's ([isekur-themes](https://github.com/gcanosa/isekur-themes)) can be added: `/theme available` lists them, `/theme install amoled` puts one on (checked against the catalog's sha256, kept in flash, up to 40 KB together), `/theme update` gets their newer versions, `/theme remove amoled` takes one off. The webchat's theme picker shows the catalog's too, with their screenshots, and installs, updates and removes them. `general.theme_url` points at another catalog. There is no plugin system, but four of iSekur's plugins are built in (below).
 
 ## The board
 
@@ -171,6 +171,8 @@ The card must be FAT (as cards come); it is never formatted. With a card in, `/l
 - The webchat's certificate is made by the board, so the browser warns the first time. Without a trusted certificate, browsers also refuse the page's service worker, which its notifications need.
 - IRC servers' certificates are checked. For a self-signed one: `/set server.<name>.tls_verify false`.
 - Five wrong passwords lock that address out for a minute, then two, four... up to an hour.
+- `/lock` locks the console and the webchat behind a password of their own (the first time it asks for one; `/lock on` changes it, `/lock off` stops): only a password box shows, and the webchat gets nothing of the session, until it is typed. It locks by itself at startup, on every SSH attach, once nobody was on for 30 s, and after `general.lock_idle` minutes without a key; Alt+S locks too. `/exit` and `/restart` ask for it as well.
+- `/save` writes the settings to flash now, `/reload` reads them back, `/checkconf` lists values the board can't use (after a `/restore`, say). `/exit [message]` leaves every network and closes the SSH consoles; `/restart [message]` leaves them and restarts the board.
 - Wi-Fi, IRC and key secrets are in the flash unencrypted (the login password is stored as a hash). Whoever has the board can read them, unless you turn on ESP-IDF's flash and NVS encryption.
 - It is meant for your own network. If you need it from outside, use a VPN.
 - `/set power_save on`: the CPU drops to 80 MHz when idle and the Wi-Fi sleeps between beacons. Less power and heat; replies can come a few tenths of a second later. Off by default.

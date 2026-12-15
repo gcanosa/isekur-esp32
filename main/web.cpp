@@ -42,6 +42,7 @@ static void flush(void*) {
 }
 
 static void cast(const std::string& j) {  // Core::cast, under core.mu
+    if (core.locked && j.rfind("{\"t\":\"lock\"", 0) != 0 && j.rfind("{\"t\":\"ss", 0) != 0) return;  // /lock: only the box (and a screensaver under it)
     static size_t bytes;
     if (outbox.empty()) bytes = 0;
     if ((bytes += j.size()) > MAX_OUT) {  // the browsers can't keep up: they start over
@@ -70,6 +71,7 @@ static bool authed(httpd_req_t* r) {
     auto it = logins.find(cookie(r));
     return it != logins.end() && it->second > core.now_ms();
 }
+static bool open_ok(httpd_req_t* r) { return authed(r) && !core.locked; }  // /lock: no files in or out while locked
 // browsers send Origin on WebSocket and POST: it must be this page (no other site may use the login)
 static bool same_origin(httpd_req_t* r) { std::string o = header(r, "Origin"); return !o.empty() && o == "https://" + header(r, "Host"); }
 
@@ -216,7 +218,7 @@ static esp_err_t post_logout(httpd_req_t* r) {
 
 // dropzone: the page sends a file's bytes; it waits here (PSRAM) and goes on to the file host from the fetch task
 static esp_err_t post_upload(httpd_req_t* r) {
-    if (!authed(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    if (!open_ok(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
     char q[512] = "", v[400] = "";
     httpd_req_get_url_query_str(r, q, sizeof q);
     int buf = httpd_query_key_value(q, "buf", v, sizeof v) == ESP_OK ? atoi(v) : 0;
@@ -249,7 +251,7 @@ static esp_err_t post_upload(httpd_req_t* r) {
 
 // /backup's file, to download; a file for /restore, sent here (the page's fetch or curl --data-binary)
 static esp_err_t get_backup(httpd_req_t* r) {
-    if (!authed(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    if (!open_ok(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
     std::string f;
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);
@@ -260,7 +262,7 @@ static esp_err_t get_backup(httpd_req_t* r) {
     return answer(r, "200 OK", "application/octet-stream", f.data(), f.size());
 }
 static esp_err_t post_restore(httpd_req_t* r) {
-    if (!authed(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    if (!open_ok(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
     if (r->content_len < 51 || r->content_len > (256u << 10)) return answer(r, "400 Bad Request", "{\"error\":\"Not an iSekur backup\"}");  // a backup is a few KB
     std::string data(r->content_len, '\0');
     for (size_t at = 0; at < data.size();) {
@@ -289,11 +291,11 @@ const h=[...new Uint8Array(await crypto.subtle.digest('SHA-256',d))].map(b=>b.to
 const r=await fetch('/update.bin?sha256='+h,{method:'POST',body:d});const j=await r.json().catch(()=>({}));
 st.textContent=r.ok?'Sent ('+h.slice(0,12)+'...): the board writes it and starts again; the terminal and the chat say how it went.':(j.error||'Refused')};</script>)";
 static esp_err_t get_update(httpd_req_t* r) {
-    if (!authed(r)) return answer(r, "403 Forbidden", "text/plain", "Log in to the webchat first", 27);
+    if (!open_ok(r)) return answer(r, "403 Forbidden", "text/plain", "Log in to the webchat first", 27);
     return answer(r, "200 OK", "text/html", UPDATE_PAGE, sizeof UPDATE_PAGE - 1);
 }
 static esp_err_t post_update(httpd_req_t* r) {
-    if (!authed(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
+    if (!open_ok(r) || !same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Log in first\"}");
     char q[200] = "", sha[80] = "";
     httpd_req_get_url_query_str(r, q, sizeof q);
     if (httpd_query_key_value(q, "sha256", sha, sizeof sha) != ESP_OK) return answer(r, "400 Bad Request", "{\"error\":\"No sha256\"}");

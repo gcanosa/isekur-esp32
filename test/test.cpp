@@ -844,6 +844,56 @@ int main(int, char** argv) {
             o = fo.render(), assert(has(o, "   #auto"));
             c.exec(b, "/set general.nicklist_side right"), c.exec(b, "/set general.timestamp_align left");
         }
+        // the webchat's fold arrow, and the network's menu
+        std::string sid = std::to_string(s->status->id);
+        c.web_input("{\"t\":\"fold\",\"buf\":" + sid + "}"), assert(s->status->collapsed);
+        assert(has(all(c.web_input("{\"t\":\"menu\",\"buf\":" + sid + "}")), "Show its channels"));
+        c.web_input("{\"t\":\"fold\",\"buf\":" + sid + "}"), assert(!s->status->collapsed), c.select(b);
+        // /lock: set, the box in the console and the webchat, idle, /exit behind it, off
+        c.exec(b, "/lock off"), assert(has(b->lines.back().text, "already off"));
+        c.exec(b, "/lock"), c.exec(b, "abc"), assert(b->lines.back().kind == LK::ERROR && !c.lock_on());
+        c.exec(b, "/lock"), c.exec(b, "hunter22"), c.exec(b, "hunter2x"), assert(has(b->lines.back().text, "don't match") && !c.lock_on());
+        web.clear(), c.exec(b, "/lock"), c.exec(b, "hunter22"), c.exec(b, "hunter22");
+        assert(c.lock_on() && c.locked && has(all(web), "{\"t\":\"lock\",\"on\":true") && c.cfg["general"]["lock_password_hash"].rfind("pbkdf2$sha256$", 0) == 0);
+        assert(c.web_snapshot().size() == 1 && has(c.web_snapshot()[0], "\"t\":\"lock\""));
+        size_t nb = b->lines.size();
+        c.web_input("{\"t\":\"input\",\"buf\":" + std::to_string(b->id) + ",\"text\":\"/clear\"}"), assert(b->lines.size() == nb);  // nothing goes in while locked
+        web.clear(), c.web_input("{\"t\":\"unlock\",\"pass\":\"nope\"}"), assert(c.locked && c.lock_msg == "Wrong password" && has(all(web), "Wrong password"));
+        web.clear(), c.web_input("{\"t\":\"unlock\",\"pass\":\"hunter22\"}"), assert(!c.locked && has(all(web), "\"on\":false") && has(all(web), "\"t\":\"active\""));
+        {
+            Tui lt(c);
+            lt.resize(80, 24), c.set_lock(true);
+            std::string o = lt.render();
+            assert(has(o, "iSekur is locked") && !has(o, "hi there"));
+            lt.input("hunter2", 7), o = lt.render(), assert(has(o, "*******")), lt.input("2\r", 2), assert(!c.locked);
+            c.web_input("{\"t\":\"lock\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.locked);  // Alt+S in the webchat
+            lt.input("\x1bs", 2), lt.input("hunter22\r", 9), assert(!c.locked);
+            lt.input("\x1bs", 2), assert(c.locked), lt.input("hunter22\r", 9);  // Alt+S in the console
+        }
+        c.exec(b, "/set general.lock_idle 1"), c.poke(), clock += 30000, c.lock_tick(), assert(!c.locked);
+        clock += 31000, c.lock_tick(), assert(c.locked), c.unlock("hunter22"), assert(!c.locked);
+        {
+            Tui ex(c);
+            ex.resize(80, 24), ex.render();
+            clock += 60000, c.take(s);
+            c.exec(b, "/exit bye now"), assert(s->want);  // the lock password first
+            c.exec(b, "hunter22"), assert(!s->want && has((clock += 60000, all(c.take(s))), "QUIT :bye now"));
+            ex.render(), assert(ex.quit);
+            s->want = true;
+        }
+        c.exec(b, "/lock off"), c.exec(b, "wrong"), assert(c.lock_on()), c.exec(b, "/lock off"), c.exec(b, "hunter22"), assert(!c.lock_on());
+        c.exec(b, "/set general.lock_idle 0");
+        // /unsplit, /save, /checkconf, /reload
+        c.exec(b, "/split 1"), assert(c.split_buf), c.exec(b, "/unsplit"), assert(!c.split_buf);
+        c.save = false, c.exec(b, "/save"), assert(c.save);
+        c.exec(b, "/checkconf"), assert(b->lines.back().text == "No problems found in the settings");
+        c.cfg["general"]["nick_width"] = "99", c.cfg["general"]["bogus"] = "1", c.exec(b, "/checkconf");
+        assert(has(b->lines.back().text, "2 problems") && has(b->lines[b->lines.size() - 3].text + b->lines[b->lines.size() - 2].text, "general.nick_width = 99"));
+        std::string kept = ini_write(c.cfg);
+        c.cfg_load = [&] { return kept; };
+        c.cfg["general"].erase("bogus"), c.cfg["general"].erase("nick_width"), kept = ini_write(c.cfg);
+        c.cfg["general"]["theme"] = "nord", c.exec(b, "/reload"), assert(c.opt("general", "theme") != "nord" && has(b->lines.back().text, "Reloaded"));
+        c.cfg_load = nullptr;
         c.exec(b, "/tabstats"), assert(b->lines.back().text.rfind("iSekur Stats: ", 0) == 0 && has(b->lines.back().text, " channels, ") && has(b->lines.back().text, "1 main"));
         c.exec(b, "/tabstats -yes"), assert(has((clock += 60000, all(c.take(s))), "PRIVMSG #auto :iSekur Stats: "));
         // the standard replies show; sasl_fail_disconnect
@@ -923,6 +973,12 @@ int main(int, char** argv) {
         clock += 400000, c.exec(c.home, "/theme update"), assert(has(c.home->lines.back().text, "ocean is updated") && c.theme.lay("nick_width", "") == "10");
         c.exec(c.home, "/theme remove ocean"), assert(user_themes.empty() && c.theme.name == "default" && theme_names().size() == 46);
         c.exec(c.home, "/theme remove nord"), assert(c.home->lines.back().kind == LK::ERROR);
+        // the webchat's picker: the catalog's themes, install and remove from it
+        std::string hid = std::to_string(c.home->id), tc = all(c.web_input("{\"t\":\"theme_cat\",\"buf\":" + hid + "}"));
+        assert(has(tc, "\"avail\":[\"ocean\"]") && has(tc, "\"st\":\"ok\"") && has(tc, "\"shots\":\"https://cat.example/screenshots/\"") && has(tc, "\"mine\":[]"));
+        web.clear(), c.web_input("{\"t\":\"theme_install\",\"buf\":" + hid + ",\"name\":\"ocean\"}"), assert(c.theme.name == "ocean");
+        assert(has(all(web), "\"mine\":[\"ocean\"]") && has(all(web), "\"rm\":{\"ocean\":"));
+        web.clear(), c.web_input("{\"t\":\"theme_remove\",\"buf\":" + hid + ",\"name\":\"ocean\"}"), assert(user_themes.empty() && has(all(web), "\"mine\":[]"));
         c.get_file = nullptr, c.exec(c.home, "/set theme_url \"\"");
     }
     {  // the console: tabs on top, 256 colors, cursor, bell, paste_confirm, complete_suffix, levels

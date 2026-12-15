@@ -132,6 +132,7 @@ static const std::vector<HelpInfo> HELP = {
     {"statusbar", "Tabs", "Items at the right of the console's status bar: up (the board's uptime), cpu (its load), mem (free internal RAM and PSRAM), "
                           "temp (the chip), lag (this network's, else shown only past a second). Alone: what's on. on or off: all of them; "
                           "a list: just those; items then on or off: those added or taken, the rest kept.", "/statusbar\n/statusbar up mem\n/statusbar temp on\n/statusbar off"},
+    {"unsplit", "Tabs", "Back to one tab at a time: the same as /split off.", "/unsplit"},
     {"detach", "Tabs", "Closes this SSH session: iSekur stays connected on the board. Alt+D does it too.", "/detach"},
     {"alias", "Tabs", "Your own commands. $1..$9 are the words given, $1- from the first on, $* all of them, $nick, $channel and $server what they say; "
                       "&& runs several. Alone: the list.", "/alias hi /msg $1 hello there!\n/alias j2 /join #$1 && /msg #$1 hi all\n/alias del hi"},
@@ -172,7 +173,17 @@ static const std::vector<HelpInfo> HELP = {
     {"update", "Board", "A new firmware: from update.url (a release's .bin with its .sha256), or sent to https://<board>/update. The sha256, the chip and the project are checked "
                         "before it's written to the other slot; it's kept once it has run a minute, else the board goes back. rollback goes back by hand.",
      "/update\n/update now\n/update rollback"},
-    {"reboot", "Board", "Restarts the board; the networks connect again by themselves. /restart is the same.", "/reboot"},
+    {"reboot", "Board", "Restarts the board; the networks connect again by themselves.", "/reboot"},
+    {"restart", "Board", "Leaves every network (with the message, else quit_message), then restarts the board. With a lock password it asks for it first.", "/restart\n/restart back in a minute"},
+    {"exit", "Board", "Leaves every network (they stay off until /connect) and closes every SSH console. The board stays on, and the webchat and the bouncer with it. "
+                      "With a lock password it asks for it first; Alt+D or /detach only closes this console.", "/exit\n/exit good night"},
+    {"lock", "Board", "Locks the console and the webchat: only a password box shows until the lock password is typed (3 wrong ones wait a minute). "
+                      "Alone: locks now (the first time it asks for a password first). on: sets or changes the password (the current one first); off: stops locking, after the password. "
+                      "It locks by itself at startup, on every SSH attach, once nobody was on for 30 s, and after general.lock_idle minutes without a key. Alt+S locks too.",
+     "/lock\n/lock on\n/lock off\n/set general.lock_idle 15"},
+    {"save", "Board", "Writes the settings to the board's flash now (every change is written within a moment anyway).", "/save"},
+    {"reload", "Board", "Reads the settings from the board's flash again and applies them: the theme, the webchat's look, the networks' new settings on their next /connect.", "/reload"},
+    {"checkconf", "Board", "Lists the settings with a value the board can't use (an old setting, a theme that isn't here, a number out of range, as after a /restore).", "/checkconf"},
     {"about", "Board", "About iSekur: the version, and where it comes from.", "/about"},
     {"help", "Board", "Alone: every command, by group. A command: what it does, with examples. /guide is the first steps.", "/help\n/help join"},
     {"guide", "Board", "The first steps, a page at a time in the *guide tab: Left and Right (with the input line empty), or /guide next, prev, a page number. "

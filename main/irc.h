@@ -233,6 +233,29 @@ struct Core {
     std::function<std::string(const std::string&)> hash_pw;
     std::function<std::string()> board_status;
     std::function<void()> wifi_apply, web_apply, login_changed, reboot, ntp_apply, power_apply;
+    // /lock (cmds.cpp): with general.lock on and a lock password, the console and the webchat show only a password box: at
+    // startup, on every SSH attach, after /lock or Alt+S, after lock_idle minutes without a key, and once nobody was on for 30 s.
+    // ponytail: it hides the session (the webchat gets none of it while locked); the settings in flash aren't encrypted by it
+    std::atomic<bool> locked{false};
+    std::string lock_msg;  // the box's error line
+    int lock_fails = 0;
+    long long lock_wait = 0;
+    std::function<bool(const std::string& pass, const std::string& hash)> check_pw;  // the board's; unset: pbkdf2_sha256 here
+    bool lock_on() const;
+    void set_lock(bool on);
+    void unlock(const std::string& pass);
+    std::string lock_try(const std::string& pass, const std::string& then);  // "" right, else the line to show
+    std::string lock_json() const;
+    void lock_cmd(Buffer* b, const std::string& args);
+    void lock_tick();
+    unsigned exits = 0;  // /exit: every SSH console closes when it changes
+    void exit_cmd(Buffer* b, const std::string& cmd, std::string args);
+    void fold(Buffer* st);  // a network's channels out of the tab list, and back (/fold, the webchat's arrow)
+    std::function<std::string()> cfg_load;  // /reload: the settings as kept in flash
+    std::string web_themecat();             // the webchat's theme picker: the installed ones and the catalog's
+    void theme_catalog(std::function<void(bool ok)> then);  // index.json (kept 5 minutes), then then(ok) under mu
+    std::string value_err(const std::string& sec, const std::string& k, const std::string& v) const;  // /set refuses it, /checkconf lists it; "" fine
+    void conf_cmd(Buffer* b, const std::string& cmd);  // /save, /reload, /checkconf
     std::function<void(std::function<void(const std::vector<WifiNet>&)>)> wifi_scan;  // the board scans, then done(list) under mu
     std::string set_login(const std::string& user, const std::string& pass);  // "" or what is wrong
     std::string set_wifi(const std::string& ssid, const std::string& pass);
@@ -452,7 +475,7 @@ struct Tui {
     Core& c;
     int w = 80, h = 24;
     bool quit = false;
-    explicit Tui(Core& core) : c(core), bells_seen(core.bells) { c.screens++; }
+    explicit Tui(Core& core) : c(core), bells_seen(core.bells), exits_seen(core.exits) { c.screens++; }
     ~Tui() { c.screens--; }
     Tui(const Tui&) = delete;
     void resize(int cols, int rows);
@@ -483,6 +506,8 @@ private:
     int tabs_w = 0, tabs_from = 0, tabs_x = 0;  // the side tab list as drawn: its width, the first row shown, its first column
     std::vector<std::array<int, 3>> top_tabs;  // tab_bar_position top: each tab's columns (from, to) and its place in bufs
     unsigned bells_seen;                       // bell_notifications: c.bells when the bell last rang
+    unsigned exits_seen;                       // /exit: c.exits when it opened
+    std::string lockp;                         // /lock: the password being typed in the box
     std::string cursor_was;                    // the cursor shape sent (cursor)
     bool c256 = false;                         // colors 256: as last drawn
     std::vector<std::string> pasted;           // paste_confirm: the lines waiting for y

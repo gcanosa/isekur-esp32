@@ -8,7 +8,7 @@
 // what /keys set takes: the terminal's actions, and the webchat's own (font_*, find_tab)
 static const char* ACTS[] = {"next_tab", "prev_tab", "next_active", "mark_all_read", "next_server", "prev_server", "find_tab", "other_pane", "close_tab",
                              "scroll_up", "scroll_down", "toggle_nicklist", "toggle_topic", "toggle_tabs", "toggle_mouse", "toggle_events",
-                             "font_smaller", "font_bigger", "copy_input", "keys", "detach"};
+                             "font_smaller", "font_bigger", "copy_input", "keys", "lock", "detach"};
 static bool act_known(const std::string& a) {
     for (auto* x : ACTS) if (a == x) return true;
     for (int i = 1; i <= 10; i++) if (a == "tab_" + std::to_string(i)) return true;
@@ -67,6 +67,7 @@ std::map<std::string, std::string> Core::keymap() const {
     k["M-e"] = "toggle_events";  // the board's own: eventshidemgr's runs, every line
     k["F6"] = k["M-o"] = "other_pane";
     k["F1"] = k["M-k"] = "keys";
+    k["M-s"] = "lock";
     k["M-d"] = k["C-z"] = "detach";
     auto ks = cfg.find("keys");
     if (ks == cfg.end()) return k;
@@ -83,9 +84,9 @@ std::map<std::string, std::string> Core::keymap() const {
 }
 
 // the webchat's: its own defaults stay (Alt is the same key there), the [keys] section over them. off: the actions whose
-// own keys replace the defaults, and lock and quit, which the board doesn't have
+// own keys replace the defaults, and quit, which the board doesn't have (/exit asks)
 std::string Core::web_keys() const {
-    std::string o = "{\"t\":\"keys\",\"map\":{", off = "\"lock\",\"quit\"";
+    std::string o = "{\"t\":\"keys\",\"map\":{", off = "\"quit\"";
     if (auto ks = cfg.find("keys"); ks != cfg.end())
         for (auto& [act, specs] : ks->second) {
             auto l = split(specs, ' ');
@@ -108,7 +109,7 @@ void Core::keys_cmd(Buffer* b, std::string args) {
             {"View", {{"scroll_up", "scroll up half a page"}, {"scroll_down", "scroll down half a page"}, {"toggle_nicklist", "show or hide the nick list"},
                       {"toggle_topic", "show or hide the topic"}, {"toggle_tabs", "show or hide the tab list"}, {"toggle_mouse", "mouse on / off"},
                       {"toggle_events", "every join and part on its own line"}, {"copy_input", "copy the line"}, {"keys", "this list"}}},
-            {"Session", {{"detach", "leave; iSekur stays connected (/detach)"}}}};
+            {"Session", {{"lock", "lock the console and the webchat now (/lock)"}, {"detach", "leave; iSekur stays connected (/detach)"}}}};
         std::map<std::string, std::string> by;  // action -> its keys
         for (auto& [sp, act] : keymap()) by[act] += (by[act].empty() ? "" : " / ") + key_label(sp);
         auto row = [&](const std::string& keys, const std::string& what, const std::string& act) {

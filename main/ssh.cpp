@@ -91,6 +91,10 @@ static void serve(ssh_session s) {
         ok = ssh_event_dopoll(ev, 500) != SSH_ERROR && t.tries <= 3 && core.now_ms() < until;
     if (ok) {
         Tui tui(core);
+        {
+            std::lock_guard<std::recursive_mutex> l(core.mu);
+            if (core.lock_on() && !core.locked) core.set_lock(true);  // /lock: on every attach
+        }
         ok = put(t.ch, Tui::enter());
         t.resized = true;
         while (ok && !tui.quit) {

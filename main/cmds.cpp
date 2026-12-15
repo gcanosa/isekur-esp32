@@ -257,8 +257,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
     if (cmd == "fold") {  // a network's channels out of the tab list, and back
         if (!s) return err("Not a network's tab");
         Buffer* st = s->status;
-        st->collapsed = !st->collapsed, changed(st), ver++;
-        if (st->collapsed && active->srv == s && active != st) select(st);
+        fold(st);
         int n = 0;
         for (auto& x : bufs) n += x->srv == s && x.get() != st;
         return info(st->collapsed ? s->name + "'s " + std::to_string(n) + " tabs are folded into it (+" + std::to_string(n) + "); /fold again shows them" : s->name + "'s tabs show again");
@@ -799,7 +798,9 @@ void Core::theme_cmd(Buffer* b, std::string args) {
         if (n.empty() || !m.count(n)) return err(n.empty() ? "Usage: /theme remove name" : shipped(n) ? n + " comes with the firmware: it can't be removed" : "No catalog theme " + n + " here");
         m.erase(n), mine_put(m), themes_save = true;
         if (theme.name == n) set(b, "general.theme default");
-        return print(b, LK::INFO, n + " is removed");
+        print(b, LK::INFO, n + " is removed");
+        if (cast) cast(web_themecat());
+        return;
     }
     if (!get_file) return err("No network here to reach the catalog");
     std::string base = opt("general", "theme_url");
@@ -827,6 +828,7 @@ void Core::theme_cmd(Buffer* b, std::string args) {
             if (!load_theme(name, t)) return print(x, LK::ERROR, name + ": not a theme iSekur can read");
             if (apply || theme.name == name) set(x, "general.theme " + name);
             print(x, LK::INFO, name + (apply ? " is installed" : " is updated") + " (from " + url_host(base) + ")");
+            if (cast) cast(web_themecat());
         });
     };
     auto then = [this, id, w, n, fetch_one] {
@@ -853,13 +855,211 @@ void Core::theme_cmd(Buffer* b, std::string args) {
             if ((n.empty() || name == n) && catalog.count(name) && hexs(sha256(t)) != catalog[name]["sha256"]) fetch_one(name, false), k++;
         if (!k) print(x, LK::INFO, m.empty() ? "No theme from the catalog here: /theme available" : n.empty() ? "Your themes are up to date with the catalog" : n + " is up to date");
     };
-    long long now = now_ms ? now_ms() : 0;
-    if (catalog_at >= 0 && now - catalog_at < 300000) return then();  // raw.githubusercontent.com caches about 5 minutes anyway
-    print(b, LK::INFO, "Asking the catalog at " + url_host(base) + "...");
-    get_file(base + "index.json", 256 << 10, [this, id, then, now](bool ok, const std::string& body) {
-        auto idx = ok ? parse_index(body) : std::map<std::string, Entry>{};
-        if (idx.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, "The catalog couldn't be reached (general.theme_url)");
-        catalog = std::move(idx), catalog_at = now;
+    if (catalog_at < 0 || (now_ms ? now_ms() : 0) - catalog_at >= 300000) print(b, LK::INFO, "Asking the catalog at " + url_host(base) + "...");
+    theme_catalog([this, id, then](bool ok) {
+        if (!ok) return print(by_id(id) ? by_id(id) : home, LK::ERROR, "The catalog couldn't be reached (general.theme_url)");
         then();
     });
+}
+
+static int catalog_st = 0;  // the webchat's picker: 0 not asked yet, 1 have it, 2 it couldn't be reached
+static std::vector<std::function<void(bool)>> catalog_wait;  // asked while index.json is on its way
+void Core::theme_catalog(std::function<void(bool)> then) {
+    long long now = now_ms ? now_ms() : 0;
+    if (catalog_at >= 0 && now - catalog_at < 300000) return then(true);  // raw.githubusercontent.com caches about 5 minutes anyway
+    std::string base = opt("general", "theme_url");
+    if (!get_file || base.rfind("https://", 0) != 0) return catalog_st = 2, then(false);
+    if (base.back() != '/') base += "/";
+    catalog_wait.push_back(std::move(then));
+    if (catalog_wait.size() > 1) return;
+    get_file(base + "index.json", 256 << 10, [this, now](bool ok, const std::string& body) {
+        auto idx = ok ? parse_index(body) : std::map<std::string, Entry>{};
+        if (!idx.empty()) catalog = std::move(idx), catalog_at = now;
+        catalog_st = idx.empty() && catalog_at < 0 ? 2 : 1;
+        auto w = std::move(catalog_wait);
+        catalog_wait.clear();
+        for (auto& f : w) f(catalog_at >= 0);
+        if (cast) cast(web_themecat());
+    });
+}
+
+// the picker's list, as iSekur's: installed (and which came from the catalog, can go, have a newer version), the catalog's others
+std::string Core::web_themecat() {
+    auto arr = [](const std::vector<std::string>& v) {
+        std::string o = "[";
+        for (auto& x : v) o += (o.size() > 1 ? "," : "") + json_str(x);
+        return o + "]";
+    };
+    auto have = theme_names();
+    auto m = mine();
+    std::vector<std::string> own, upd, avail, cat;
+    std::string rm, info;
+    for (auto& [n, t] : m) {
+        own.push_back(n);
+        rm += (rm.empty() ? "" : ",") + json_str(n) + ":" + json_str(n + ".theme in the board's flash");
+        if (catalog.count(n) && hexs(sha256(t)) != catalog[n]["sha256"]) upd.push_back(n);
+    }
+    for (auto& [n, e] : catalog) {
+        cat.push_back(n);
+        if (std::find(have.begin(), have.end(), n) == have.end()) avail.push_back(n);
+        std::string o;
+        for (const char* k : {"author", "description", "github", "contact", "added"})
+            if (!e[k].empty()) o += (o.empty() ? "" : ",") + json_str(k) + ":" + json_str(e[k]);
+        info += (info.empty() ? "" : ",") + json_str(n) + ":{" + o + "}";
+    }
+    std::string base = opt("general", "theme_url");
+    if (!base.empty() && base.back() != '/') base += "/";
+    return "{\"t\":\"themecat\",\"themes\":" + arr(have) + ",\"mine\":" + arr(own) + ",\"rm\":{" + rm + "},\"avail\":" + arr(avail) + ",\"info\":{" + info +
+           "},\"cat\":" + arr(cat) + ",\"upd\":" + arr(upd) + ",\"newer\":[],\"shots\":" + json_str(base.rfind("https://", 0) == 0 ? base + "screenshots/" : "") +
+           ",\"st\":\"" + (catalog_st == 1 ? "ok" : catalog_st == 2 ? "off" : "loading") + "\"}";
+}
+
+// ---- /fold: the webchat's arrow on a network's tab too -----------------------------------------------------------
+void Core::fold(Buffer* st) {
+    if (!st || st->type != BT::STATUS || !st->srv) return;
+    st->collapsed = !st->collapsed, changed(st), ver++;
+    if (st->collapsed && active->srv == st->srv && active != st) select(st);  // the tab typed in stays in sight
+}
+
+// ---- /lock ------------------------------------------------------------------------------------------------------------
+static std::string lock_hash(Core& c, const std::string& p) {
+    if (c.hash_pw && c.check_pw) return c.hash_pw(p);  // the board's pair, else both here
+    std::string salt = hexs(rnd_bytes(16));
+    return "pbkdf2$sha256$10000$" + salt + "$" + hexs(pbkdf2_sha256(p, salt, 10000));
+}
+static bool lock_check(Core& c, const std::string& pass) {  // ponytail: ~1 s on the board, under the one lock (as /login)
+    std::string h = c.opt("general", "lock_password_hash");
+    if (c.check_pw) return c.check_pw(pass, h);
+    auto p = split(h, '$');
+    if (p.size() != 5 || p[4].size() != 64 || pass.size() > 256) return false;
+    std::string got = hexs(pbkdf2_sha256(pass, p[3], (uint32_t)atoi(p[2].c_str())));
+    unsigned char diff = got.size() != 64;
+    for (size_t i = 0; i < got.size() && i < 64; i++) diff |= got[i] ^ p[4][i];
+    return !diff;
+}
+bool Core::lock_on() const { return on("general", "lock") && !opt("general", "lock_password_hash").empty(); }
+
+std::string Core::lock_try(const std::string& pass, const std::string& then) {  // 3 wrong in a row wait 60 s
+    long long now = now_ms ? now_ms() : 0;
+    if (now < lock_wait) return "Too many tries: wait " + std::to_string((lock_wait - now) / 1000 + 1) + "s";
+    if (lock_check(*this, pass)) { lock_fails = 0; return ""; }
+    if (++lock_fails < 3) return "Wrong password" + (then.empty() ? "" : ": " + then);
+    lock_fails = 0, lock_wait = now + 60000;
+    return "Wrong password. Too many tries: wait 60s";
+}
+std::string Core::lock_json() const {
+    return std::string("{\"t\":\"lock\",\"on\":") + (locked ? "true" : "false") + ",\"bio\":false,\"msg\":" + json_str(lock_msg) + ",\"peek\":30}";
+}
+void Core::set_lock(bool on) {
+    locked = on, lock_msg.clear(), ver++;
+    if (!cast) return;
+    cast(lock_json());
+    if (!on) for (auto& j : web_snapshot()) cast(j);  // every page gets the session again
+}
+void Core::unlock(const std::string& pass) {
+    if (!locked || pass.empty()) return;
+    poke();
+    std::string e = lock_try(pass, "");
+    if (e.empty()) return set_lock(false);
+    lock_msg = e, ver++;
+    if (cast) cast(lock_json());
+}
+void Core::lock_tick() {  // lock_idle minutes without a key; nobody on for 30 s
+    if (locked || !lock_on() || !now_ms) return;
+    long long now = now_ms(), idle = atol(opt("general", "lock_idle").c_str()) * 60000LL;
+    if ((idle > 0 && key_at && now - key_at >= idle) || (!attached() && gone_at && now - gone_at > 30000)) set_lock(true);
+}
+
+// /lock: locks (no password yet: sets one, then locks); on: sets or changes it; off: stops. A change and off want the current one
+void Core::lock_cmd(Buffer* b, const std::string& args) {
+    if (args.empty() && lock_on()) return set_lock(true);
+    int id = b->id;
+    if (args.empty() || args == "on") {
+        bool now = args.empty();
+        auto set_new = [this, id, now] {
+            Buffer* x = by_id(id) ? by_id(id) : home;
+            ask(x, "new lock password", [this, id, now](const std::string& p1) {
+                Buffer* x = by_id(id) ? by_id(id) : home;
+                if (p1.size() < 4) return print(x, LK::ERROR, "At least 4 characters: /lock" + std::string(now ? "" : " on") + " to try again");
+                ask(x, "lock password again", [this, id, now, p1](const std::string& p2) {
+                    Buffer* x = by_id(id) ? by_id(id) : home;
+                    if (p1 != p2) return print(x, LK::ERROR, std::string("The passwords don't match: ") + (now ? "/lock" : "/lock on") + " to try again");
+                    cfg["general"]["lock"] = "on", cfg["general"]["lock_password_hash"] = lock_hash(*this, p1), save = true;
+                    print(x, LK::INFO, "Locking on: the console and the webchat ask for this password at startup, on every SSH attach and after /lock (Alt+S)");
+                    if (now) set_lock(true);
+                });
+            });
+        };
+        if (!lock_on()) return set_new();
+        return ask(b, "current lock password", [this, id, set_new](const std::string& p) {
+            if (auto e = lock_try(p, "it stays as it was"); !e.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, e);
+            set_new();
+        });
+    }
+    if (args == "off") {
+        if (!lock_on()) return print(b, LK::INFO, "Locking is already off");
+        return ask(b, "lock password", [this, id](const std::string& p) {
+            Buffer* x = by_id(id) ? by_id(id) : home;
+            if (auto e = lock_try(p, "locking stays on"); !e.empty()) return print(x, LK::ERROR, e);
+            cfg["general"].erase("lock"), cfg["general"].erase("lock_password_hash"), save = true;
+            print(x, LK::INFO, "Locking off");
+        });
+    }
+    if (args == "status") return print(b, LK::INFO, std::string("Locking is ") + (lock_on() ? "on" : "off") + (atoi(opt("general", "lock_idle").c_str()) > 0 ? ", and after " + opt("general", "lock_idle") + " minutes without a key" : ""));
+    print(b, LK::ERROR, "Usage: /lock [on|off|status]");
+}
+
+// ---- /exit and /restart: every network left; then the SSH consoles close, or the board starts again -------------------
+void Core::exit_cmd(Buffer* b, const std::string& cmd, std::string args) {
+    if (args == "-y" || args.rfind("-y ", 0) == 0) args = args.size() > 3 ? args.substr(3) : "";
+    int id = b->id;
+    auto go = [this, id, cmd, args] {
+        Buffer* x = by_id(id) ? by_id(id) : home;
+        for (auto& sv : servers) {
+            if (sv->state != SS::DISCONNECTED) send(sv.get(), "QUIT :" + (args.empty() ? opt("general", "quit_message") : args));
+            sv->want = false;  // its task sends the QUIT, then closes
+        }
+        if (cmd == "restart") {
+            print(x, LK::INFO, "Leaving every network and restarting the board...");
+            if (reboot) reboot();
+            return;
+        }
+        exits++, ver++;
+        print(x, LK::INFO, "Left every network (/connect name goes back) and closed the SSH consoles. The board stays on, the webchat and the bouncer too");
+    };
+    if (!lock_on()) return go();
+    ask(b, "lock password", [this, id, cmd, go](const std::string& p) {
+        if (auto e = lock_try(p, cmd == "restart" ? "the board keeps running" : "nothing was closed"); !e.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, e);
+        go();
+    });
+}
+
+// ---- /save, /reload, /checkconf: the settings in flash -----------------------------------------------------------------
+void Core::conf_cmd(Buffer* b, const std::string& cmd) {
+    if (cmd == "save") return save = true, themes_save = true, print(b, LK::INFO, "Saved to the board's flash (changes are written as they come anyway)");
+    if (cmd == "reload") {
+        if (!cfg_load) return print(b, LK::ERROR, "No flash here to read");
+        Ini fresh = ini_parse(cfg_load(), false);
+        if (fresh.empty()) return print(b, LK::ERROR, "The settings in flash couldn't be read: nothing changed");
+        cfg = fresh;
+        if (!load_theme(opt("general", "theme"), theme)) load_theme("default", theme);
+        setenv("TZ", tz_rule(opt("general", "timezone")).c_str(), 1), tzset();
+        for (auto& f : {web_apply, ntp_apply, power_apply, bnc_apply}) if (f) f();  // each starts again only what changed
+        for (auto& x : bufs) changed(x.get());
+        ver++;
+        if (cast) cast(web_theme()), cast(web_keys());
+        return print(b, LK::INFO, "Reloaded the settings from flash. A network's own settings apply on its next /connect");
+    }
+    int n = 0;  // checkconf
+    for (auto& [sec, kv] : cfg) {
+        if (sec == "login" || sec == "keys" || sec == "alias" || sec == "wifi") continue;  // not settings /set changes
+        bool srv = sec.rfind("server.", 0) == 0;
+        for (auto& [k, v] : kv) {
+            if (v.empty() || (sec == "general" && (k == "lock" || k == "lock_password_hash"))) continue;
+            std::string e = value_err(srv ? "server." + sec.substr(7) : sec, k, v);
+            if (e.empty() || (e == "not a setting here" && (srv || sec == "bnc"))) continue;  // a network's and the bouncer's own keep more than /set shows
+            print(b, LK::ERROR, sec + "." + k + " = " + v + ": " + e), n++;
+        }
+    }
+    print(b, LK::INFO, n ? std::to_string(n) + (n == 1 ? " problem" : " problems") + ": fix with /set (\"\" clears one)" : "No problems found in the settings");
 }

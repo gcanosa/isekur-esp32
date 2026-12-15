@@ -92,6 +92,7 @@ std::string Core::web_stat() {
 
 // all of the session, for a browser that just came; "update" ends it
 std::vector<std::string> Core::web_snapshot() {
+    if (locked) return {lock_json()};  // the rest once it's unlocked
     std::vector<std::string> v = {web_theme(), std::string("{\"t\":\"ss\",\"on\":") + (saver.empty() ? "false}" : "true}")};
     for (auto& b : bufs) v.push_back(web_buf(b.get(), true));
     v.push_back(web_order());
@@ -133,9 +134,16 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     if (t == "ping") return {"{\"t\":\"pong\"}"};
     if (t == "wake") { poke(!m["move"].empty()); return {}; }
     if (t == "ssize") { web_w = std::clamp(atoi(m["w"].c_str()), 1, 250), web_h = std::clamp(atoi(m["h"].c_str()), 1, 80), web_full = true; return {}; }
+    if (locked) {  // only the password: nothing else of the session goes in or out
+        if (t == "unlock") unlock(m["pass"]);
+        else if (t == "saver" && saver.empty()) saver_start(opt("screensaver", "saver"));  // Esc on the bare box
+        return {};
+    }
     Buffer* b = by_id(atoi(m["buf"].c_str()));
     if (!b) return {};
     if (t == "input") poke(), from_web = true, exec(b, m["text"]), from_web = false;
+    else if (t == "lock") { if (lock_on()) set_lock(true); else print(b, LK::INFO, "No lock password yet: /lock sets one and locks"); }  // Alt+S
+    else if (t == "fold") fold(b);
     else if (t == "font") {  // Alt+[ / Alt+] in the webchat: web_font_size a step
         static const int SZ[] = {12, 13, 14, 15, 16, 18, 20, 22};
         int was = atoi((opt("general", "web_font_size").empty() ? theme.lay("font_size", "14") : opt("general", "web_font_size")).c_str()), i = 0;
@@ -150,11 +158,11 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     else if (t == "readall") { for (auto& x : bufs) x->activity = x->unread = 0, changed(x.get()); }
     else if (t == "theme") {  // the picker's live preview: not saved
         if (load_theme(m["name"], theme)) { ver++; if (cast) cast(web_theme()); }
-    } else if (t == "theme_cat") {
-        std::string o = "{\"t\":\"themecat\",\"themes\":[";
-        for (auto& n : theme_names()) o += std::string(o.back() == '[' ? "" : ",") + json_str(n);
-        return {o + "],\"mine\":[],\"rm\":{},\"avail\":[],\"info\":{},\"cat\":[],\"upd\":[],\"newer\":[],\"shots\":\"\",\"st\":\"ok\"}"};
-    } else if (t == "more") {  // scrolled to the top
+    } else if (t == "theme_cat") {  // the picker opened: what is known now, the catalog's list when it comes
+        theme_catalog([](bool) {});
+        return {web_themecat()};
+    } else if ((t == "theme_install" || t == "theme_update" || t == "theme_remove") && !m["name"].empty())
+        from_web = true, theme_cmd(b, t.substr(6) + " " + m["name"]), from_web = false; else if (t == "more") {  // scrolled to the top
         long long end = atoll(m["before"].c_str()) - (b->added - (long long)b->lines.size());
         size_t to = (size_t)std::clamp(end, 0LL, (long long)b->lines.size());
         return {web_lines(b, "older", to > PAGE ? to - PAGE : 0, to)};
@@ -170,7 +178,7 @@ std::vector<std::string> Core::web_input(const std::string& json) {
             for (auto [l, c] : {std::pair<const char*, const char*>{"Private chat", "/query "}, {"Whois", "/whois "}}) item(l, c + n);
             if (b->type == BT::CHANNEL)
                 for (auto [l, c] : {std::pair<const char*, const char*>{"Give op", "/op "}, {"Take op", "/deop "}, {"Give voice", "/voice "}, {"Take voice", "/devoice "}, {"Kick", "/kick "}, {"Ban", "/ban "}}) item(l, c + n);
-        } else if (b->type == BT::STATUS) { if (b->srv) item("Connect", "/connect"), item("Disconnect", "/disconnect"), item("Reconnect", "/reconnect"); }
+        } else if (b->type == BT::STATUS) { if (b->srv) item("Connect", "/connect"), item("Disconnect", "/disconnect"), item("Reconnect", "/reconnect"), item(b->collapsed ? "Show its channels" : "Hide its channels", "/fold"); }
         else item("Clear", "/clear"), item("Close", "/close");
         return {"{\"t\":\"menu\",\"nick\":" + json_str(n.empty() ? b->name : n) + ",\"items\":[" + o + "]}"};
     }
