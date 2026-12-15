@@ -80,6 +80,17 @@ Agree on the password some other way. Lines show a 🔒. The server only sees `+
 
 A channel you join is added to its network's autojoin, and leaving it (`/part`, `/close`) removes it, so a restart rejoins where you were. `/set autojoin_sync off` stops that. `/autojoin` lists them, `/autojoin add|del [#channel [key]]` changes them, `/autojoin snap` writes what each network has open now (`snap here`: this network only).
 
+## More commands
+
+As in the full iSekur, a `/command` the board doesn't know goes to the server as typed, from a network's tab: `/list`, `/oper`, `/kill`, `/rehash`, `/wallops`...
+
+- `/ignore nick` (this network) or `/ignore -w nick` (all of them), `/unignore`; `/hilight add word` lights up lines with it (`*` works: `ger*`)
+- `/notify add nick`: "nick is online" in the network's tab (MONITOR, or ISON once a minute)
+- `/alias name /command && /command`, with `$1..$9`, `$1-`, `$*`, `$nick`, `$channel`, `$server`
+- `/mute` and `/quiet [smart]` for one tab, `/grep [-all] text`, `/win N`, `/move N`, `/rawlog` (passwords hidden)
+- `/perform`, `/autoconnect on|off`, `/servers`, `/cycle`, `/setname`, `/ctcp`
+- For ops: `/halfop`, `/kickban`, `/tempban nick minutes`, `/bans`, `/massop`, `/massvoice` and their `de` forms, `/masskick -yes`, `/lockdown`, `/unlock`, `/topicrotate minutes a | b`, `/chanstats`. Temp bans and topic rotation last while the board runs.
+
 ## Bouncer
 
 Other IRC clients (HexChat, irssi, WeeChat, a phone app) can use the board's connections, as with ZNC:

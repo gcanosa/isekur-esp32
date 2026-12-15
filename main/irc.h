@@ -63,7 +63,7 @@ enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, 
 struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; };  // em, cards: its previews, for the webchat (JSON) and the terminal
 enum class BT { STATUS, CHANNEL, QUERY };
 enum class SS { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED };
-struct Nick { std::string nick, prefix; bool away = false; };
+struct Nick { std::string nick, prefix; bool away = false; time_t spoke = 0; };  // spoke: /quiet smart
 struct Server;
 struct Buffer {
     int id;
@@ -78,6 +78,8 @@ struct Buffer {
     bool joined = false, want = false;  // want: ours to rejoin after a reconnect
     bool naming = false;                // a NAMES list is coming in
     bool web_dirty = false, web_nicks = false;
+    bool muted = false;  // /mute: nothing lights up
+    char quiet = 0;      // /quiet: 0 shows joins and the rest, 'a' hides them, 's' but for who spoke lately
 };
 struct Server {
     std::string name;  // [server.<name>]
@@ -98,7 +100,14 @@ struct Server {
     std::map<std::string, std::string> chan_e2e;   // irc_lower(#chan) -> key
     std::string inbuf;
     std::deque<std::pair<std::string, int>> echo_wait;  // echo-message: what we sent, and the bouncer client it came from
+    bool monitor = false, notify_sent = false;  // notify: the server has MONITOR; our list went to it
+    long long ison_at = 0;                      // notify without MONITOR: the last ISON
+    std::set<std::string> online;               // notify: irc_lower nicks seen online
+    int raw_id = 0;                             // /rawlog: its tab
 };
+struct TempBan { std::string net, chan, mask; time_t at; };
+struct Rotate { std::string net, chan; std::vector<std::string> topics; int every; size_t i; long long next; };
+bool glob(const std::string& pattern, const std::string& s);  // * and ?
 struct CmdInfo { const char *name, *usage, *summary, *aliases; };
 extern const std::vector<CmdInfo> COMMANDS;
 
@@ -218,6 +227,18 @@ struct Core {
     void preview(Buffer* b, Line& l);
     void fetched(const Fetch& f);
     void extras();
+    // cmds.cpp: the smaller commands
+    std::vector<TempBan> tempbans;
+    std::vector<Rotate> rotates;
+    int alias_depth = 0;
+    bool no_log = false;  // /grep: what it prints isn't logged
+    bool more_cmd(Buffer* b, const std::string& cmd, std::string args);
+    bool alias_run(Buffer* b, const std::string& name, const std::string& args);
+    bool ignored(Server* s, const std::string& prefix);
+    bool hilight_word(Server* s, const std::string& text);
+    void notify_seen(Server* s, const std::string& nicks, bool on, bool all);
+    void chan_timers();
+    void raw_show(Server* s, const char* dir, std::string l);
     void plugin_cmd(Buffer* b, std::string args);
     Panel panel(const std::string& plugin);
     std::string plugins_json(Buffer* b);

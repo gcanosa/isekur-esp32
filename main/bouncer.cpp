@@ -117,7 +117,7 @@ void Core::bnc_login(BncClient& c, bool ok) {
     size_t replay = std::clamp(atoi(opt("bnc", "replay").c_str()), 0, 500);
     for (auto& bp : bufs) {
         Buffer* b = bp.get();
-        if (b->srv != s || b->type == BT::STATUS || (b->type == BT::CHANNEL && !b->joined)) continue;
+        if (b->srv != s || b->type == BT::STATUS || (b->type == BT::CHANNEL && !b->joined) || b->name[0] == '*') continue;  // *raw is ours
         if (b->type == BT::CHANNEL) {
             bnc_put(c, ":" + n + "!isekur@isekur JOIN " + b->name);
             if (!b->topic.empty()) num("332", b->name + " :" + b->topic);

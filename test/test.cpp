@@ -319,6 +319,57 @@ int main(int, char** argv) {
         feed(":me_!u@h PRIVMSG carol :\1VERSION\1\r\n"), clock += 60000;
         assert(c.take(s).empty());
     }
+    // the smaller commands (cmds.cpp)
+    {
+        auto last = [](Buffer* x) { return x->lines.back().text; };
+        clock += 60000, c.take(s);
+        c.exec(b, "/list *linux*"), assert(all(c.take(s)) == "LIST *linux*\r\n");  // unknown: to the server as typed
+        c.exec(c.home, "/oper x y"), assert(c.home->lines.back().kind == LK::ERROR && c.take(s).empty());
+        c.exec(b, "/ignore troll"), assert(c.opt("server.ex", "ignore") == "troll!*@*");
+        feed(":troll!u@h PRIVMSG #auto :spam\r\n"), assert(last(b) != "spam");
+        c.exec(b, "/unignore troll"), feed(":troll!u@h PRIVMSG #auto :fine\r\n"), assert(last(b) == "fine");
+        c.exec(b, "/hilight add ise*"), feed(":x!u@h PRIVMSG #auto :isekur rocks\r\n"), assert(b->lines.back().hilight);
+        feed(":x!u@h PRIVMSG #auto :wise words\r\n"), assert(!b->lines.back().hilight);  // whole words
+        c.exec(b, "/mute"), feed(":x!u@h PRIVMSG #auto :isekur again\r\n"), assert(!b->lines.back().hilight && c.opt("server.ex", "mute") == "#auto");
+        c.exec(b, "/mute off"), c.exec(b, "/hilight del ise*"), assert(c.opt("server.ex", "hilight_words").empty());
+        c.exec(b, "/alias hi /msg $1 hello $2- && /me waves"), clock += 60000, c.take(s);
+        c.exec(b, "/hi bob there you"), clock += 60000;
+        std::string o = all(c.take(s));
+        assert(has(o, "PRIVMSG bob :hello there you\r\n") && has(o, "PRIVMSG #auto :\1ACTION waves\1\r\n"));
+        c.exec(b, "/alias join /x"), assert(b->lines.back().kind == LK::ERROR);
+        c.exec(b, "/alias del hi"), assert(!c.cfg["alias"].count("hi"));
+        c.exec(b, "/alias loop /loop"), c.exec(b, "/loop"), c.exec(b, "/alias del loop");  // runs out at depth 5, sent on as LOOP
+        clock += 60000, c.take(s);
+        c.exec(b, "/notify add alice"), c.chan_timers(), assert(all(c.take(s)) == "ISON :alice\r\n");
+        feed(":x 303 me_ :alice\r\n"), assert(last(s->status) == "alice is online");
+        feed(":x 303 me_ :\r\n"), assert(last(s->status) == "alice went offline");
+        feed(":x 005 me_ MONITOR=100 :are supported\r\n"), c.chan_timers(), assert(all(c.take(s)) == "MONITOR + alice\r\n");
+        feed(":x 730 me_ :alice!u@h\r\n"), assert(last(s->status) == "alice is online");
+        feed(":x 731 me_ :alice\r\n"), assert(last(s->status) == "alice went offline");
+        c.exec(b, "/notify del alice"), clock += 60000, c.take(s);
+        c.exec(b, "/tempban bad 1 bye"), clock += 60000;
+        o = all(c.take(s));
+        assert(has(o, "MODE #auto +b bad!*@*\r\n") && has(o, "KICK #auto bad :bye\r\n") && c.tempbans.size() == 1);
+        c.tempbans[0].at = 0, c.chan_timers(), assert(all(c.take(s)) == "MODE #auto -b bad!*@*\r\n" && c.tempbans.empty());
+        b->nicks = {{"me_", {"me_", "@"}}, {"a", {"a", ""}}, {"b2", {"b2", "+"}}, {"h", {"h", "%"}}};
+        c.exec(b, "/massvoice"), assert(all(c.take(s)) == "MODE #auto +vv a h\r\n");
+        c.exec(b, "/masskick"), assert(c.take(s).empty() && has(last(b), "kicks 2"));
+        c.exec(b, "/topicrotate 5 one | two"), c.chan_timers(), assert(all(c.take(s)) == "TOPIC #auto :one\r\n");
+        c.chan_timers(), assert(c.take(s).empty()), clock += 5 * 60000, c.chan_timers(), assert(all(c.take(s)) == "TOPIC #auto :two\r\n");
+        c.exec(b, "/topicrotate off"), assert(c.rotates.empty());
+        c.exec(b, "/grep rocks"), assert(has(last(b), "isekur rocks") && !c.no_log);
+        c.exec(b, "/quiet"), feed(":z!u@h JOIN #auto\r\n"), assert(b->lines.back().kind != LK::JOIN);
+        c.exec(b, "/quiet off"), feed(":z!u@h PART #auto\r\n"), assert(b->lines.back().kind == LK::PART);
+        c.exec(b, "/rawlog");
+        Buffer* raw = c.find(s, "*raw");
+        assert(raw && s->raw_id == raw->id && c.active == raw);
+        clock += 60000, c.send(s, "PASS secret"), c.take(s), assert(last(raw) == ">> PASS ***");
+        feed(":x NOTICE me_ :hi\r\n"), assert(last(raw) == "<< :x NOTICE me_ :hi");
+        c.exec(raw, "/close"), feed(":x NOTICE me_ :hi\r\n"), assert(s->raw_id == 0);
+        c.exec(b, "/win 1"), assert(c.active == c.home);
+        c.exec(c.home, "/servers"), assert(last(c.home) == "ex: irc.example.org:6697 tls, connected as me_");
+        clock += 60000, c.take(s);
+    }
 
     // dropzone
     std::vector<Upload> ups;

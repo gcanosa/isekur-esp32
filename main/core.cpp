@@ -52,6 +52,38 @@ const std::vector<CmdInfo> COMMANDS = {
     {"reboot", "", "Restart the board", ""},
     {"detach", "", "Close this terminal; iSekur stays connected (Alt+D)", "exit"},
     {"quit", "[message]", "Disconnect from every network", ""},
+    {"servers", "", "Your networks and how they are", ""},
+    {"perform", "[/command && /command]", "Commands run when this network connects", ""},
+    {"autoconnect", "[on|off]", "Connect this network when the board starts", ""},
+    {"cycle", "", "Leave this channel and join it again", ""},
+    {"setname", "real name", "Change your real name without reconnecting", ""},
+    {"ctcp", "nick VERSION|PING|TIME [args]", "Send a CTCP request", ""},
+    {"ignore", "[-w] [nick|mask]", "Ignore someone on this network (-w: on all); alone, the list", ""},
+    {"unignore", "nick|mask", "Stop ignoring", ""},
+    {"hilight", "[add|del word]", "Words that light up besides your nick, on this network", ""},
+    {"notify", "[add|del nick [nick...]]", "Be told when a nick comes online or goes", ""},
+    {"mute", "[on|off]", "Nothing in this tab lights up", ""},
+    {"quiet", "[off|smart|all]", "Hide joins, parts, quits and mode changes in this tab", ""},
+    {"alias", "[name [/command && /command]] | del name", "Your own commands ($1..$9, $1-, $*, $nick, $channel, $server)", ""},
+    {"grep", "[-all] text", "Search the lines in this tab (-all: every tab)", ""},
+    {"win", "N", "Go to tab N", ""},
+    {"move", "N", "Move this tab to place N", ""},
+    {"rawlog", "", "Every line to and from the server in a tab", ""},
+    {"halfop", "nick", "Give halfop", ""},
+    {"dehalfop", "nick", "Take halfop", ""},
+    {"kickban", "nick [reason]", "Ban and kick", "kb"},
+    {"tempban", "nick minutes [reason]", "Ban and kick, unbanned after some minutes", ""},
+    {"bans", "", "The channel's ban list", ""},
+    {"massop", "", "Op everyone here", ""},
+    {"massdeop", "", "Deop everyone but you", ""},
+    {"massvoice", "", "Voice everyone here", ""},
+    {"massdevoice", "", "Take voice from everyone", ""},
+    {"masskick", "[-yes] [reason]", "Kick everyone who isn't an op or halfop", ""},
+    {"lockdown", "", "Lock the channel: +mntsi", ""},
+    {"unlock", "", "Lift /lockdown", ""},
+    {"topicrotate", "minutes topic | topic ... | off", "Change the topic on a timer", ""},
+    {"chanstats", "", "Users, ops, voices, modes and topic", ""},
+    {"about", "", "About iSekur", ""},
     {"help", "[command]", "This list", "h"},
 };
 
@@ -119,6 +151,10 @@ const std::vector<Key> KEYS = {
     {"server", "umodes", "", nullptr, false, "On connect"},
     {"server", "perform", "", nullptr, false, "On connect"},
     {"server", "autojoin", "", nullptr, false, "On connect"},
+    {"server", "hilight_words", "", nullptr, false, "Chat", "words that light up besides your nick (/hilight)"},
+    {"server", "notify", "", nullptr, false, "Chat", "nicks to tell you about (/notify)"},
+    {"server", "ignore", "", nullptr, false, "Chat", "masks ignored here (/ignore)"},
+    {"server", "mute", "", nullptr, false, "Chat", "muted tabs (/mute)"},
     {"server", "e2e_keys", "", nullptr, true, "On connect"},
 };
 static const Key* key_info(const std::string& sec, const std::string& k) {
@@ -177,6 +213,7 @@ Buffer* Core::open(Server* s, BT t, const std::string& name) {
     auto nb = std::make_unique<Buffer>();
     Buffer* b = nb.get();
     b->id = next_id++, b->type = t, b->name = name, b->srv = s;
+    if (s) for (auto& w : split(opt("server." + s->name, "mute"), ' ')) b->muted |= !w.empty() && w == irc_lower(name);
     size_t at = bufs.size();  // after its network's other tabs
     for (size_t i = 0; i < bufs.size(); i++) if (s && bufs[i]->srv == s) at = i + 1;
     bufs.insert(bufs.begin() + at, std::move(nb));
@@ -218,9 +255,15 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
         auto part = [&](size_t i) { return i < t.size() && (isalnum((unsigned char)t[i]) || strchr("_-[]{}|^", t[i])); };
         for (size_t at = t.find(n); at != std::string::npos && !l.hilight; at = t.find(n, at + 1))
             l.hilight = !(at && part(at - 1)) && !part(at + n.size());
+        if (!l.hilight) l.hilight = hilight_word(b->srv, text);
+    }
+    if (b->muted) l.hilight = false;
+    if (b->quiet && !self && (k == LK::JOIN || k == LK::PART || k == LK::QUIT || k == LK::NICK || k == LK::MODE)) {
+        auto it = b->nicks.find(irc_lower(nick));
+        if (b->quiet == 'a' || it == b->nicks.end() || time(nullptr) - it->second.spoke > 300) return;  // ponytail: a quit is printed after the nick left the list, so smart hides those
     }
     if (b != active && !self) {
-        int a = l.hilight || (talk && b->type == BT::QUERY) ? 3 : talk ? 2 : 1;
+        int a = l.hilight || (talk && b->type == BT::QUERY && !b->muted) ? 3 : talk ? 2 : 1;
         if (talk) b->unread++;
         if (a > b->activity) b->activity = a;
         b->web_dirty = true;
@@ -293,6 +336,7 @@ std::vector<std::string> Core::take(Server* s) {
         bool pong = s->sendq.front().rfind("PONG", 0) == 0;
         if (s->state == SS::CONNECTED && s->tokens < 1 && !pong) break;
         if (s->state == SS::CONNECTED && !pong) s->tokens -= 1;
+        if (s->raw_id) raw_show(s, ">> ", s->sendq.front().substr(0, s->sendq.front().size() - 2));
         out.push_back(std::move(s->sendq.front())), s->sendq.pop_front();
     }
     return out;
@@ -331,6 +375,7 @@ void Core::feed(Server* s, const char* d, size_t n) {
         std::string l = s->inbuf.substr(at, nl - at);
         at = nl + 1;
         while (!l.empty() && l.back() == '\r') l.pop_back();
+        if (s->raw_id) raw_show(s, "<< ", l);
         Msg m;
         if (!irc_parse(l, m)) continue;
         line_ts = m.tags.count("time") ? parse_server_time(m.tags["time"]) : 0;
@@ -476,6 +521,7 @@ void Core::message(Server* s, const Msg& m) {
     bool notice = m.cmd == "NOTICE", chan = !to.empty() && s->chantypes.find(to[0]) != std::string::npos;
     bool server = m.prefix.find('!') == std::string::npos && (m.prefix.find('.') != std::string::npos || m.prefix.empty());
     LK k = notice ? LK::NOTICE : LK::MSG;
+    if (ignored(s, m.prefix) && irc_lower(m.nick) != irc_lower(s->nick)) return;
     bool locked = !notice && e2e_in(s, to, m.nick, chan, text);
     if (locked) bnc_relay(s, ":" + m.prefix + " " + m.cmd + " " + m.p(0) + " :" + text, m.tags.count("time") ? m.tags.at("time") : "");  // the bouncer's clients get it opened
     // our own, said from a bouncer's other client (znc.in/self-message): in the chat it went to, as ours
@@ -497,6 +543,7 @@ void Core::message(Server* s, const Msg& m) {
     Buffer* b = server ? s->status : find(s, with);
     if (!b && !chan && !notice && bufs.size() < MAX_BUFS && irc_lower(with) != irc_lower(s->nick)) b = open(s, BT::QUERY, with);
     if (!b) b = s->status, text = chan ? to + ": " + text : text;
+    if (chan) if (auto it = b->nicks.find(irc_lower(m.nick)); it != b->nicks.end()) it->second.spoke = time(nullptr);
     next_e2e = locked;
     print(b, k, text, m.nick.empty() ? s->name : m.nick, self);
 }
@@ -535,6 +582,7 @@ void Core::numeric(Server* s, const Msg& m) {
             std::string k = m.params[i].substr(0, eq), v = eq == std::string::npos ? "" : m.params[i].substr(eq + 1);
             size_t par = v.find(')');
             if (k == "NETWORK") s->network = v;
+            else if (k == "MONITOR") s->monitor = true;
             else if (k == "CHANTYPES" && !v.empty()) s->chantypes = v;
             else if (k == "CHANMODES") s->chanmodes = v;
             else if (k == "PREFIX" && v[0] == '(' && par != std::string::npos) s->prefix_modes = v.substr(1, par - 1), s->prefix_chars = v.substr(par + 1);
@@ -542,6 +590,8 @@ void Core::numeric(Server* s, const Msg& m) {
         for (auto& x : bufs) if (x->srv == s) x->web_dirty = true;
         return;
     case 305: s->away = s->auto_away = false; break;
+    case 730: case 731: notify_seen(s, m.last(), n == 730, false); return;
+    case 303: notify_seen(s, m.last(), true, true); return;
     case 306: s->away = true; break;
     case 324:
         if (b) { std::string md = m.p(2); md.erase(std::remove(md.begin(), md.end(), '+'), md.end()); b->modes = md, changed(b); return; }
@@ -575,7 +625,8 @@ void Core::numeric(Server* s, const Msg& m) {
     case 903: send(s, "CAP END"); break;
     }
     // what's left is text: an error or a whois goes where you're looking, the rest to the network's tab
-    bool here = n >= 400 || (n >= 301 && n <= 319) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
+    if (n >= 321 && n <= 323) b = nullptr;  // /list: where you typed it, not in the channel it names
+    bool here = n >= 400 || (n >= 301 && n <= 323) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
     print(b ? b : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
 }
 
@@ -634,7 +685,14 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     Server* s = b->srv;
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
     if (given == "save") return print(b, LK::INFO, "Settings are saved as you change them");
-    if (!ci) return err("No /" + given + " in this small iSekur: /help lists what there is");
+    if (!ci) {
+        if (alias_run(b, given, args)) return;
+        if (!s) return err("No /" + given + " here: /help lists the commands; in a network's tab it goes to the server");
+        if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
+        std::string up = given;
+        for (auto& ch : up) ch = (char)toupper((unsigned char)ch);
+        return send(s, up + (args.empty() ? "" : " " + args));  // /list, /oper, /kill, /rehash...: as iSekur, to the server as typed
+    }
     std::string cmd = ci->name;
     auto usage = [&] { err("Usage: /" + cmd + " " + ci->usage); };
     auto is = [&](std::initializer_list<const char*> l) { return std::any_of(l.begin(), l.end(), [&](const char* x) { return cmd == x; }); };
@@ -818,7 +876,8 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         std::string n = word(args);
         for (auto& c : COMMANDS)
             if (n.empty() || n == c.name) print(b, LK::INFO, "\2/" + std::string(c.name) + "\2 " + c.usage + (*c.usage ? "  " : " ") + "· " + c.summary);
-    }
+        if (n.empty()) print(b, LK::INFO, "Any other /command goes to the server as typed (/list, /oper, /kill...). // sends a line that starts with /");
+    } else more_cmd(b, cmd, args);
 }
 
 void Core::server_cmd(Buffer* b, std::string args) {
