@@ -17,4 +17,7 @@ void sd_start();                            // sd.cpp
 void fetch_start();                         // fetch.cpp
 void ssh_start();                           // ssh.cpp
 extern std::string ssh_fingerprint;
+std::vector<WifiNet> wifi_scan_now();         // main.cpp; blocks a few seconds
+bool via_setup_net(int fd);                    // the socket came in on the setup network (iSekur-XXXX); QEMU: always
+std::string net_state();                       // {"ip":..,"ssid":..} as JSON, for the setup page
 void web_start(bool on);                    // web.cpp

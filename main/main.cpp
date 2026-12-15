@@ -29,6 +29,10 @@ static esp_netif_t* netif;
 // asked for by a command (any task), done by the main loop: its stack is in internal RAM, so it may write flash
 static std::atomic<bool> do_wifi{false}, do_web{false}, do_reboot{false}, do_ntp{false};
 static std::atomic<long long> wifi_retry{0};
+// the setup network: an access point of its own while there is no Wi-Fi to join
+static std::atomic<bool> sta_up{false}, ap_on{false};
+static std::atomic<long long> sta_down_at{1}, sta_up_at{0};
+static esp_netif_t* ap_netif;
 
 // ---- NVS -------------------------------------------------------------------------
 std::string kept(const char* key) {
@@ -144,7 +148,11 @@ static std::string address() {
     return esp_ip4addr_ntoa(&i.ip, b, sizeof b);
 }
 static void on_net(void*, esp_event_base_t base, int32_t id, void*) {
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) wifi_retry = core.now_ms() + 3000;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (sta_up.exchange(false) || !sta_down_at) sta_down_at = core.now_ms();
+        wifi_retry = core.now_ms() + (ap_on ? 15000 : 3000);  // each try moves the radio off the setup network's channel for a moment
+    }
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) sta_up = true, sta_down_at = 0, sta_up_at = core.now_ms();
     if (base == IP_EVENT && (id == IP_EVENT_STA_GOT_IP || id == IP_EVENT_ETH_GOT_IP)) ESP_LOGI(TAG, "address %s: ssh <user>@%s or https://%s", address().c_str(), address().c_str(), address().c_str());
 }
 static void wifi_join() {  // with the settings as they are now
@@ -153,13 +161,89 @@ static void wifi_join() {  // with the settings as they are now
         std::lock_guard<std::recursive_mutex> l(core.mu);
         n = core.cfg["wifi"]["ssid"], p = core.cfg["wifi"]["password"];
     }
-    if (n.empty()) { ESP_LOGW(TAG, "no Wi-Fi yet. Type: wifi \"network\" \"password\""); return; }
+    if (n.empty()) { ESP_LOGW(TAG, "no Wi-Fi yet. Type: wifi \"network\" \"password\", or join the setup network"); return; }
     wifi_config_t c = {};
     memcpy(c.sta.ssid, n.data(), std::min(n.size(), sizeof c.sta.ssid));
     memcpy(c.sta.password, p.data(), std::min(p.size(), sizeof c.sta.password));
     esp_wifi_disconnect();
     esp_wifi_set_config(WIFI_IF_STA, &c);
     wifi_retry = core.now_ms();
+}
+std::vector<WifiNet> wifi_scan_now() {
+    std::vector<WifiNet> v;
+#if !CONFIG_ETH_USE_OPENETH
+    static std::mutex one;
+    std::lock_guard<std::mutex> g(one);
+    bool saved;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        saved = !core.cfg["wifi"]["ssid"].empty();
+    }
+    if (!sta_up) esp_wifi_disconnect();  // a scan can't run while the station is still trying to join
+    if (esp_wifi_scan_start(nullptr, true) == ESP_OK) {
+        uint16_t n = 24;
+        std::vector<wifi_ap_record_t> r(n);
+        if (esp_wifi_scan_get_ap_records(&n, r.data()) == ESP_OK)
+            for (int i = 0; i < n; i++) v.push_back({std::string((char*)r[i].ssid, strnlen((char*)r[i].ssid, sizeof r[i].ssid)), r[i].rssi, r[i].authmode == WIFI_AUTH_OPEN});
+    }
+    if (!sta_up && saved) wifi_retry = core.now_ms() + 500;
+#endif
+    return v;
+}
+bool via_setup_net(int fd) {
+#if CONFIG_ETH_USE_OPENETH
+    (void)fd;
+    return true;  // QEMU has no access point: its network stands in
+#else
+    sockaddr_storage a;
+    socklen_t n = sizeof a;
+    esp_netif_ip_info_t i = {};
+    if (!ap_on || !ap_netif || getsockname(fd, (sockaddr*)&a, &n) || esp_netif_get_ip_info(ap_netif, &i) != ESP_OK) return false;
+    uint32_t local = 0;
+    if (a.ss_family == AF_INET) local = ((sockaddr_in*)&a)->sin_addr.s_addr;
+    else if (IN6_IS_ADDR_V4MAPPED(&((sockaddr_in6*)&a)->sin6_addr)) memcpy(&local, &((sockaddr_in6*)&a)->sin6_addr.s6_addr[12], 4);
+    return local && local == i.ip.addr;  // the address it was asked on, not the asker's: a home network may use 192.168.4.x too
+#endif
+}
+std::string net_state() {
+    std::string ssid;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        ssid = core.cfg["wifi"]["ssid"];
+    }
+    std::string ip = address();
+#if !CONFIG_ETH_USE_OPENETH
+    if (!sta_up) ip.clear();
+#endif
+    return "{\"ip\":" + json_str(ip) + ",\"ssid\":" + json_str(ssid) + "}";
+}
+static void ap_set(bool on) {
+    ap_on = on;
+    std::string msg;
+    if (!on) {
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        msg = "The setup network is closed: the board is on " + address();
+    } else {
+        if (!ap_netif) ap_netif = esp_netif_create_default_wifi_ap();
+        std::string pw;
+        {
+            std::lock_guard<std::recursive_mutex> l(core.mu);
+            pw = core.opt("wifi", "ap_password");
+        }
+        uint8_t m[6] = {};
+        esp_wifi_get_mac(WIFI_IF_AP, m);
+        wifi_config_t c = {};
+        int n = snprintf((char*)c.ap.ssid, sizeof c.ap.ssid, "iSekur-%02X%02X", m[4], m[5]);
+        c.ap.ssid_len = n, c.ap.channel = 1, c.ap.max_connection = 4;
+        c.ap.authmode = pw.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+        memcpy(c.ap.password, pw.data(), std::min(pw.size(), sizeof c.ap.password - 1));
+        esp_wifi_set_mode(WIFI_MODE_APSTA);
+        esp_wifi_set_config(WIFI_IF_AP, &c);
+        msg = "Setup network " + std::string((char*)c.ap.ssid) + (pw.empty() ? " (open)" : "") + " is up: join it and open https://192.168.4.1 (or ssh there)";
+    }
+    ESP_LOGI(TAG, "%s", msg.c_str());
+    std::lock_guard<std::recursive_mutex> l(core.mu);
+    core.print(core.home, LK::INFO, msg);
 }
 static void net_up() {
     ESP_ERROR_CHECK(esp_netif_init());
@@ -272,6 +356,22 @@ extern "C" void app_main() {
     core.reboot = [] { do_reboot = true; };
     core.ntp_apply = [] { do_ntp = true; };
     core.clock_status = clock_status;
+#if !CONFIG_ETH_USE_OPENETH
+    core.wifi_scan = [](std::function<void(const std::vector<WifiNet>&)> done) {
+        using F = std::function<void(const std::vector<WifiNet>&)>;
+        auto* d = new F(std::move(done));
+        if (!spawn([](void* a) {
+                F* d = (F*)a;
+                auto v = wifi_scan_now();
+                {
+                    std::lock_guard<std::recursive_mutex> l(core.mu);
+                    (*d)(v);
+                }
+                delete d;
+                finish();
+            }, "scan", 6144, d)) delete d;
+    };
+#endif
     core.kdf = [](const std::string& pass, const std::string& salt, std::function<void(const std::string&)> done) {  // /e2e: scrypt takes seconds and 4 MB
         struct Job { std::string pass, salt; std::function<void(const std::string&)> done; };
         auto* j = new Job{pass, salt, done};
@@ -302,20 +402,31 @@ extern "C" void app_main() {
     bool ssh = false;
     for (;;) {
         std::string conf;
-        bool login, web;
+        bool login, web, no_wifi, setup_ap;
         {
             std::lock_guard<std::recursive_mutex> l(core.mu);
             core.tick();
             if (core.save) conf = ini_write(core.cfg), core.save = false;
             login = !core.cfg["login"]["hash"].empty(), web = core.on("web", "enabled");
+            no_wifi = core.cfg["wifi"]["ssid"].empty(), setup_ap = core.on("wifi", "setup_ap");
         }
         if (!conf.empty()) keep("conf", conf);
         if (do_wifi.exchange(false)) wifi_join();
         if (long long at = wifi_retry; at && core.now_ms() >= at) wifi_retry = 0, esp_wifi_connect();
-        if (do_web.exchange(false)) {  // nothing listens before there is a login
-            if (!login) ESP_LOGW(TAG, "no login yet: SSH and the webchat wait for one. Type: login <user> <password>");
+#if !CONFIG_ETH_USE_OPENETH
+        // the setup network: while no Wi-Fi is saved, or (setup_ap) it has been gone 2 minutes; it closes 2 minutes after
+        // the board is on the Wi-Fi, so the setup page can still show where it went
+        if (long long now = core.now_ms(), down = sta_down_at; !ap_on && !sta_up && (no_wifi || (setup_ap && down && now - down > 120000))) ap_set(true), do_web = true;
+        else if (ap_on && sta_up && now - sta_up_at > 120000) ap_set(false), do_web = true;
+        bool setup = !login && ap_on;
+#else
+        bool setup = !login;  // QEMU: its network stands in for the setup one
+        (void)no_wifi, (void)setup_ap;
+#endif
+        if (do_web.exchange(false)) {  // without a login only the setup page listens, and only on the setup network
+            if (!login) ESP_LOGW(TAG, "no login yet: SSH and the webchat wait for one. Type: login <user> <password>, or use the setup network");
             else if (!ssh) ssh = true, ssh_start();
-            web_start(login && web);
+            web_start((login && web) || setup);
         }
         if (do_ntp.exchange(false)) ntp_start();
         if (do_reboot) vTaskDelay(pdMS_TO_TICKS(500)), esp_restart();

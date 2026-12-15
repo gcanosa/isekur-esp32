@@ -48,7 +48,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"logs", "", "Browse and search the logs (the webchat's window)", ""},
     {"web", "on|off", "Start or stop the webchat", ""},
     {"login", "user password", "The login for SSH and the webchat", "passwd"},
-    {"wifi", "\"network\" \"password\"", "The Wi-Fi to join", ""},
+    {"wifi", "scan | \"network\" [\"password\"]", "The Wi-Fi: alone, where the board is; scan lists the networks", ""},
     {"status", "", "The board: address, memory, uptime", ""},
     {"reboot", "", "Restart the board", ""},
     {"detach", "", "Close this terminal; iSekur stays connected (Alt+D)", "exit"},
@@ -72,6 +72,8 @@ const std::vector<Key> KEYS = {
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
+    {"wifi", "setup_ap", "on", ONOFF, false, "Wi-Fi", "the setup network (iSekur-XXXX) opens while no Wi-Fi is saved; on: also when it is lost for 2 minutes"},
+    {"wifi", "ap_password", "", nullptr, true, "Wi-Fi", "the setup network's password, 8 to 63 characters; empty: an open network"},
     {"autoaway", "enabled", "off", ONOFF, false, "Away by itself when nobody is attached"},
     {"autoaway", "idle", "0", nullptr, false, "Away by itself when nobody is attached", "minutes without a key; 0: only when nothing is attached"},
     {"autoaway", "grace", "30", nullptr, false, "Away by itself when nobody is attached", "seconds with nothing attached before going away"},
@@ -218,6 +220,26 @@ Server* Core::by_name(const std::string& name) {
     for (auto& s : servers) if (irc_lower(s->name) == irc_lower(name)) return s.get();
     return nullptr;
 }
+std::string Core::set_login(const std::string& u, const std::string& p) {
+    if (!name_ok(u)) return "A user name is letters, digits, ., - and _ (up to 32)";
+    if (p.size() < 10 || p.size() > 128) return "The password needs 10 to 128 characters";
+    if (!hash_pw) return "No login here";
+    cfg["login"]["user"] = u, cfg["login"]["hash"] = hash_pw(p), save = true;
+    if (login_changed) login_changed();
+    return "";
+}
+std::string Core::wifi_check(const std::string& n, const std::string& p) {
+    if (n.empty() || n.size() > 32) return "A network's name has 1 to 32 bytes";
+    if (!p.empty() && (p.size() < 8 || p.size() > 63)) return "A Wi-Fi password has 8 to 63 characters; an open network, none";
+    return "";
+}
+std::string Core::set_wifi(const std::string& n, const std::string& p) {
+    if (std::string e = wifi_check(n, p); !e.empty()) return e;
+    cfg["wifi"]["ssid"] = n, cfg["wifi"]["password"] = p, save = true;
+    if (wifi_apply) wifi_apply();
+    return "";
+}
+
 Server* Core::add_server(const std::string& name) {
     if (servers.size() >= MAX_SERVERS) { print(active, LK::ERROR, "At most " + std::to_string(MAX_SERVERS) + " networks fit on this board"); return nullptr; }
     auto s = std::make_shared<Server>();
@@ -716,18 +738,33 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         set(b, "web.enabled " + args);
     } else if (cmd == "login") {
         std::string u = word(args), p = word(args);
-        if (!name_ok(u) || p.empty()) return usage();
-        if (p.size() < 10) return err("The password needs at least 10 characters");
-        if (!hash_pw) return;
-        cfg["login"]["user"] = u, cfg["login"]["hash"] = hash_pw(p), save = true;
+        if (u.empty() || p.empty()) return usage();
+        if (std::string e = set_login(u, p); !e.empty()) return err(e);
         print(b, LK::INFO, "Saved: SSH and the webchat take " + u + " and that password now");
-        if (login_changed) login_changed();
     } else if (cmd == "wifi") {
         std::string n = word(args), p = word(args);
-        if (n.empty() || n.size() > 32 || (!p.empty() && (p.size() < 8 || p.size() > 63))) return usage();
-        cfg["wifi"]["ssid"] = n, cfg["wifi"]["password"] = p, save = true;
-        print(b, LK::INFO, "Saved: joining " + n);
-        if (wifi_apply) wifi_apply();
+        if (n.empty()) {
+            print(b, LK::INFO, split(board_status ? board_status() : "", '\n')[0]);
+            return print(b, LK::INFO, "/wifi scan lists the networks; /wifi \"network\" \"password\" joins one");
+        }
+        if (n == "scan" && p.empty()) {
+            if (!wifi_scan) return err("No Wi-Fi here");
+            print(b, LK::INFO, "Looking for networks...");
+            long long id = b->id;
+            return wifi_scan([this, id](const std::vector<WifiNet>& l) {
+                Buffer* x = by_id(id) ? by_id(id) : home;
+                std::map<std::string, WifiNet> best;  // a network on several access points: the strongest
+                for (auto& w : l) if (!w.ssid.empty() && (!best.count(w.ssid) || best[w.ssid].rssi < w.rssi)) best[w.ssid] = w;
+                std::vector<WifiNet> v;
+                for (auto& [k, w] : best) v.push_back(w);
+                std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.rssi > b.rssi; });
+                if (v.empty()) return print(x, LK::INFO, "No networks found");
+                for (auto& w : v) print(x, LK::INFO, std::to_string(w.rssi) + " dBm  " + (w.open ? "open    " : "password") + "  " + w.ssid);
+                print(x, LK::INFO, "/wifi \"network\" \"password\" joins one");
+            });
+        }
+        if (std::string e = set_wifi(n, p); !e.empty()) return err(e);
+        print(b, LK::INFO, "Saved: joining " + n + ". /wifi shows how it went");
     } else if (cmd == "status") {
         for (auto& l : split(board_status ? board_status() : "", '\n')) if (!l.empty()) print(b, LK::INFO, l);
         for (auto& x : servers) print(b, LK::INFO, x->name + ": " + (x->state == SS::CONNECTED ? "connected as " + x->nick + ", lag " + std::to_string(x->lag_ms) + " ms" : x->want ? "connecting" : "disconnected"));
@@ -831,6 +868,7 @@ void Core::set(Buffer* b, std::string args) {
     if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
     if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return err(k + " is an hour, as 21:00");
     if (sec == "general" && k == "log" && v == "on" && log_dir.empty()) return err("No SD card: logs go only to one" + std::string(opt("sd", "pins").empty() ? ". Its pins first: /set sd.pins clk,mosi,miso,cs" : ""));
+    if (sec == "wifi" && k == "ap_password" && !v.empty() && (v.size() < 8 || v.size() > 63)) return err("8 to 63 characters, or empty for an open network");
     if (sec == "dropzone" && k == "service" && !v.empty())
         for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox") return err("service is one or more of: litterbox uguu catbox");
     if (k == "pins" && !v.empty()) {

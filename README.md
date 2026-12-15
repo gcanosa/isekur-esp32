@@ -31,7 +31,9 @@ To update a board that already runs it and keep its settings (`new-board.bin` er
 
 There is no default user or password: you set them here. Running `login` again changes them.
 
-On the serial console (UART0, the port labelled UART or COM):
+**With a phone or laptop:** the board opens its own Wi-Fi, `iSekur-XXXX` (open), while it has none to join. Join it and open https://192.168.4.1 (accept the certificate warning): the page asks for your login and lists the networks the board sees. Save, and it shows the board's new address. The setup network closes 2 minutes after the board is on your Wi-Fi.
+
+**Or on the serial console** (UART0, the port labelled UART or COM):
 
     wifi "my network" "its password"
     login <user> <password>           # you choose both; 10 characters or more; for SSH and the webchat
@@ -42,6 +44,8 @@ SSH and the webchat don't listen until there is a login. Then, from any of the t
     /server irc.example.org 6697 -tls -name example -nick <nick>
     /join #channel
     /theme dracula
+
+Later, from any console: `/wifi` says where the board is, `/wifi scan` lists the networks, `/wifi "network" "password"` moves it. If its Wi-Fi is gone for 2 minutes the setup network opens again (`/set wifi.setup_ap off` stops that; then only a board with no Wi-Fi saved opens it), where SSH and the webchat ask for the login as usual. `/set wifi.ap_password` gives the setup network a password.
 
 `/help` lists the commands, `/set` the settings. `/detach` leaves SSH; the client stays connected.
 

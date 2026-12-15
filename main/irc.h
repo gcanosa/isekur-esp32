@@ -125,6 +125,7 @@ std::string tz_rule(const std::string& zone);  // Europe/Berlin, Berlin or a POS
 struct Plugin { const char *name, *desc; };      // iSekur's plugins that are built in here: /plugin
 extern const std::vector<Plugin> PLUGINS;
 int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 4 mode set, 5 kicked, 6 topic changed; -1 none
+struct WifiNet { std::string ssid; int rssi = 0; bool open = false; };
 struct Upload { int buf = 0; std::string name, data, services, expire; std::string url = {}, err = {}, host = {}; };  // dropzone: a file to a host; url or err come back
 bool scrypt(const std::string& pass, const std::string& salt, uint32_t N, uint32_t r, uint32_t p, std::string& out, size_t len);  // e2e.cpp
 std::string e2e_key(const std::string& pass, const std::string& salt);
@@ -149,6 +150,10 @@ struct Core {
     std::function<std::string(const std::string&)> hash_pw;
     std::function<std::string()> board_status;
     std::function<void()> wifi_apply, web_apply, login_changed, reboot, ntp_apply;
+    std::function<void(std::function<void(const std::vector<WifiNet>&)>)> wifi_scan;  // the board scans, then done(list) under mu
+    std::string set_login(const std::string& user, const std::string& pass);  // "" or what is wrong
+    std::string set_wifi(const std::string& ssid, const std::string& pass);
+    static std::string wifi_check(const std::string& ssid, const std::string& pass);
     std::function<std::string()> clock_status;  // where the time came from
     std::function<long long()> now_ms;
     std::function<void(const Fetch&)> fetch;  // gets url, then calls fetched()

@@ -222,6 +222,27 @@ int main(int, char** argv) {
     t.input("\x1b" "e", 2), assert(has(t.render(), "a2 (u@h) has joined"));
     t.input("\x1b" "e", 2), c.exec(c.home, "/plugin disable eventshidemgr"), assert(!has(c.web_buf(b, false), "\"ef\":"));
 
+    // /wifi and /login: the console's and the setup page's checks
+    {
+        int applied = 0;
+        c.wifi_apply = [&] { applied++; };
+        c.hash_pw = [](const std::string& p) { return "h:" + p; };
+        c.exec(c.home, "/wifi \"My Net\" short"), assert(c.home->lines.back().kind == LK::ERROR && !applied);
+        c.exec(c.home, "/wifi \"My Net\" \"long enough\""), assert(applied == 1 && c.cfg["wifi"]["ssid"] == "My Net" && c.cfg["wifi"]["password"] == "long enough");
+        c.exec(c.home, "/wifi open-cafe"), assert(applied == 2 && c.cfg["wifi"]["password"].empty());
+        assert(c.set_wifi(std::string(33, 'x'), "") != "" && c.set_login("a b", "0123456789") != "" && c.set_login("me", "short") != "");
+        assert(c.set_login("me.2", "0123456789") == "" && c.cfg["login"]["hash"] == "h:0123456789");
+        c.exec(c.home, "/wifi scan"), assert(c.home->lines.back().kind == LK::ERROR);  // no scanner
+        std::function<void(const std::vector<WifiNet>&)> done;
+        c.wifi_scan = [&](std::function<void(const std::vector<WifiNet>&)> d) { done = d; };
+        c.exec(b, "/wifi scan");
+        done({{"far", -80, false}, {"home", -70, false}, {"", -30, true}, {"home", -40, false}, {"cafe", -60, true}});
+        size_t n = b->lines.size();
+        assert(has(b->lines[n - 4].text, "-40 dBm  password  home") && has(b->lines[n - 3].text, "-60 dBm  open      cafe") && has(b->lines[n - 2].text, "far"));
+        c.exec(c.home, "/set wifi.ap_password 1234"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.wifi_scan = nullptr, c.wifi_apply = nullptr, c.cfg.erase("login");
+    }
+
     // dropzone
     std::vector<Upload> ups;
     c.upload = [&](Upload&& u) { ups.push_back(std::move(u)); };

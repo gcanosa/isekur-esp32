@@ -85,7 +85,78 @@ static esp_err_t answer(httpd_req_t* r, const char* status, const char* type, co
 }
 static esp_err_t answer(httpd_req_t* r, const char* status, const std::string& json) { return answer(r, status, "application/json", json.data(), json.size()); }
 
+static const char SETUP_PAGE[] = R"(<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iSekur setup</title>
+<style>body{font:16px system-ui,sans-serif;background:#0e0f17;color:#ddd;max-width:26em;margin:2em auto;padding:0 1em}h1{font-size:1.4em}label{display:block;margin:.9em 0 .2em}
+input,select,button{width:100%;box-sizing:border-box;padding:.55em;font:inherit;border-radius:6px;border:1px solid #444;background:#1a1b26;color:#eee}button{margin-top:1.4em;background:#3d59a1;border:0}
+small{color:#999}#msg{margin-top:1.2em;white-space:pre-line}.err{color:#f7768e}a{color:#7aa2f7}</style></head><body>
+<h1>iSekur setup</h1><form id="f">
+<label>Your user name, for SSH and the webchat</label><input name="user" required maxlength="32" pattern="[A-Za-z0-9._\-]+" autocomplete="username">
+<label>Its password <small>(10 characters or more)</small></label><input name="pass" type="password" required minlength="10" maxlength="128" autocomplete="new-password">
+<label>Wi-Fi network <small><a href="#" id="rescan">look again</a></small></label><select id="nets"><option value="">Looking...</option></select>
+<input name="ssid" id="ssid" placeholder="its name" maxlength="32" style="margin-top:.4em;display:none">
+<label>Wi-Fi password <small>(none for an open network)</small></label><input name="wpass" type="password" maxlength="63" autocomplete="off">
+<button>Save</button></form><div id="msg"></div>
+<script>
+const $=s=>document.querySelector(s),nets=$('#nets'),ssid=$('#ssid'),msg=$('#msg');
+function scan(){nets.innerHTML='<option value="">Looking...</option>';fetch('/scan').then(r=>r.json()).then(l=>{nets.innerHTML='';
+ for(const n of l){const o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+'  ('+n.rssi+' dBm'+(n.open?', open':'')+')';nets.append(o)}
+ const o=document.createElement('option');o.value='\u0001';o.textContent='Another network...';nets.append(o);pick()}).catch(()=>{nets.innerHTML='<option value="\u0001">Type its name</option>';pick()})}
+function pick(){const other=nets.value=='\u0001';ssid.style.display=other?'':'none';if(!other)ssid.value=nets.value}
+nets.onchange=pick;$('#rescan').onclick=e=>{e.preventDefault();scan()};scan();
+$('#f').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));msg.className='';msg.textContent='Saving...';
+ const r=await fetch('/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).catch(()=>({error:'The board did not answer'}));
+ if(r.error){msg.className='err';msg.textContent=r.error;return}
+ e.target.style.display='none';if(!d.ssid){msg.textContent='Saved. Reloading...';setTimeout(()=>location.reload(),1500);return}
+ msg.textContent='Saved. Joining '+d.ssid+'...';const t0=Date.now();
+ const poll=()=>fetch('/setup').then(r=>r.json()).then(s=>{if(s.ip){msg.innerHTML='';msg.append('On '+s.ssid+' at '+s.ip+'.\nWebchat: ');const a=document.createElement('a');a.href='https://'+s.ip;a.textContent=a.href;msg.append(a,'\nSSH: ssh '+d.user+'@'+s.ip+'\n\nGo back to your own network now; this one closes in 2 minutes.');return}
+  if(Date.now()-t0>45000)msg.textContent='Not on '+d.ssid+' yet: is the password right? It keeps trying; reload this page to change it.';setTimeout(poll,2000)}).catch(()=>setTimeout(poll,2000));poll()};
+</script></body></html>)";
+static bool no_login() {
+    std::lock_guard<std::recursive_mutex> l(core.mu);
+    return core.cfg["login"]["hash"].empty();
+}
+// before there is a login: a page to choose it and the Wi-Fi, only to whoever is on the setup network (iSekur-XXXX)
+static bool setup_ok(httpd_req_t* r) { return no_login() && via_setup_net(httpd_req_to_sockfd(r)); }
+static esp_err_t get_scan(httpd_req_t* r) {
+    if (!setup_ok(r)) return answer(r, "403 Forbidden", "[]");
+    std::string o = "[";
+    for (auto& w : wifi_scan_now()) if (!w.ssid.empty()) o += (o.size() > 1 ? "," : "") + std::string("{\"ssid\":") + json_str(w.ssid) + ",\"rssi\":" + std::to_string(w.rssi) + ",\"open\":" + (w.open ? "true" : "false") + "}";
+    return answer(r, "200 OK", o + "]");
+}
+static esp_err_t get_setup(httpd_req_t* r) {  // where the board went: the page asks after the login is set, so no_login() may be over
+    if (!via_setup_net(httpd_req_to_sockfd(r))) return answer(r, "403 Forbidden", "{}");
+    return answer(r, "200 OK", net_state());
+}
+static esp_err_t post_setup(httpd_req_t* r) {
+    if (!same_origin(r)) return answer(r, "403 Forbidden", "{\"error\":\"Not from this page\"}");
+    if (!setup_ok(r)) return answer(r, "403 Forbidden", "{\"error\":\"The login is set already: log in, then /wifi\"}");
+    if (r->content_len > 1024) return ESP_FAIL;
+    std::string body(r->content_len, '\0');
+    for (size_t at = 0; at < body.size();) {
+        int n = httpd_req_recv(r, &body[at], body.size() - at);
+        if (n <= 0) return ESP_FAIL;
+        at += n;
+    }
+    auto m = json_flat(body);
+    std::string e;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        if (!core.cfg["login"]["hash"].empty()) e = "The login is set already";
+        else if (!m["ssid"].empty()) e = Core::wifi_check(m["ssid"], m["wpass"]);
+        if (e.empty()) e = core.set_login(m["user"], m["pass"]);
+        if (e.empty() && !m["ssid"].empty()) e = core.set_wifi(m["ssid"], m["wpass"]);
+        if (e.empty()) core.print(core.home, LK::INFO, "The setup page set the login (" + m["user"] + ")" + (m["ssid"].empty() ? "" : " and the Wi-Fi (" + m["ssid"] + ")"));
+    }
+    ESP_LOGI(TAG, "setup: %s", e.empty() ? "saved" : e.c_str());
+    return answer(r, e.empty() ? "200 OK" : "400 Bad Request", e.empty() ? "{\"ok\":true}" : "{\"error\":" + json_str(e) + "}");
+}
+
 static esp_err_t get_page(httpd_req_t* r) {
+    if (no_login()) {
+        static const char NO[] = "No login yet: set it on the serial console, or from the setup network (iSekur-XXXX)";
+        if (!via_setup_net(httpd_req_to_sockfd(r))) return answer(r, "403 Forbidden", "text/plain", NO, sizeof NO - 1);
+        return answer(r, "200 OK", "text/html; charset=utf-8", SETUP_PAGE, sizeof SETUP_PAGE - 1);
+    }
     httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
     return answer(r, "200 OK", "text/html; charset=utf-8", page_start, page_end - page_start);
 }
@@ -265,7 +336,7 @@ void web_start(bool on) {
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
     c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
-    c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 14, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 18, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
     c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
     // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
     c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;
@@ -281,5 +352,6 @@ void web_start(bool on) {
     add("/", HTTP_GET, get_page), add("/favicon.ico", HTTP_GET, get_favicon), add("/favicon-32.png", HTTP_GET, get_favicon);
     add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_icon), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
     add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message), add("/upload", HTTP_POST, post_upload);
+    add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
     ESP_LOGI(TAG, "webchat on port 443");
 }
