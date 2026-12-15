@@ -8,7 +8,7 @@
 // what /keys set takes: the terminal's actions, and the webchat's own (font_*, find_tab)
 static const char* ACTS[] = {"next_tab", "prev_tab", "next_active", "mark_all_read", "next_server", "prev_server", "find_tab", "other_pane", "close_tab",
                              "scroll_up", "scroll_down", "toggle_nicklist", "toggle_topic", "toggle_tabs", "toggle_mouse", "toggle_events",
-                             "font_smaller", "font_bigger", "copy_input", "keys", "lock", "detach"};
+                             "font_smaller", "font_bigger", "copy_input", "color_palette", "keys", "lock", "detach"};
 static bool act_known(const std::string& a) {
     for (auto* x : ACTS) if (a == x) return true;
     for (int i = 1; i <= 10; i++) if (a == "tab_" + std::to_string(i)) return true;
@@ -108,7 +108,7 @@ void Core::keys_cmd(Buffer* b, std::string args) {
                       {"next_server", "next server or console tab"}, {"prev_server", "previous server or console tab"}, {"other_pane", "the other /split pane"}, {"close_tab", "close the tab"}}},
             {"View", {{"scroll_up", "scroll up half a page"}, {"scroll_down", "scroll down half a page"}, {"toggle_nicklist", "show or hide the nick list"},
                       {"toggle_topic", "show or hide the topic"}, {"toggle_tabs", "show or hide the tab list"}, {"toggle_mouse", "mouse on / off"},
-                      {"toggle_events", "every join and part on its own line"}, {"copy_input", "copy the line"}, {"keys", "this list"}}},
+                      {"toggle_events", "every join and part on its own line"}, {"copy_input", "copy the line"}, {"color_palette", "colors, bold, underline (also Ctrl+C)"}, {"keys", "this list"}}},
             {"Session", {{"lock", "lock the console and the webchat now (/lock)"}, {"detach", "leave; iSekur stays connected (/detach)"}}}};
         std::map<std::string, std::string> by;  // action -> its keys
         for (auto& [sp, act] : keymap()) by[act] += (by[act].empty() ? "" : " / ") + key_label(sp);
@@ -130,7 +130,7 @@ void Core::keys_cmd(Buffer* b, std::string args) {
         print(b, LK::INFO, "Typing");
         for (auto* l : {"Enter: send · Tab: complete · Up / Down: what you typed before · Home / End, Ctrl+E: start, end of the line",
                         "Ctrl+U / Ctrl+K: delete to the start, the end · Alt+Backspace: the word before",
-                        "Ctrl+B Ctrl+C Ctrl+O: bold, color, reset · Ctrl+V Ctrl+] Ctrl+_: reverse, italic, underline",
+                        "Ctrl+C: colors, bold, underline (a palette; Esc closes it) · Ctrl+B Ctrl+O: bold, reset · Ctrl+V Ctrl+] Ctrl+_: reverse, italic, underline",
                         "The mouse: a click on a tab, the wheel scrolls; /set general.mouse off gives it back to the terminal"})
             print(b, LK::INFO, std::string("  ") + l);
         return print(b, LK::INFO, "Change one: /keys set|add <action> <key> (C-b, M-Right, F5; C-b>d for two keys) · /keys default <action>");

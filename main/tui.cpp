@@ -5,6 +5,7 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 static std::string clean(const std::string& s) {  // one line without control characters: nothing typed or received reaches the terminal as an escape
     std::string o;
@@ -446,15 +447,18 @@ std::string Tui::render() {
     for (size_t i = from; !asked && i < line.size(); i++) if ((unsigned char)line[i] < 0x20) utf8_put(vis, 0x2400 + (unsigned char)line[i]); else vis += line[i];
     put(px, h - 1, w, asked ? std::string(std::min(dots, std::max(0, w - px - 1)), '*') : vis, in);
     int cx = std::min(w - 1, px + (asked ? dots : width(from, cur))), cy = h - 1;
-    if (!dlg && !asked) {  // live suggestions while a command, or /set's setting, is being typed: Tab completes
-        auto sg = suggest();
-        Style ss = over(T.get("status"), def), sh = over(T.get("status_hi"), ss);
+    if (!dlg && !asked) {  // live suggestions while a command, or /set's setting, is being typed: Up/Down pick, Enter or Tab take
+        auto sg = browsing() ? decltype(suggest()){} : suggest();
+        if (sugg_sel >= (int)sg.size()) sugg_sel = -1;
         for (size_t i = 0; i < sg.size() && (int)i < h - 4; i++) {
             int y = h - 3 - (int)(sg.size() - 1 - i);
+            Style ss = over(T.get("status"), def), sh = over(T.get("status_hi"), ss);
+            if ((int)i == sugg_sel) ss.attr |= A_REV, sh.attr |= A_REV;
             fill(x0, y, x1, ss);
             put(put(x0 + 1, y, x1, sg[i].first, sh) + 2, y, x1, sg[i].second, ss);
         }
     }
+    if (!dlg && !asked && pal_on()) draw_pal(h - 1);  // Ctrl+C's palette
     if (dlg) draw_dialog(cx, cy);
     if (dlg && !editing) return pre + "\x1b[?25l" + flush(full);
 
@@ -517,7 +521,9 @@ void Tui::input(const char* d, size_t n) {
             key(cp);
         }
     }
-    if (dlg && esc == "\x1b") esc.clear(), dialog("\x1b");  // ponytail: a lone Esc at the end of what came is the key, not the start of a sequence
+    // ponytail: a lone Esc at the end of what came is the key, not the start of a sequence
+    if (dlg && esc == "\x1b") esc.clear(), dialog("\x1b");
+    else if (esc == "\x1b" && pal_on()) esc.clear(), pal_key(0x1b);  // the same for Ctrl+C's palette
     if (line != was && c.active == at) c.typed(at, line);  // +typing
     seen = ~c.ver;  // draw the input line again
 }
@@ -549,7 +555,8 @@ void Tui::sequence(const std::string& s) {
     if (s.rfind("[<", 0) == 0) {  // a mouse report: [<button;x;yM (pressed) or m (let go), x and y from 1
         int bt = 0, x = 0, y = 0;
         if (dlg || paste || sscanf(s.c_str() + 2, "%d;%d;%d", &bt, &x, &y) != 3 || s.back() != 'M') return;
-        if (bt == 64) scroll(-1);
+        if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + 38 && y - 1 >= pal.y0 && y - 1 < pal.y0 + 7) pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
+        else if (bt == 64) scroll(-1);
         else if (bt == 65) scroll(1);
         else if (bt == 0 && pane[2] && x - 1 >= pane[0] && x - 1 < pane[2] && y - 1 >= pane[1] && y - 1 < pane[3]) swap_panes();
         else if (bt == 0 && y == 2 && !top_tabs.empty()) { for (auto& t : top_tabs) if (x - 1 >= t[0] && x - 1 < t[1] && t[2] < (int)c.bufs.size()) c.select(c.bufs[t[2]].get()); }
@@ -557,12 +564,22 @@ void Tui::sequence(const std::string& s) {
         return;
     }
     if (dlg && s != "[200~" && s != "[201~") return dialog("\x1b" + s);
+    if (s != "[A" && s != "OA" && s != "[B" && s != "OB") sugg_sel = -1;
     if (s == "[200~") paste = true;
     else if (s == "[201~") paste = false;
     else if (paste) return;
+    else if (s.size() == 2 && (s[0] == '[' || s[0] == 'O') && s[1] >= 'A' && s[1] <= 'D' && pal_on()) {  // arrows pick in the palette
+        static const uint32_t AR[] = {PAL_UP, PAL_DOWN, PAL_RIGHT, PAL_LEFT};
+        pal_key(AR[s[1] - 'A']);
+    }
     else if (bound(spec_of(s))) return;
     else if (s == "\x7f" || s == "\b") { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); }  // Alt+Backspace: the word before
-    else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // history
+    else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // the suggestion list's while it shows, else history
+        if (auto sg = browsing() ? decltype(suggest()){} : suggest(); !sg.empty()) {
+            int n = (int)sg.size();
+            sugg_sel = s[1] == 'A' ? (sugg_sel < 0 ? n - 1 : sugg_sel - 1) : std::min(sugg_sel + 1, n - 1);  // above the first: none
+            return;
+        }
         size_t to = s[1] == 'A' ? std::min(hist_at + 1, hist.size()) : hist_at ? hist_at - 1 : 0;
         if (to == hist_at) return;
         if (!hist_at) ret = line;
@@ -645,7 +662,8 @@ bool Tui::action(const std::string& a) {
         size_t chars = 0;
         for (unsigned char ch : line) chars += (ch & 0xc0) != 0x80;
         osc = "\x1b]52;c;" + b64(line) + "\a", flash = "Copied " + std::to_string(chars) + (chars == 1 ? " character" : " characters");
-    } else if (a == "scroll_up" || a == "scroll_down") scroll(a == "scroll_up" ? -1 : 1);
+    } else if (a == "color_palette") pal_open();
+    else if (a == "scroll_up" || a == "scroll_down") scroll(a == "scroll_up" ? -1 : 1);
     else if (a == "toggle_nicklist") nicklist = !nicklist;
     else if (a == "toggle_topic") topicbar = !topicbar;
     else if (a == "toggle_tabs") tabbar = !tabbar;
@@ -674,6 +692,8 @@ void Tui::key(uint32_t k) {
         return;
     }
     if (k != 9) comp.clear();
+    if (sugg_sel >= 0 && !paste && chord.empty() && (k == '\r' || k == '\n' || k == 9)) return sugg_take();
+    sugg_sel = -1;
     if (!chord.empty() && !paste) {  // the second of two keys: a letter, or Ctrl and one
         std::string sp;
         if (k >= 1 && k <= 26) sp = std::string("C-") + (char)('a' + k - 1);
@@ -689,6 +709,7 @@ void Tui::key(uint32_t k) {
         return;
     }
     if (paste && k == 9) k = ' ';
+    if (!paste && pal_on() && pal_key(k)) return;  // Ctrl+C's palette: arrows, Tab, Ctrl+B _ ], Enter, Esc
     if (k >= 0x20 && k != 0x7f && !(k >= 0x80 && k <= 0x9f)) {
         std::string s;
         utf8_put(s, k);
@@ -704,13 +725,13 @@ void Tui::key(uint32_t k) {
     case 5: cur = line.size(); break;   // Ctrl+E
     case 11: line.erase(cur); break;    // Ctrl+K
     case 21: line.erase(0, cur), cur = 0; break;  // Ctrl+U
-    case 3:  // Ctrl+C: the color code; on an empty line, what it isn't
+    case 3:  // Ctrl+C: the color code and its palette (Esc takes it back out); on an empty line, also what it isn't
         if (line.empty()) {
-            const std::string hint = "Ctrl+C is the color key while typing: Ctrl+U clears the line; Ctrl+Z, Alt+D or /detach close this terminal (iSekur stays connected)";
+            const std::string hint = "Ctrl+C is the color key (Esc closes its palette): Ctrl+U clears the line; Ctrl+Z, Alt+D or /detach close this terminal (iSekur stays connected)";
             if (c.active->lines.empty() || c.active->lines.back().text != hint) c.print(c.active, LK::INFO, hint);
-            break;
         }
-        [[fallthrough]];
+        pal_open();
+        break;
     case 2: case 15: case 22: case 0x1d: case 0x1f:  // bold, reset, reverse, italic, underline
         if (line.size() < 2000) line.insert(cur++, 1, (char)k);
         break;
@@ -772,6 +793,17 @@ std::vector<std::pair<std::string, std::string>> Tui::suggest() const {
     }
     if (out.size() == 1 && irc_lower(out[0].first.substr(0, out[0].first.find(' '))) == trim(l)) out.clear();  // typed in full already
     return out;
+}
+
+bool Tui::browsing() const { return hist_at && hist_at <= hist.size() && line == hist[hist.size() - hist_at]; }
+
+// the highlighted suggestion into the line: its first word ("/join", "general.nick"), and a space for what follows
+void Tui::sugg_take() {
+    auto sg = suggest();
+    int i = std::exchange(sugg_sel, -1);
+    if (i < 0 || i >= (int)sg.size()) return;
+    size_t from = line.find(' ') == std::string::npos ? 0 : 5;  // a command, or "/set "'s setting
+    line = line.substr(0, from) + sg[i].first.substr(0, sg[i].first.find(' ')) + " ", cur = line.size();
 }
 
 void Tui::complete() {
@@ -903,4 +935,158 @@ void Tui::draw_dialog(int& cx, int& cy) {
                                : (ks.empty() || !*ks[sel]->help ? "" : std::string(ks[sel]->help) + " · ") + "Enter change · Del default · Esc back";
     put(x0 + 2, y, x1 - 2, help, dim);
     if (!said.empty()) put(x0 + 2, y + 1, x1 - 2, said[0] == '!' ? said.substr(1) : said, said[0] == '!' ? err : box);
+}
+
+// ---- Ctrl+C: the color palette over the input line, as iSekur's ----------------------------
+//   ┌ Color ─────────────────────────────┐
+//   │  Text  Background           Sample │   Tab or a click: which one the colors set
+//   │  00  01  02  03 [04] 05  06  07    │   the 16 colors every client shows
+//   │  08  09  10  11  12  13  14  15    │
+//   │  B  U  I   text red · bg none      │   bold, underline, italic: on in reverse
+//   │  ←→↑↓ Tab · C-b C-_ C-] · ⏎ · Esc  │
+static const char* const PAL_NAMES[16] = {"white", "black", "navy", "green", "red", "maroon", "purple", "orange",
+                                          "yellow", "lime", "teal", "cyan", "blue", "pink", "grey", "silver"};
+static bool pal_digit(char c) { return c >= '0' && c <= '9'; }
+static int pal_ink(int bg) { return bg == 0 || bg == 8 || bg == 9 || bg == 11 || bg == 15 ? 1 : 0; }  // a background needs a color: black or white on it
+static const int PAL_W = 38, PAL_H = 7;
+
+size_t Tui::pal_code() const {
+    if (!cur) return std::string::npos;
+    size_t s = line.rfind('\x03', cur - 1);
+    if (s == std::string::npos || cur - s > 6) return std::string::npos;
+    size_t j = s + 1, d = 0;
+    while (j < cur && d < 2 && pal_digit(line[j])) j++, d++;
+    if (j < cur && line[j] == ',') {
+        j++, d = 0;
+        while (j < cur && d < 2 && pal_digit(line[j])) j++, d++;
+    }
+    return j == cur ? s : std::string::npos;
+}
+
+bool Tui::pal_on() {
+    if (!pal.open) return false;
+    size_t s = pal_code();
+    if (s == std::string::npos) { pal.open = false; return false; }
+    std::string d = line.substr(s + 1, cur - s - 1);
+    if (d != pal.seen) {  // digits typed: the highlight follows them (99 and the other extended colors: none of the 16)
+        pal.seen = d;
+        size_t comma = d.find(',');
+        auto num = [](const std::string& t) { return t.empty() ? -1 : atoi(t.c_str()) < 16 ? atoi(t.c_str()) : -1; };
+        pal.fg = num(d.substr(0, comma));
+        if (comma != std::string::npos) pal.bg = num(d.substr(comma + 1)), pal.on_bg = true;
+    }
+    return true;
+}
+
+void Tui::pal_open() {
+    if (line.size() >= 2000) return;
+    pal = Pal{};
+    line.insert(cur++, 1, '\x03');
+    pal.open = true;
+}
+
+// Enter: the styles and the color into the code; nothing picked is Esc
+void Tui::pal_put() {
+    size_t s = pal_code();
+    if (s == std::string::npos) return;
+    pal.open = false;
+    if (pal.fg < 0 && pal.bg < 0 && !pal.b && !pal.u && !pal.i) {  // a line that was only the code is empty again; a lone code typed into a line stays
+        if (line == "\x03") line.clear(), cur = 0;
+        return;
+    }
+    size_t j = s + 1, d = 0;  // the code's digits, typed past the cursor too
+    while (j < line.size() && d < 2 && pal_digit(line[j])) j++, d++;
+    if (j + 1 < line.size() && line[j] == ',' && pal_digit(line[j + 1])) {
+        j++, d = 0;
+        while (j < line.size() && d < 2 && pal_digit(line[j])) j++, d++;
+    }
+    std::string rep = std::string(pal.b ? "\x02" : "") + (pal.u ? "\x1f" : "") + (pal.i ? "\x1d" : "");
+    if (pal.fg >= 0 || pal.bg >= 0) {
+        char cc[12];
+        int fg = pal.fg >= 0 ? pal.fg : pal_ink(pal.bg);
+        snprintf(cc, sizeof cc, pal.bg >= 0 ? "\x03%02d,%02d" : "\x03%02d", fg, pal.bg);
+        rep += cc;
+    }
+    size_t at = s + rep.size();
+    if (pal.fg >= 0 && pal.bg < 0 && j + 1 < line.size() && line[j] == ',' && pal_digit(line[j + 1])) rep += "\x02\x02";  // ",5" after it isn't a background
+    line.replace(s, j - s, rep);
+    cur = at;
+}
+
+bool Tui::pal_key(uint32_t k) {
+    int& v = pal.on_bg ? pal.bg : pal.fg;
+    if (k == 0x1b || k == 3) {
+        if (pal.on_bg && k == 0x1b) { pal.on_bg = false, pal.bg = -1; return true; }  // back to the text color
+        pal.fg = pal.bg = -1, pal.b = pal.u = pal.i = false;
+        pal_put();
+        return true;
+    }
+    if (k == PAL_LEFT) v = v < 0 ? 0 : (v + 15) % 16;
+    else if (k == PAL_RIGHT) v = v < 0 ? 0 : (v + 1) % 16;
+    else if (k == PAL_UP || k == PAL_DOWN) v = v < 0 ? 0 : (v + 8) % 16;
+    else if (k == 9) pal.on_bg = !pal.on_bg;
+    else if (k == '\r' || k == '\n') pal_put();
+    // the formatting keys turn bold, underline, italic on and off (plain b u i can't be: a word starting with one is text)
+    else if (k == 2) pal.b = !pal.b;
+    else if (k == 0x1f) pal.u = !pal.u;
+    else if (k == 0x1d) pal.i = !pal.i;
+    else {
+        // typing the text right away: what was picked goes in first
+        bool picked = pal.b || pal.u || pal.i || pal.fg >= 0 || pal.bg >= 0;
+        if (picked && k >= 0x20 && k < PAL_LEFT && k != 0x7f && !(k < 0x80 && (pal_digit((char)k) || k == ','))) pal_put();
+        return false;
+    }
+    return true;
+}
+
+void Tui::draw_pal(int y) {
+    const Theme& T = c.theme;
+    Style def = T.get("default"), bs = over(T.get("status"), def), hs = over(T.get("status_hi"), bs), ls = over(T.get("nicklist_border"), bs), dim = bs;
+    ls.bg = bs.bg, dim.attr |= A_DIM, hs.attr |= A_BOLD;
+    int x0 = 0, y0 = y - PAL_H, x1 = x0 + PAL_W;
+    if (y0 < 0 || w < PAL_W) { pal.x0 = -1; return; }
+    pal.x0 = x0, pal.y0 = y0;
+    for (int yy = y0; yy < y0 + PAL_H; yy++) fill(x0, yy, x1, bs), put(x0, yy, x1, "│", ls), put(x1 - 1, yy, x1, "│", ls);
+    for (int xx = x0; xx < x1; xx++) put(xx, y0, x1, "─", ls), put(xx, y0 + PAL_H - 1, x1, "─", ls);
+    put(x0, y0, x1, "┌", ls), put(x1 - 1, y0, x1, "┐", ls), put(x0, y0 + PAL_H - 1, x1, "└", ls), put(x1 - 1, y0 + PAL_H - 1, x1, "┘", ls);
+    put(x0 + 2, y0, x1, " Color ", hs);
+    Style mo = hs;
+    mo.attr |= A_REV;
+    int mx = put(x0 + 2, y0 + 1, x1 - 1, " Text ", pal.on_bg ? dim : mo);
+    put(mx + 1, y0 + 1, x1 - 1, " Background ", pal.on_bg ? mo : dim);
+    {  // the sample: the pick as it will look
+        std::string code = std::string(pal.b ? "\x02" : "") + (pal.u ? "\x1f" : "") + (pal.i ? "\x1d" : "");
+        if (pal.fg >= 0 || pal.bg >= 0) {
+            char cc[12];
+            snprintf(cc, sizeof cc, pal.bg >= 0 ? "\x03%02d,%02d" : "\x03%02d", pal.fg >= 0 ? pal.fg : pal_ink(pal.bg), pal.bg);
+            code += cc;
+        }
+        put(x1 - 10, y0 + 1, x1 - 1, code + " Sample ", def);
+    }
+    int mark = pal.on_bg ? pal.bg : pal.fg;
+    for (int n = 0; n < 16; n++) {  // each one in its own color, the number readable on it
+        bool light = n == 0 || n == 7 || n == 8 || n == 9 || n == 10 || n == 11 || n == 14 || n == 15;
+        char lab[24];
+        snprintf(lab, sizeof lab, n == mark ? "\x02\x03%s,%02d[%02d]" : "\x03%s,%02d %02d ", light ? "01" : "00", n, n);
+        put(x0 + 2 + (n % 8) * 4, y0 + 2 + n / 8, x1 - 1, lab, bs);
+    }
+    const char* tg[3] = {" B ", " U ", " I "};
+    bool on[3] = {pal.b, pal.u, pal.i};
+    for (int j = 0; j < 3; j++) put(x0 + 2 + j * 3, y0 + 4, x1 - 1, tg[j], on[j] ? mo : hs);
+    auto nm = [](int v) { return v < 0 ? std::string("none") : std::string(PAL_NAMES[v]); };
+    put(x0 + 13, y0 + 4, x1 - 1, "text " + nm(pal.fg) + " · bg " + nm(pal.bg), dim);
+    put(x0 + 2, y0 + 5, x1 - 1, "←→↑↓ Tab · C-b C-_ C-] · ⏎ · Esc", dim);
+}
+
+// a click on a color puts it (with Tab's background, if one was picked); on Text | Background switches; on B U I toggles
+void Tui::pal_mouse(int x, int y) {
+    int r = y - pal.y0, cx = x - pal.x0 - 2;
+    if (r == 1 && cx >= 0 && cx < 19) pal.on_bg = cx >= 7;
+    else if ((r == 2 || r == 3) && cx >= 0 && cx < 32) {
+        (pal.on_bg ? pal.bg : pal.fg) = (r - 2) * 8 + cx / 4;
+        pal_put();
+    } else if (r == 4 && cx >= 0 && cx < 9) {
+        bool* t[3] = {&pal.b, &pal.u, &pal.i};
+        *t[cx / 3] = !*t[cx / 3];
+    }
 }

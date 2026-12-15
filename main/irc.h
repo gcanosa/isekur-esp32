@@ -502,6 +502,9 @@ private:
     void enter_key();
     void complete();
     std::vector<std::pair<std::string, std::string>> suggest() const;
+    int sugg_sel = -1;      // Up/Down's highlight in that list, -1 none; Enter or Tab puts it in the line
+    bool browsing() const;  // the line is the history entry Up/Down brought back, unedited: no list then (Up/Down are history's)
+    void sugg_take();
     bool mouse = false;              // reports on, as sent to the terminal
     int tabs_w = 0, tabs_from = 0, tabs_x = 0;  // the side tab list as drawn: its width, the first row shown, its first column
     std::vector<std::array<int, 3>> top_tabs;  // tab_bar_position top: each tab's columns (from, to) and its place in bufs
@@ -536,4 +539,20 @@ private:
     void dialog(const std::string& k);
     void run(const std::string& cmd);
     void draw_dialog(int& cx, int& cy);
+    // Ctrl+C's palette over the input line, as iSekur's: shows while the cursor is in the color code it put there
+    // (\x03, \x03NN, \x03NN,BB). fg/bg -1: none; b/u/i go before the code. ponytail: no input-line selection to wrap here
+    struct Pal {
+        bool open = false, on_bg = false, b = false, u = false, i = false;
+        int fg = -1, bg = -1, x0 = -1, y0 = 0;
+        std::string seen;  // the code's digits as last read: typed ones move the highlight
+    };
+    Pal pal;
+    size_t pal_code() const;    // where the \x03 the cursor is in the code of is, npos if none
+    bool pal_on();              // shows (closed when the cursor left its code)
+    void pal_open();
+    void pal_put();             // the pick into the line
+    bool pal_key(uint32_t k);   // false: not its key. Arrows come as PAL_LEFT..PAL_DOWN
+    void pal_mouse(int x, int y);
+    void draw_pal(int y);       // above row y
+    enum : uint32_t { PAL_LEFT = 0x110000, PAL_RIGHT, PAL_UP, PAL_DOWN };
 };

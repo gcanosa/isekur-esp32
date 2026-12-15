@@ -830,6 +830,26 @@ int main(int, char** argv) {
             clock += 3000, o = ty.render(), assert(!has(o, "▌"));
         }
         c.exec(b, "/typing"), assert(!c.on("general", "typing_effect") && b->quiet == 0 && c.find(s, "#jf")->quiet == 's');
+        {  // Ctrl+C's palette: arrows pick the text color, Tab the background, Ctrl+B bold, Enter puts it; Esc takes a lone code back out
+            Tui pl(c);
+            c.select(b), pl.resize(100, 30);
+            pl.input("x\x03", 2), assert(has(pl.render(), " Color "));
+            for (int i = 0; i < 4; i++) pl.input("\x1b[C", 3);  // none, then 00..03: green
+            pl.input("\t", 1), pl.input("\x1b[C", 3), pl.input("\x02", 1), pl.resize(100, 30), assert(has(pl.render(), "text green · bg white"));  // resize: drawn whole
+            pl.input("\rhi", 3), pl.resize(100, 30);
+            std::string o = pl.render();
+            assert(!has(o, " Color ") && has(o, "x␂␃03,00hi"));
+            Tui p2(c);
+            p2.resize(100, 30), p2.input("\x03", 1), p2.input("\x1b", 1), assert(!has(p2.render(), " Color ") && !has(p2.render(), "␃"));
+            p2.input("\x03" "4", 2), p2.resize(100, 30), assert(has(p2.render(), "text red"));  // typed digits move the highlight
+            // the suggestion list: Down highlights, Tab takes it; a line brought back from history has none, Up goes on through history
+            Tui sg(c);
+            c.select(c.home), sg.resize(100, 30);
+            sg.input("/jo", 3), sg.input("\x1b[B", 3), sg.input("\t", 1), sg.resize(100, 30), assert(has(sg.render(), "/join    "));  // the line, the cursor after its space
+            sg.input("\x15/zzold\r/se\r", 12);  // /se: /set, /server... would list
+            sg.input("\x1b[A", 3), sg.input("\x1b[A", 3), sg.resize(100, 30), assert(has(sg.render(), "/zzold"));
+            c.select(b);
+        }
         feed(":carol!u@h PRIVMSG #auto :plain\r\n"), assert(!b->lines.back().typed_at);
         // /fold: the network's tabs out of the list
         c.exec(b, "/fold"), assert(s->status->collapsed && c.active == s->status && has(c.web_buf(s->status, false), "\"fold\":1"));
@@ -1000,7 +1020,7 @@ int main(int, char** argv) {
         c.exec(c.home, "/set send_typing off"), c.select(b), t.render(), c.take(s);
         in("\x1b[200~one\r\ntwo\r\x1b[201~"), in("\r");
         assert(all(c.take(s)) == "PRIVMSG #auto :one\r\nPRIVMSG #auto :two\r\n");
-        c.exec(c.home, "/set paste_confirm 1"), c.select(b);
+        clock += 10000, c.take(s), c.exec(c.home, "/set paste_confirm 1"), c.select(b);  // flood control: tokens back
         in("\x1b[200~a\nb\nc\x1b[201~\r"), assert(has(t.render(), "Send 3 lines") && c.take(s).empty());
         in("n"), assert(c.take(s).empty() && has(t.render(), "a\u2424b\u2424c")), in("\r"), assert(has(t.render(), "Send 3 lines"));
         in("y"), assert(all(c.take(s)) == "PRIVMSG #auto :a\r\nPRIVMSG #auto :b\r\nPRIVMSG #auto :c\r\n");
