@@ -72,6 +72,8 @@ const std::vector<Key> KEYS = {
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
+    {"web", "port", "443", nullptr, false, "Webchat", "the webchat's port (https); it moves at once"},
+    {"ssh", "port", "22", nullptr, false, "SSH", "SSH's port; it moves at the next restart (/reboot)"},
     {"wifi", "setup_ap", "on", ONOFF, false, "Wi-Fi", "the setup network (iSekur-XXXX) opens while no Wi-Fi is saved; on: also when it is lost for 2 minutes"},
     {"wifi", "ap_password", "", nullptr, true, "Wi-Fi", "the setup network's password, 8 to 63 characters; empty: an open network"},
     {"autoaway", "enabled", "off", ONOFF, false, "Away by itself when nobody is attached"},
@@ -871,6 +873,10 @@ void Core::set(Buffer* b, std::string args) {
     if (sec == "wifi" && k == "ap_password" && !v.empty() && (v.size() < 8 || v.size() > 63)) return err("8 to 63 characters, or empty for an open network");
     if (sec == "dropzone" && k == "service" && !v.empty())
         for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox") return err("service is one or more of: litterbox uguu catbox");
+    if (k == "port" && (sec == "web" || sec == "ssh")) {
+        if (!number(v, 1, 65535)) return err("A port is 1 to 65535");
+        if (v == opt(sec == "web" ? "ssh" : "web", "port")) return err("SSH and the webchat need different ports");
+    }
     if (k == "pins" && !v.empty()) {
         auto p = split(v, ',');
         std::set<long> seen;

@@ -154,8 +154,13 @@ void ssh_start() {
     bool no = false;
     ssh_bind_options_set(b, SSH_BIND_OPTIONS_PROCESS_CONFIG, &no);
     ssh_bind_options_set(b, SSH_BIND_OPTIONS_BINDADDR, "0.0.0.0");
-    ssh_bind_options_set(b, SSH_BIND_OPTIONS_BINDPORT_STR, "22");
+    std::string port;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        port = core.opt("ssh", "port");
+    }
+    ssh_bind_options_set(b, SSH_BIND_OPTIONS_BINDPORT_STR, port.c_str());
     if (ssh_bind_options_set(b, SSH_BIND_OPTIONS_IMPORT_KEY_STR, key.c_str()) != SSH_OK || ssh_bind_listen(b) != SSH_OK) { ESP_LOGE(TAG, "%s", ssh_get_error(b)); return; }
-    ESP_LOGI(TAG, "listening on port 22, host key %s", ssh_fingerprint.c_str());
+    ESP_LOGI(TAG, "listening on port %s, host key %s", port.c_str(), ssh_fingerprint.c_str());
     spawn(listen_task, "sshd", 16384, b);
 }

@@ -45,7 +45,7 @@ SSH and the webchat don't listen until there is a login. Then, from any of the t
     /join #channel
     /theme dracula
 
-Later, from any console: `/wifi` says where the board is, `/wifi scan` lists the networks, `/wifi "network" "password"` moves it. If its Wi-Fi is gone for 2 minutes the setup network opens again (`/set wifi.setup_ap off` stops that; then only a board with no Wi-Fi saved opens it), where SSH and the webchat ask for the login as usual. `/set wifi.ap_password` gives the setup network a password.
+Later, from any console: `/wifi` says where the board is, `/wifi scan` lists the networks, `/wifi "network" "password"` moves it. If its Wi-Fi is gone for 2 minutes the setup network opens again (`/set wifi.setup_ap off` stops that; then only a board with no Wi-Fi saved opens it), where SSH and the webchat ask for the login as usual. `/set wifi.ap_password` gives the setup network a password. Ports: `/set web.port 8443` moves the webchat at once, `/set ssh.port 2222` moves SSH at the next `/reboot`. `/login user password` changes the login. There is no default login, on purpose: a published default would open every board on its network that nobody set up.
 
 `/help` lists the commands, `/set` the settings. `/detach` leaves SSH; the client stays connected.
 

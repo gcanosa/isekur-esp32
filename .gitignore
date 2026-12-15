@@ -6,3 +6,4 @@ sdkconfig.old
 __pycache__/
 .DS_Store
 *.log
+.codegraph/

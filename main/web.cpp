@@ -330,13 +330,21 @@ void web_start(bool on) {
         if (h) ESP_LOGI(TAG, "stopped");
         return;
     }
-    if (server) return;
+    static int port = 0;
+    int want;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        want = atoi(core.opt("web", "port").c_str());
+    }
+    if (server && port == want) return;
+    if (server) web_start(false);  // web.port changed: the listener moves
+    port = want;
     static std::string crt, key;
     if (!certificate(crt, key)) { ESP_LOGE(TAG, "no certificate"); return; }
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
     c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
-    c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 18, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 18, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
     c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
     // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
     c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;
@@ -353,5 +361,5 @@ void web_start(bool on) {
     add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_icon), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
     add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message), add("/upload", HTTP_POST, post_upload);
     add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
-    ESP_LOGI(TAG, "webchat on port 443");
+    ESP_LOGI(TAG, "webchat on port %d", port);
 }

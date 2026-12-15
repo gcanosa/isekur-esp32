@@ -225,10 +225,10 @@ static void ap_set(bool on) {
         msg = "The setup network is closed: the board is on " + address();
     } else {
         if (!ap_netif) ap_netif = esp_netif_create_default_wifi_ap();
-        std::string pw;
+        std::string pw, port;
         {
             std::lock_guard<std::recursive_mutex> l(core.mu);
-            pw = core.opt("wifi", "ap_password");
+            pw = core.opt("wifi", "ap_password"), port = core.opt("web", "port");
         }
         uint8_t m[6] = {};
         esp_wifi_get_mac(WIFI_IF_AP, m);
@@ -239,7 +239,7 @@ static void ap_set(bool on) {
         memcpy(c.ap.password, pw.data(), std::min(pw.size(), sizeof c.ap.password - 1));
         esp_wifi_set_mode(WIFI_MODE_APSTA);
         esp_wifi_set_config(WIFI_IF_AP, &c);
-        msg = "Setup network " + std::string((char*)c.ap.ssid) + (pw.empty() ? " (open)" : "") + " is up: join it and open https://192.168.4.1 (or ssh there)";
+        msg = "Setup network " + std::string((char*)c.ap.ssid) + (pw.empty() ? " (open)" : "") + " is up: join it and open https://192.168.4.1" + (port == "443" ? "" : ":" + port) + " (or ssh there)";
     }
     ESP_LOGI(TAG, "%s", msg.c_str());
     std::lock_guard<std::recursive_mutex> l(core.mu);
