@@ -13,6 +13,7 @@ bool spawn(void (*f)(void*), const char* name, size_t stack, void* arg);  // a t
 void finish();
 
 void net_start(std::shared_ptr<Server> s);  // net.cpp
+void sd_start();                            // sd.cpp
 void fetch_start();                         // fetch.cpp
 void ssh_start();                           // ssh.cpp
 extern std::string ssh_fingerprint;

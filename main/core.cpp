@@ -43,6 +43,8 @@ const std::vector<CmdInfo> COMMANDS = {
     {"screensaver", "[matrix|particles|stars]", "Start a screensaver; any key ends it", ""},
     {"twilight", "[preview | off [minutes] | auto | 1000..6500]", "Warmer colors at night", ""},
     {"plugin", "[name [args]] | enable|disable name | set name key [value]", "Autoaway, previews, screensaver, twilight: on, off, their settings", "plugins"},
+    {"log", "[on|off]", "Log channels and private chats to the SD card", ""},
+    {"logs", "", "Browse and search the logs (the webchat's window)", ""},
     {"web", "on|off", "Start or stop the webchat", ""},
     {"login", "user password", "The login for SSH and the webchat", "passwd"},
     {"wifi", "\"network\" \"password\"", "The Wi-Fi to join", ""},
@@ -65,6 +67,8 @@ const std::vector<Key> KEYS = {
     {"general", "timezone", "UTC", nullptr, false, "Look", "a city as Europe/Berlin or Berlin, or a POSIX rule"},
     {"general", "scrollback", "300", nullptr, false, "Look"},
     {"general", "ntp_server", "pool.ntp.org", nullptr, false, "Board"},
+    {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
+    {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
     {"autoaway", "enabled", "off", ONOFF, false, "Away by itself when nobody is attached"},
     {"autoaway", "idle", "0", nullptr, false, "Away by itself when nobody is attached", "minutes without a key; 0: only when nothing is attached"},
@@ -182,6 +186,7 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
     }
     l.id = next_line++;
     if ((k == LK::MSG || k == LK::ACTION) && b->srv && b->type != BT::STATUS && on("preview", "enabled")) preview(b, l);
+    log_line(b, l);
     b->lines.push_back(std::move(l)), b->added++;
     size_t max = std::clamp(atoi(opt("general", "scrollback").c_str()), 50, 1000);
     while (b->lines.size() > max) b->lines.pop_front();
@@ -647,6 +652,12 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         if (!k.empty() && (" random " + std::string(ci->usage)).find(k) == std::string::npos) return usage();
         if (!saver_start(k.empty() ? opt("screensaver", "saver") : k)) err("No terminal or webchat attached to show it on");
     } else if (cmd == "plugin" || cmd == "plugins") plugin_cmd(b, args);
+    else if (cmd == "log") {
+        if (args == "on" || args == "off") return set(b, "general.log " + args);
+        if (!args.empty()) return usage();
+        std::string card = sd_status ? sd_status() : log_dir.empty() ? "" : log_dir;
+        print(b, LK::INFO, "Logging is " + std::string(on("general", "log") ? "on" : "off") + ". " + (card.empty() ? "No SD card" + std::string(opt("sd", "pins").empty() ? ": set its pins with /set sd.pins" : "") : card));
+    } else if (cmd == "logs") print(b, LK::INFO, log_dir.empty() ? "No SD card, so no logs" : "The logs: the webchat's Logs window, or the card's logs folder on a computer (iSekur's /logs reads it)");
     else if (cmd == "twilight") {
         std::string r = twilight_cmd(args);
         print(b, r[0] == '!' ? LK::ERROR : LK::INFO, r[0] == '!' ? r.substr(1) : r);
@@ -755,6 +766,13 @@ void Core::set(Buffer* b, std::string args) {
     double la, lo;
     if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return err("location is latitude,longitude, as 52.52,13.40");
     if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return err(k + " is an hour, as 21:00");
+    if (sec == "general" && k == "log" && v == "on" && log_dir.empty()) return err("No SD card: logs go only to one" + std::string(opt("sd", "pins").empty() ? ". Its pins first: /set sd.pins clk,mosi,miso,cs" : ""));
+    if (k == "pins" && !v.empty()) {
+        auto p = split(v, ',');
+        std::set<long> seen;
+        for (auto& x : p) if (number(trim(x), 0, 48)) seen.insert(atol(trim(x).c_str()));
+        if ((p.size() != 3 && p.size() != 4) || seen.size() != p.size()) return err("pins is clk,mosi,miso,cs for an SPI module or clk,cmd,d0 for the SD bus: GPIO numbers 0 to 48, all different");
+    }
     if (k == "timezone" && !v.empty() && tz_rule(v).empty()) return err("No timezone " + v + ": a city as Europe/Berlin or Berlin, or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3");
     if (k == "ntp_server" && v.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) return err("That isn't a host name");
     if (clear) cfg[sec].erase(k);
@@ -762,6 +780,8 @@ void Core::set(Buffer* b, std::string args) {
     save = true, ver++;
     if (k == "timezone") setenv("TZ", tz_rule(opt(sec, k)).c_str(), 1), tzset();
     if (k == "ntp_server" && ntp_apply) ntp_apply();
+    if (k == "pins" && sd_apply) sd_apply();
+    if (k == "log" && cast) cast(web_theme());
     if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback")) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));

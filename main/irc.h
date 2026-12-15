@@ -121,6 +121,8 @@ int parse_hhmm(const std::string& s);
 std::string tz_rule(const std::string& zone);  // Europe/Berlin, Berlin or a POSIX rule as CET-1CEST,M3.5.0,M10.5.0/3: the rule; "" if none
 struct Plugin { const char *name, *desc; };      // iSekur's plugins that are built in here: /plugin
 extern const std::vector<Plugin> PLUGINS;
+struct LogFile { std::string net, name, day, path; long long size = 0; };
+std::vector<Line> log_read(const std::string& path, bool* cut);
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
 
 struct Core {
@@ -168,6 +170,17 @@ struct Core {
     Panel panel(const std::string& plugin);
     std::string plugins_json(Buffer* b);
     bool clock_ok = false;      // the time came (NTP)
+    // logs.cpp: only to an SD card
+    std::string log_dir;                          // "" without a card
+    std::map<std::string, std::string> log_q;     // file -> lines, written once a second
+    std::function<void()> sd_apply;               // sd.pins changed
+    std::function<std::string()> sd_status;
+    void log_line(Buffer* b, const Line& l);
+    void log_flush();
+    void card_in(const std::string& dir);
+    void card_gone(const std::string& why);
+    std::vector<LogFile> log_files() const;
+    std::vector<std::string> web_logs(const std::string& t, std::map<std::string, std::string>& m, Buffer* b);
     long long clock_base = 0;   // before that: time() - uptime
 
     void init(const Ini& c);

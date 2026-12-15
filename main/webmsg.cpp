@@ -45,7 +45,7 @@ std::string Core::web_order() {
 }
 std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":\"\",\"fsize\":" + json_str(theme.lay("font_size", "")) +
-                    ",\"tsa\":\"\",\"tsh\":\"\",\"tree\":\"\",\"treew\":\"\",\"ah\":\"\",\"ub\":\"on\",\"logs\":0,\"zen\":null,\"tint\":";
+                    ",\"tsa\":\"\",\"tsh\":\"\",\"tree\":\"\",\"treew\":\"\",\"ah\":\"\",\"ub\":\"on\",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     if (tinted()) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,1]", tint[0], tint[1], tint[2]);
     o += std::string(tj) + ",\"el\":{";
@@ -142,6 +142,7 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     else if (t == "about") return {"{\"t\":\"about\",\"lines\":[" + json_str("\2iSekur\2 " ISEKUR_VERSION) + "," + json_str("The small one, on an ESP32-S3") + "," + json_str("https://github.com/gcanosa/iSekur") + "],\"typed\":[]}"};
     else if (t == "emoji") return {"{\"t\":\"emoji\",\"list\":[]}"};
     else if (t == "plugins") return {plugins_json(b)};
+    else if (t == "logs" || t == "logread" || t == "logfind" || t == "logrm") return web_logs(t, m, b);
     else if (t == "menu") {
         std::string n = m["nick"], o;
         auto item = [&](const char* l, const std::string& cmd) { o += std::string(o.empty() ? "" : ",") + "[" + json_str(l) + "," + json_str(cmd) + "]"; };

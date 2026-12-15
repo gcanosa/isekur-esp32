@@ -218,6 +218,7 @@ static std::string status() {
     o += "\nUp " + std::to_string(up / 1440) + "d " + std::to_string(up / 60 % 24) + "h " + std::to_string(up % 60) + "m";
     o += "\nFree memory: " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB internal (lowest " + std::to_string(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024) + "), " +
          std::to_string(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + " KB PSRAM";
+    if (std::string sd = core.sd_status(); !sd.empty()) o += "\n" + sd;
     return o + "\n" + clock_status() + "\nSSH host key: " + ssh_fingerprint;
 }
 
@@ -279,6 +280,7 @@ extern "C" void app_main() {
         setenv("TZ", tz_rule(core.opt("general", "timezone")).c_str(), 1), tzset();
     }
     console();
+    sd_start();
     do_web = do_ntp = true;
     bool ssh = false;
     for (;;) {

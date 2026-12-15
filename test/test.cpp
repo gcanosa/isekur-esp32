@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <unistd.h>
 
 static std::string all(const std::vector<std::string>& v) { std::string o; for (auto& s : v) o += s; return o; }
 static bool has(const std::string& s, const std::string& x) { return s.find(x) != std::string::npos; }
@@ -201,6 +202,39 @@ int main(int, char** argv) {
         p.input("/plugin enable autoaway\r", 24), assert(c.on("autoaway", "enabled") && has(p.render(), "autoaway"));
         p.input("\x03", 1), p.render(), c.exec(c.home, "/plugin disable autoaway");
     }
+    // logs: only with a card
+    c.exec(c.home, "/log on"), assert(c.home->lines.back().kind == LK::ERROR && !c.on("general", "log"));
+    for (const char* x : {"/set sd.pins 1,2", "/set sd.pins 1,2,2", "/set sd.pins 1,2,99", "/set sd.pins a,b,c"}) c.exec(c.home, x), assert(c.home->lines.back().kind == LK::ERROR);
+    c.exec(c.home, "/set sd.pins 39,38,40"), assert(c.opt("sd", "pins") == "39,38,40");
+    char card[] = "/tmp/isekur-sd-XXXXXX";
+    assert(mkdtemp(card));
+    std::string cdir = std::string(card) + "/logs";
+    c.card_in(cdir), c.exec(c.home, "/log on"), assert(c.on("general", "log"));
+    assert(has(c.web_theme(), "\"logs\":1"));
+    feed(":r!u@h PRIVMSG #auto :logged \x02line\x02\r\n"), feed(":r!u@h PRIVMSG me_ :a query\r\n"), feed(":z!u@h JOIN #auto\r\n");
+    clock += 1000, c.tick();
+    auto lf = c.log_files();
+    assert(lf.size() == 2 && lf[0].net == "ex" && lf[0].name == "#auto" && lf[1].name == "r");
+    {
+        std::ifstream in(lf[0].path);
+        std::string body((std::istreambuf_iterator<char>(in)), {});
+        assert(has(body, "<r> logged line\n") && has(body, "-!- z ") && !has(body, "\x02"));
+    }
+    std::string lj = all(c.web_input("{\"t\":\"logread\",\"buf\":1,\"net\":\"ex\",\"name\":\"#auto\",\"day\":\"" + lf[0].day + "\"}"));
+    assert(has(lj, "\"x\":\"logged line\"") && has(lj, "\"k\":\"join\""));
+    std::string fj = all(c.web_input("{\"t\":\"logfind\",\"buf\":1,\"net\":\"ex\",\"q\":\"LOGGED nick:r\"}"));
+    assert(has(fj, "logged line") && !has(fj, "a query"));
+    js << all(c.web_input("{\"t\":\"logs\",\"buf\":1}")) << "\n" << lj << "\n" << fj << "\n";
+    for (const char* x : {"{\"t\":\"logread\",\"buf\":1,\"net\":\"../..\",\"name\":\"x\",\"day\":\"1\"}", "{\"t\":\"logfind\",\"buf\":1}"}) c.web_input(x);
+    assert(has(all(c.web_input("{\"t\":\"logrm\",\"buf\":1,\"net\":\"ex\",\"name\":\"r\"}")), "\"n\":1") && c.log_files().size() == 1);
+    // the card taken out: what is waiting fails, logging stops, nothing else breaks
+    rmdir(cdir.c_str());
+    std::string gone = std::string(card) + "/nope/logs";
+    c.card_in(gone), feed(":r!u@h PRIVMSG #auto :lost\r\n"), clock += 1000, c.tick();
+    assert(c.log_dir.empty() && c.home->lines.back().kind == LK::ERROR && has(c.web_theme(), "\"logs\":0"));
+    feed(":r!u@h PRIVMSG #auto :after\r\n"), clock += 1000, c.tick();
+    remove(lf[0].path.c_str()), rmdir((cdir + "/ex").c_str()), rmdir(cdir.c_str()), rmdir(card);
+    c.exec(c.home, "/set general.log off");
     for (auto& x : web) js << x << "\n";
     js << c.web_snapshot()[0] << "\n";
     js.close();

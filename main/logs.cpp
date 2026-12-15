@@ -1,0 +1,180 @@
+// Chat logs, only to an SD card (Core::log_dir, set by the board while one is mounted). The files are iSekur's:
+// <card>/logs/<network>/<name>.YYYY-MM-DD.log, so the full client's /logs reads a card put in a computer.
+#include "irc.h"
+#include <algorithm>
+#include <cstring>
+#include <dirent.h>
+#include <sys/stat.h>
+
+static std::string mirc_strip(const std::string& s) {
+    std::string o;
+    mirc_walk(s, {}, [&](uint32_t c, const Style&) { utf8_put(o, c); });
+    return o;
+}
+static std::string safe_name(const std::string& n) {  // a name as a file name, also on FAT
+    std::string o = irc_lower(n);
+    for (auto& ch : o) if ((unsigned char)ch < 0x20 || strchr("/\\:*?\"<>|", ch)) ch = '_';
+    if (o.empty() || o[0] == '.') o.insert(0, "_");
+    return o.substr(0, 100);
+}
+static std::string log_fmt(const Line& l) {
+    std::string who = l.kind == LK::MSG ? "<" + l.nick + "> " : l.kind == LK::ACTION ? "* " + l.nick + " " : l.kind == LK::NOTICE ? "-" + l.nick + "- " : "-!- ";
+    std::string t = mirc_strip(l.text);
+    for (auto& c : t) if (c == '\n' || c == '\r') c = ' ';
+    return fmt_time(l.ts, "%Y-%m-%d %H:%M:%S") + " " + who + t + "\n";
+}
+
+void Core::log_line(Buffer* b, const Line& l) {
+    if (log_dir.empty() || !b->srv || b->type == BT::STATUS || !on("general", "log") || l.ts < 1700000000) return;  // ponytail: lines from before the clock was set aren't logged
+    std::string dir = log_dir + "/" + safe_name(b->srv->name);
+    log_q[dir + "/" + safe_name(b->name) + "." + fmt_time(l.ts, "%Y-%m-%d") + ".log"] += log_fmt(l);
+}
+void Core::log_flush() {  // once a second: each file opened once for what came
+    if (log_q.empty()) return;
+    auto q = std::move(log_q);
+    log_q.clear();
+    if (log_dir.empty()) return;
+    mkdir(log_dir.c_str(), 0700);
+    for (auto& [path, text] : q) {
+        mkdir(path.substr(0, path.rfind('/')).c_str(), 0700);
+        FILE* f = fopen(path.c_str(), "a");
+        bool ok = f && fwrite(text.data(), 1, text.size(), f) == text.size();
+        if (f && fclose(f)) ok = false;
+        if (!ok) return card_gone("The SD card took no more: logging stops until it is back (full, or taken out?)");
+    }
+}
+void Core::card_in(const std::string& dir) {
+    log_dir = dir, ver++;
+    if (on("general", "log")) print(home, LK::INFO, "SD card in: logging to it");
+    if (cast) cast(web_theme());
+}
+void Core::card_gone(const std::string& why) {
+    if (log_dir.empty()) return;
+    log_dir.clear(), log_q.clear(), ver++;
+    if (on("general", "log")) print(home, LK::ERROR, why);
+    if (cast) cast(web_theme());
+}
+
+// ---- reading them back: the webchat's Logs window -------------------------------------
+std::vector<LogFile> Core::log_files() const {
+    std::vector<LogFile> out;
+    if (log_dir.empty()) return out;
+    DIR* d = opendir(log_dir.c_str());
+    if (!d) return out;
+    while (dirent* e = readdir(d)) {
+        std::string net = e->d_name, dir = log_dir + "/" + net;
+        if (net[0] == '.') continue;
+        DIR* d2 = opendir(dir.c_str());
+        if (!d2) continue;
+        while (dirent* f = readdir(d2)) {
+            std::string n = f->d_name;  // name.YYYY-MM-DD.log
+            if (n.size() < 16 || n.compare(n.size() - 4, 4, ".log") || n[n.size() - 15] != '.') continue;
+            std::string day = n.substr(n.size() - 14, 10);
+            if (day[4] != '-' || day[7] != '-' || !std::all_of(day.begin(), day.end(), [](char c) { return isdigit((unsigned char)c) || c == '-'; })) continue;
+            struct stat st;
+            std::string path = dir + "/" + n;
+            if (stat(path.c_str(), &st) || !S_ISREG(st.st_mode)) continue;
+            out.push_back({net, n.substr(0, n.size() - 15), day, path, (long long)st.st_size});
+        }
+        closedir(d2);
+    }
+    closedir(d);
+    std::sort(out.begin(), out.end(), [](const LogFile& a, const LogFile& b) { return a.net != b.net ? a.net < b.net : a.name != b.name ? a.name < b.name : a.day > b.day; });
+    return out;
+}
+static bool parse_line(const std::string& s, Line& l) {  // one row of log_fmt back into a Line
+    tm t{};
+    if (s.size() < 21 || sscanf(s.c_str(), "%4d-%2d-%2d %2d:%2d:%2d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) != 6) return false;
+    t.tm_year -= 1900, t.tm_mon--, t.tm_isdst = -1;
+    l = Line{mktime(&t), LK::INFO, "", ""};
+    std::string r = s.substr(20);
+    size_t e;
+    if (r.rfind("-!- ", 0) == 0) {
+        l.text = r.substr(4);
+        auto has = [&](const char* x) { return l.text.find(x) != std::string::npos; };  // the event's kind, from its words
+        l.kind = has(" has joined ") || l.text.rfind("You have joined", 0) == 0 ? LK::JOIN : has(" has left ") || has(" was kicked by ") ? LK::PART : has(" has quit") ? LK::QUIT
+               : has(" is now known as ") ? LK::NICK : l.text.rfind("mode/", 0) == 0 ? LK::MODE : has(" changed the topic to") || l.text.rfind("Topic: ", 0) == 0 ? LK::TOPIC : LK::INFO;
+        if (l.kind >= LK::JOIN && l.kind <= LK::NICK) l.nick = l.text.substr(0, l.text.find(' '));
+    } else if (r[0] == '<' && (e = r.find("> ")) != std::string::npos) l.kind = LK::MSG, l.nick = r.substr(1, e - 1), l.text = r.substr(e + 2);
+    else if (r.rfind("* ", 0) == 0 && (e = r.find(' ', 2)) != std::string::npos) l.kind = LK::ACTION, l.nick = r.substr(2, e - 2), l.text = r.substr(e + 1);
+    else if (r[0] == '-' && (e = r.find("- ", 1)) != std::string::npos) l.kind = LK::NOTICE, l.nick = r.substr(1, e - 1), l.text = r.substr(e + 2);
+    else return false;
+    return true;
+}
+std::vector<Line> log_read(const std::string& path, bool* cut) {  // its last 256 KB
+    std::vector<Line> out;
+    FILE* f = fopen(path.c_str(), "r");
+    if (!f) return out;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f), from = std::max(0L, size - (256L << 10));
+    fseek(f, from, SEEK_SET);
+    std::string data((size_t)(size - from), '\0');
+    data.resize(fread(&data[0], 1, data.size(), f));
+    fclose(f);
+    size_t at = from ? std::min(data.find('\n'), data.size()) + 1 : 0;  // cut: not half a row
+    if (cut) *cut = from > 0;
+    while (at < data.size()) {
+        size_t nl = std::min(data.find('\n', at), data.size());
+        Line l;
+        if (parse_line(data.substr(at, nl - at), l)) out.push_back(l);
+        at = nl + 1;
+    }
+    return out;
+}
+
+std::vector<std::string> Core::web_logs(const std::string& t, std::map<std::string, std::string>& m, Buffer* b) {
+    auto files = log_files();
+    auto arr = [&](const std::vector<Line>& v, size_t from) { std::string o = "["; for (size_t i = from; i < v.size(); i++) o += (i > from ? "," : "") + web_line(v[i]); return o + "]"; };
+    if (t == "logs") {
+        std::string at = b->srv ? safe_name(b->srv->name) + (b->type == BT::STATUS ? "" : "\t" + safe_name(b->name)) : "";
+        std::string o = "{\"t\":\"logs\",\"on\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"lock\":0,\"at\":" + json_str(at) + ",\"files\":[";
+        for (auto& f : files) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(f.net) + "," + json_str(f.name) + "," + json_str(f.day) + "," + std::to_string(f.size) + ",0]";
+        return {o + "]}"};
+    }
+    if (t == "logread") {
+        for (auto& f : files) {
+            if (f.net != m["net"] || f.name != m["name"] || f.day != m["day"]) continue;
+            bool cut = false;
+            auto v = log_read(f.path, &cut);
+            size_t from = v.size() > 2000 ? v.size() - 2000 : 0;  // ponytail: a day's last 2000 lines; page it if wanted
+            return {"{\"t\":\"logread\",\"net\":" + json_str(f.net) + ",\"name\":" + json_str(f.name) + ",\"day\":" + json_str(f.day) + ",\"cur\":0,\"cut\":" + (cut || from ? "1" : "0") +
+                    ",\"base\":" + std::to_string(from) + ",\"lines\":" + arr(v, from) + "}"};
+        }
+        return {};
+    }
+    if (t == "logrm") {  // a day, a channel's, a network's, or (net "") all
+        log_flush();
+        int n = 0;
+        for (auto& f : files)
+            if (m["net"].empty() || (f.net == m["net"] && (m["name"].empty() || (f.name == m["name"] && (m["day"].empty() || f.day == m["day"]))))) n += !remove(f.path.c_str());
+        return {"{\"t\":\"logrm\",\"n\":" + std::to_string(n) + "}"};
+    }
+    // logfind: words anywhere (any case), nick:someone for only theirs; newest day first
+    std::vector<std::string> words;
+    std::string nick, q = m["q"];
+    for (auto& w : split(q, ' ')) {
+        std::string lw = irc_lower(w);
+        if (lw.rfind("nick:", 0) == 0 || lw.rfind("from:", 0) == 0) nick = lw.substr(5);
+        else if (!lw.empty()) words.push_back(lw);
+    }
+    std::vector<size_t> which;
+    for (size_t i = 0; i < files.size(); i++) if (files[i].net == m["net"] && (m["name"].empty() || files[i].name == m["name"])) which.push_back(i);
+    std::stable_sort(which.begin(), which.end(), [&](size_t a, size_t z) { return files[a].day > files[z].day; });
+    std::string o;
+    bool more = false;
+    size_t hits = 0, read = 0;
+    for (size_t fi : which) {
+        if (++read > 60 || more) { more = true; break; }  // ponytail: the newest 60 files; SD reads hold the lock
+        auto v = log_read(files[fi].path, nullptr);
+        for (size_t i = 0; i < v.size(); i++) {
+            Line& l = v[i];
+            if (m["ev"] == "0" && l.kind >= LK::JOIN && l.kind <= LK::MODE) continue;
+            if (!nick.empty() && irc_lower(l.nick) != nick) continue;
+            std::string hay = irc_lower(l.nick + " " + mirc_strip(l.text));
+            if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return hay.find(w) != std::string::npos; })) continue;
+            if (++hits > 500) { more = true; break; }
+            o += std::string(o.empty() ? "" : ",") + "[" + json_str(files[fi].name) + "," + json_str(files[fi].day) + ",0," + std::to_string(i) + "," + web_line(l) + "]";
+        }
+    }
+    return {"{\"t\":\"logfind\",\"q\":" + json_str(q) + ",\"more\":" + (more ? "1" : "0") + ",\"hits\":[" + o + "]}"};
+}

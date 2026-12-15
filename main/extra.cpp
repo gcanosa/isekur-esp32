@@ -353,7 +353,7 @@ void Core::extras() {
     long long now = now_ms();
     if (now - extra_at < 1000) return;
     extra_at = now;
-    autoaway(*this), twilight(*this);
+    autoaway(*this), twilight(*this), log_flush();
     if (time_t t = time(nullptr); !clock_ok && t > 1700000000) {  // the time came: lines from before it get theirs
         long long shift = (long long)t - now / 1000 - clock_base;
         clock_ok = true;

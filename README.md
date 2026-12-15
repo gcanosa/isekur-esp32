@@ -60,6 +60,15 @@ SSH and the webchat don't listen until there is a login. Then, from any of the t
 - With preview on, the board asks each linked site for its page, so that site sees your address. It only uses https, and never asks anything inside your network. The pictures load in your browser from their own site.
 - Twilight can't warm colors a theme leaves to your terminal (the `default` theme's chat text).
 
+## Logs, on an SD card
+
+Logs go only to an SD card, never the board's own flash, which would wear out and fill up. Tell the board how the card is wired, once:
+
+    /set sd.pins 12,11,13,10    # an SPI card module: clk,mosi,miso,cs
+    /set sd.pins 39,38,40       # a card slot on the SD bus: clk,cmd,d0
+
+The card must be FAT (as cards come); it is never formatted. With a card in, `/log on` logs channels and private chats to `logs/<network>/<name>.YYYY-MM-DD.log`, the files iSekur writes, so its `/logs` reads a card put in a computer. The webchat's Logs window browses and searches them. Take the card out and logging stops until it is back; `/status` shows the card.
+
 ## Good to know
 
 - The webchat's certificate is made by the board, so the browser warns the first time. Without a trusted certificate, browsers also refuse the page's service worker, which its notifications need.
