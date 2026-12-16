@@ -3,6 +3,9 @@
 #include <algorithm>
 #include "esp_https_server.h"
 #include "esp_log.h"
+#include <ctime>
+#include "mbedtls/asn1.h"
+#include "mbedtls/oid.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
@@ -13,6 +16,9 @@ static const size_t MAX_OUT = 2 << 20;
 extern const uint8_t page_start[] asm("_binary_index_html_gz_start"), page_end[] asm("_binary_index_html_gz_end");
 extern const uint8_t fav_start[] asm("_binary_favicon_32_png_start"), fav_end[] asm("_binary_favicon_32_png_end");
 extern const uint8_t icon_start[] asm("_binary_icon_192_png_start"), icon_end[] asm("_binary_icon_192_png_end");
+extern const uint8_t big_start[] asm("_binary_icon_512_png_start"), big_end[] asm("_binary_icon_512_png_end");
+extern const uint8_t mask_start[] asm("_binary_icon_maskable_512_png_start"), mask_end[] asm("_binary_icon_maskable_512_png_end");
+extern const uint8_t apple_start[] asm("_binary_apple_touch_icon_png_start"), apple_end[] asm("_binary_apple_touch_icon_png_end");
 
 // everything here under core.mu
 static httpd_handle_t server;
@@ -164,9 +170,13 @@ static esp_err_t get_page(httpd_req_t* r) {
 }
 static esp_err_t get_favicon(httpd_req_t* r) { return answer(r, "200 OK", "image/png", fav_start, fav_end - fav_start); }
 static esp_err_t get_icon(httpd_req_t* r) { return answer(r, "200 OK", "image/png", icon_start, icon_end - icon_start); }
+static esp_err_t get_big(httpd_req_t* r) { return answer(r, "200 OK", "image/png", big_start, big_end - big_start); }
+static esp_err_t get_mask(httpd_req_t* r) { return answer(r, "200 OK", "image/png", mask_start, mask_end - mask_start); }
+static esp_err_t get_apple(httpd_req_t* r) { return answer(r, "200 OK", "image/png", apple_start, apple_end - apple_start); }
 static esp_err_t get_manifest(httpd_req_t* r) {
     static const std::string j = "{\"name\":\"iSekur Webchat\",\"short_name\":\"iSekur\",\"id\":\"/\",\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\",\"background_color\":\"#000000\","
-                                 "\"theme_color\":\"#0e0f17\",\"icons\":[{\"src\":\"/icon-192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\"}]}";
+                                 "\"theme_color\":\"#0e0f17\",\"icons\":[{\"src\":\"/icon-192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\"},"
+                                 "{\"src\":\"/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\"},{\"src\":\"/icon-maskable-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"maskable\"}]}";
     return answer(r, "200 OK", "application/manifest+json", j.data(), j.size());
 }
 static esp_err_t get_sw(httpd_req_t* r) {  // notifications only, as iSekur's
@@ -395,6 +405,130 @@ bool certificate(std::string& crt, std::string& key) {
 
 std::string board_crt, board_key, new_crt, new_key;
 
+// ---- the webchat's certificate: signed by the board's own authority (CA), made once. A device that trusts the CA
+// (/web app: install isekur-ca.crt) opens https://board without a warning, so the webchat installs as an app (PWA):
+// browsers keep service workers and "Install" from untrusted origins. The bouncer keeps the self-signed one above (its fingerprint)
+std::string web_ip, web_host;  // main: what the certificate must name (the Wi-Fi's address, the hostname)
+static std::string ca_pem, leaf_ip;  // leaf_ip: the address the running certificate names
+static std::string pem_of(mbedtls_x509write_cert& w, std::vector<unsigned char>& b) { return mbedtls_x509write_crt_pem(&w, b.data(), b.size()) ? "" : (char*)b.data(); }
+static bool key_gen(mbedtls_pk_context& pk, psa_key_id_t& id) {
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1)), psa_set_key_bits(&a, 256);
+    psa_set_key_usage_flags(&a, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT), psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
+    return psa_generate_key(&a, &id) == PSA_SUCCESS && !mbedtls_pk_copy_from_psa(id, &pk);
+}
+static std::string serial_of() { std::string s = random_bytes(16); s[0] = (s[0] & 0x7f) | 1; return s; }
+static bool ca_make(std::string& crt, std::string& key) {
+    mbedtls_pk_context pk;
+    mbedtls_x509write_cert w;
+    psa_key_id_t id = 0;
+    mbedtls_pk_init(&pk), mbedtls_x509write_crt_init(&w);
+    std::vector<unsigned char> b(4096);
+    std::string serial = serial_of(), name = "CN=iSekur " + web_host + " CA,O=iSekur";
+    bool ok = key_gen(pk, id);
+    if (ok) {
+        mbedtls_x509write_crt_set_subject_key(&w, &pk), mbedtls_x509write_crt_set_issuer_key(&w, &pk);
+        mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3), mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
+        ok = !mbedtls_x509write_crt_set_subject_name(&w, name.c_str()) && !mbedtls_x509write_crt_set_issuer_name(&w, name.c_str()) &&
+             !mbedtls_x509write_crt_set_serial_raw(&w, (unsigned char*)&serial[0], serial.size()) && !mbedtls_x509write_crt_set_validity(&w, "20260101000000", "20460101000000") &&
+             !mbedtls_x509write_crt_set_basic_constraints(&w, 1, 0) && !mbedtls_x509write_crt_set_key_usage(&w, MBEDTLS_X509_KU_KEY_CERT_SIGN | MBEDTLS_X509_KU_CRL_SIGN) &&
+             !mbedtls_x509write_crt_set_subject_key_identifier(&w);
+        if (ok) crt = pem_of(w, b), ok = !crt.empty();
+        if (ok) ok = !mbedtls_pk_write_key_pem(&pk, b.data(), b.size()), key = (char*)b.data();
+    }
+    mbedtls_x509write_crt_free(&w), mbedtls_pk_free(&pk), psa_destroy_key(id);
+    return ok;
+}
+// the https certificate for ip (and 192.168.4.1, the setup network's) and the hostname: 820 days, as iOS wants at most 825
+static bool leaf_make(const std::string& ca_crt, const std::string& ca_key, const std::string& ip, std::string& crt, std::string& key) {
+    mbedtls_pk_context pk, cak;
+    mbedtls_x509_crt ca;
+    mbedtls_x509write_cert w;
+    psa_key_id_t id = 0;
+    mbedtls_pk_init(&pk), mbedtls_pk_init(&cak), mbedtls_x509_crt_init(&ca), mbedtls_x509write_crt_init(&w);
+    std::vector<unsigned char> b(4096);
+    char issuer[256] = "";
+    bool ok = !mbedtls_x509_crt_parse(&ca, (const unsigned char*)ca_crt.c_str(), ca_crt.size() + 1) &&
+              !mbedtls_pk_parse_key(&cak, (const unsigned char*)ca_key.c_str(), ca_key.size() + 1, nullptr, 0) &&
+              mbedtls_x509_dn_gets(issuer, sizeof issuer, &ca.subject) > 0 && key_gen(pk, id);
+    // the names: IPv4 as its 4 bytes, the rest as DNS names
+    std::vector<std::string> ips = {"192.168.4.1"}, names = {web_host, web_host + ".local", web_host + ".lan", web_host + ".home"};
+    if (!ip.empty() && ip != ips[0]) ips.insert(ips.begin(), ip);
+    std::vector<std::string> raw;
+    for (auto& a : ips) { unsigned x[4]; if (sscanf(a.c_str(), "%u.%u.%u.%u", &x[0], &x[1], &x[2], &x[3]) == 4) raw.push_back({(char)x[0], (char)x[1], (char)x[2], (char)x[3]}); }
+    std::vector<mbedtls_x509_san_list> san(raw.size() + names.size());
+    for (size_t i = 0; i < san.size(); i++) {
+        const std::string& v = i < raw.size() ? raw[i] : names[i - raw.size()];
+        san[i] = {};
+        san[i].node.type = i < raw.size() ? MBEDTLS_X509_SAN_IP_ADDRESS : MBEDTLS_X509_SAN_DNS_NAME;
+        san[i].node.san.unstructured_name.p = (unsigned char*)v.data(), san[i].node.san.unstructured_name.len = v.size();
+        san[i].next = i + 1 < san.size() ? &san[i + 1] : nullptr;
+    }
+    static const char srv[] = MBEDTLS_OID_SERVER_AUTH;
+    mbedtls_asn1_sequence eku = {};
+    eku.buf.tag = MBEDTLS_ASN1_OID, eku.buf.p = (unsigned char*)srv, eku.buf.len = sizeof srv - 1;
+    // from yesterday, if the clock is set (NTP); else from the start of 2026
+    time_t now = time(nullptr), from = now > 1767225600 ? now - 86400 : 1767225600, to = from + 820LL * 86400;
+    char nb[16], na[16];
+    struct tm t;
+    strftime(nb, sizeof nb, "%Y%m%d%H%M%S", gmtime_r(&from, &t)), strftime(na, sizeof na, "%Y%m%d%H%M%S", gmtime_r(&to, &t));
+    std::string serial = serial_of(), subject = "CN=" + web_host + ",O=iSekur";
+    if (ok) {
+        mbedtls_x509write_crt_set_subject_key(&w, &pk), mbedtls_x509write_crt_set_issuer_key(&w, &cak);
+        mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3), mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
+        ok = !mbedtls_x509write_crt_set_subject_name(&w, subject.c_str()) && !mbedtls_x509write_crt_set_issuer_name(&w, issuer) &&
+             !mbedtls_x509write_crt_set_serial_raw(&w, (unsigned char*)&serial[0], serial.size()) && !mbedtls_x509write_crt_set_validity(&w, nb, na) &&
+             !mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) && !mbedtls_x509write_crt_set_key_usage(&w, MBEDTLS_X509_KU_DIGITAL_SIGNATURE) &&
+             !mbedtls_x509write_crt_set_ext_key_usage(&w, &eku) && !mbedtls_x509write_crt_set_subject_alternative_name(&w, san.data()) &&
+             !mbedtls_x509write_crt_set_subject_key_identifier(&w) && !mbedtls_x509write_crt_set_authority_key_identifier(&w);
+        if (ok) crt = pem_of(w, b), ok = !crt.empty();
+        if (ok) ok = !mbedtls_pk_write_key_pem(&pk, b.data(), b.size()), key = (char*)b.data();
+    }
+    mbedtls_x509write_crt_free(&w), mbedtls_pk_free(&pk), mbedtls_pk_free(&cak), mbedtls_x509_crt_free(&ca), psa_destroy_key(id);
+    return ok;
+}
+// whether crt names ip and is good for 30 days more (when the clock knows)
+static bool leaf_fits(const std::string& crt, const std::string& ip) {
+    mbedtls_x509_crt x;
+    mbedtls_x509_crt_init(&x);
+    bool ok = !mbedtls_x509_crt_parse(&x, (const unsigned char*)crt.c_str(), crt.size() + 1) && x.ext_types & MBEDTLS_X509_EXT_SUBJECT_ALT_NAME;
+    if (ok && !ip.empty()) {
+        unsigned v[4] = {};
+        sscanf(ip.c_str(), "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]);
+        bool named = false;
+        for (const mbedtls_x509_sequence* s = &x.subject_alt_names; s && !named; s = s->next)
+            if (s->buf.len == 4 && (s->buf.tag & MBEDTLS_ASN1_TAG_VALUE_MASK) == MBEDTLS_X509_SAN_IP_ADDRESS)
+                named = s->buf.p[0] == v[0] && s->buf.p[1] == v[1] && s->buf.p[2] == v[2] && s->buf.p[3] == v[3];
+        ok = named;
+    }
+    if (ok && time(nullptr) > 1767225600) {
+        time_t soon = time(nullptr) + 30 * 86400;
+        struct tm t;
+        gmtime_r(&soon, &t);
+        mbedtls_x509_time s = {t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec};
+        ok = (x.valid_to.year != s.year ? x.valid_to.year > s.year : x.valid_to.mon != s.mon ? x.valid_to.mon > s.mon : x.valid_to.day > s.day);
+    }
+    mbedtls_x509_crt_free(&x);
+    return ok;
+}
+// the CA (made once), then the https certificate, made again when the address it names is not the board's any more
+static bool web_cert(std::string& crt, std::string& key) {
+    std::string cak = kept("web_ca_key");
+    ca_pem = kept("web_ca_crt");
+    if ((ca_pem.empty() || cak.empty()) && !(ca_make(ca_pem, cak) && keep("web_ca_crt", ca_pem) && keep("web_ca_key", cak))) return false;
+    crt = kept("web_leaf_crt"), key = kept("web_leaf_key");
+    if (crt.empty() || key.empty() || !leaf_fits(crt, web_ip)) {
+        if (!leaf_make(ca_pem, cak, web_ip, crt, key) || !keep("web_leaf_crt", crt) || !keep("web_leaf_key", key)) return false;
+        ESP_LOGI(TAG, "the webchat's certificate names %s and %s now", web_ip.empty() ? "192.168.4.1" : web_ip.c_str(), web_host.c_str());
+    }
+    leaf_ip = web_ip;
+    return true;
+}
+static esp_err_t get_ca(httpd_req_t* r) {  // public: what a device installs to trust the webchat
+    httpd_resp_set_hdr(r, "Content-Disposition", "attachment; filename=\"isekur-ca.crt\"");
+    return answer(r, "200 OK", "application/x-x509-ca-cert", ca_pem.data(), ca_pem.size());
+}
+
 // a restored certificate: used only if it reads and its key is its own (else a bad file would leave no webchat); flash from main
 bool board_cert_check(const std::string& crt, const std::string& key) {
     mbedtls_x509_crt x;
@@ -430,7 +564,9 @@ void board_cert_load() {
 static int web_port = 0;  // the port it listens on, while it does
 // port 80: everything to https, so an address typed without https:// (the setup network's, on a phone) still opens the page
 static httpd_handle_t plain;
+static esp_err_t get_ca(httpd_req_t* r);
 static esp_err_t to_https(httpd_req_t* r) {
+    if (!strcmp(r->uri, "/isekur-ca.crt")) return get_ca(r);  // over plain http too: a device fetches it before it trusts https
     char host[64] = "";
     httpd_req_get_hdr_value_str(r, "Host", host, sizeof host);
     std::string h = host;
@@ -481,15 +617,15 @@ void web_start(bool on) {
         std::lock_guard<std::recursive_mutex> l(core.mu);
         want = atoi(core.opt("web", "port").c_str());
     }
-    if (server && port == want) return;
+    if (server && port == want && leaf_ip == web_ip) return;
     if (server) web_start(false);  // web.port changed: the listener moves
     port = want;
     static std::string crt, key;
-    if (!certificate(crt, key)) { ESP_LOGE(TAG, "no certificate"); return; }
+    if (!web_cert(crt, key)) { ESP_LOGE(TAG, "no certificate"); return; }
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
     c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
-    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 22, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 26, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
     c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
     // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
     c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;
@@ -503,11 +639,11 @@ void web_start(bool on) {
         ESP_ERROR_CHECK(httpd_register_uri_handler(h, &u));
     };
     add("/", HTTP_GET, get_page), add("/favicon.ico", HTTP_GET, get_favicon), add("/favicon-32.png", HTTP_GET, get_favicon);
-    add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_icon), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
+    add("/icon-192.png", HTTP_GET, get_icon), add("/apple-touch-icon.png", HTTP_GET, get_apple), add("/icon-512.png", HTTP_GET, get_big), add("/icon-maskable-512.png", HTTP_GET, get_mask), add("/manifest.json", HTTP_GET, get_manifest), add("/sw.js", HTTP_GET, get_sw);
     add("/session", HTTP_GET, get_session), add("/login", HTTP_POST, post_login), add("/logout", HTTP_POST, post_logout), add("/ws", HTTP_GET, ws_message), add("/upload", HTTP_POST, post_upload);
     add("/backup.isebak", HTTP_GET, get_backup), add("/restore.isebak", HTTP_POST, post_restore);
     add("/update", HTTP_GET, get_update), add("/update.bin", HTTP_POST, post_update);
-    add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
+    add("/isekur-ca.crt", HTTP_GET, get_ca), add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
     plain_start(web_port != 80);
     ESP_LOGI(TAG, "webchat on port %d", port);
 }

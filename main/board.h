@@ -24,6 +24,7 @@ std::vector<WifiNet> wifi_scan_now();         // main.cpp; blocks a few seconds
 bool via_setup_net(int fd);                    // the socket came in on the setup network (iSekur-XXXX); QEMU: always
 std::string net_state();                       // {"ip":..,"ssid":..} as JSON, for the setup page
 void web_start(bool on);
+extern std::string web_ip, web_host;  // web.cpp: what the webchat's certificate names (main task sets them)
 std::string web_state();                       // "port 443, 2 browsers" while it listens, ""
 bool certificate(std::string& crt, std::string& key);  // web.cpp: the board's own, made once (writes flash: main task only)
 extern std::string board_crt, board_key;               // that one, loaded at start: TLS client certificate (server.tls_cert)

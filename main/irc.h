@@ -424,6 +424,7 @@ struct Core {
     // a line asked for (the /oper or /register password): the next one typed in that tab, from the side that asked, is it
     Buffer* ask_buf = nullptr;
     std::string ask_label, ask_title;
+    std::string board_ip, board_host;  // the board sets them: /web app says where to go
     std::vector<std::string> ask_info;
     bool ask_hidden = true, ask_web = false, from_web = false;  // from_web: what exec() runs came from a browser
     std::function<void(const std::string&)> ask_done;

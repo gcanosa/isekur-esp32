@@ -163,7 +163,7 @@ static void on_net(void*, esp_event_base_t base, int32_t id, void*) {
         if (sta_up.exchange(false) || !sta_down_at) sta_down_at = core.now_ms();
         wifi_retry = core.now_ms() + (ap_on ? 15000 : 3000);  // each try moves the radio off the setup network's channel for a moment
     }
-    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) sta_up = true, sta_down_at = 0, sta_up_at = core.now_ms();
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) sta_up = true, sta_down_at = 0, sta_up_at = core.now_ms(), do_web = true;  // a new address: the certificate names it
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED && netif) esp_netif_create_ip6_linklocal(netif);  // IPv6: link-local, then SLAAC gives the rest
     if (base == IP_EVENT && (id == IP_EVENT_STA_GOT_IP || id == IP_EVENT_ETH_GOT_IP)) ESP_LOGI(TAG, "address %s: ssh <user>@%s or https://%s", address().c_str(), address().c_str(), address().c_str());
 }
@@ -298,6 +298,7 @@ static void net_up() {
     esp_read_mac(m, ESP_MAC_WIFI_SOFTAP);
     snprintf(host, sizeof host, "isekur-%02x%02x", m[4], m[5]);  // the setup network's name: two boards don't clash
     esp_netif_set_hostname(netif, host);
+    web_host = host;
 #if !CONFIG_ETH_USE_OPENETH
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&ic));
@@ -656,6 +657,8 @@ extern "C" void app_main() {
             if (!login) ESP_LOGW(TAG, "no login yet: SSH and the webchat wait for one. Type: login <user> <password>, or use the setup network");
             else if (!ssh) ssh = true, ssh_start();
             if (web_again.exchange(false)) web_start(false);  // /web restart
+            web_ip = address();
+            { std::lock_guard<std::recursive_mutex> l(core.mu); core.board_ip = web_ip, core.board_host = web_host; }
             web_start((login && web) || setup);
         }
         if (do_ntp.exchange(false)) ntp_start();

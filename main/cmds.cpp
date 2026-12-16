@@ -713,6 +713,17 @@ void Core::serve_cmd(Buffer* b, const std::string& w, std::string args) {
         if (!web && bnc_apply) bnc_apply();
         return info(name + (want ? " starts on port " + opt(w, "port") : " stops") + (want ? "" : web ? ": the console still works, /web start brings it back" : ""));
     }
+    if (a == "app" && web) {  // the webchat as an app (PWA): the device must trust the board's CA first
+        std::string at = board_ip.empty() ? "192.168.4.1" : board_ip, port = opt("web", "port") == "443" ? "" : ":" + opt("web", "port");
+        info("\x02The webchat as an app\x02 (home screen, dock, its own window): each device trusts this board's certificate once");
+        info("1. On the device, open http://" + at + "/isekur-ca.crt (it downloads the board's CA)");
+        info("2. iPhone/iPad: Settings, Profile Downloaded, Install; then General, About, Certificate Trust Settings: turn it on");
+        info("   Android: Settings, Security, Encryption & credentials, Install a certificate, CA certificate");
+        info("   Mac: open it, Keychain Access, double-click it, Trust: Always Trust. Windows: open it, Install, Local Machine, Trusted Root");
+        info("3. Open https://" + at + port + " (or https://" + board_host + port + "): no warning now. Then Share, Add to Home Screen (iOS),");
+        info("   the menu's Install app (Android, Chrome, Edge) or File, Add to Dock (Safari on a Mac)");
+        return info("The CA is this board's only: it signs nothing else. A new address on the Wi-Fi gets a new certificate by itself");
+    }
     if (a == "restart") {
         if (!on(w, "enabled")) return print(b, LK::ERROR, name + " is off: /" + w + " start");
         drop("the bouncer restarts");

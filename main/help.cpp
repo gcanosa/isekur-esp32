@@ -158,7 +158,8 @@ static const std::vector<HelpInfo> HELP = {
     {"wifi", "Board", "Alone: the network the board is on. scan lists those around. A name and password joins one (kept). If it can't, the board opens its own "
                       "iSekur-XXXX network to set it up again (wifi.setup_ap).", "/wifi\n/wifi scan\n/wifi \"Home WiFi\" \"its password\""},
     {"web", "Board", "Alone: whether the webchat is on, its port and how many browsers are on it. stop closes it (the console goes on, with less memory and CPU in use), "
-                     "start opens it again (both kept as web.enabled), restart closes and opens it.", "/web\n/web stop\n/web start\n/web restart"},
+                     "start opens it again (both kept as web.enabled), restart closes and opens it. app: how to install the webchat as an app (a PWA) on a phone or a computer "
+                     "(the device trusts the board's certificate once).", "/web\n/web stop\n/web start\n/web restart\n/web app"},
     {"bnc", "Board", "The bouncer, for other IRC clients (HexChat, irssi, a phone app): alone, whether it listens and who is on. start and stop (kept as bnc.enabled; stop drops "
                      "the clients), restart drops them and listens again. password asks, hidden, for a password of the bouncer's own, so the board's login isn't in every IRC client; "
                      "password off goes back to the board's login. Clients log in with PASS user/network:password, TLS on bnc.port.",

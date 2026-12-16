@@ -57,7 +57,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"plugin", "[name [args]] | enable|disable name | set name key [value]", "Autoaway, previews, screensaver, twilight: on, off, their settings", "plugins"},
     {"log", "[on|off]", "Log channels and private chats to the SD card", ""},
     {"logs", "", "Browse and search the logs (the webchat's window)", ""},
-    {"web", "[status|start|stop|restart]", "The webchat: how it is, or start, stop, restart it", ""},
+    {"web", "[status|start|stop|restart|app]", "The webchat: how it is, start, stop, restart it; app: install it as an app", ""},
     {"bnc", "[status|start|stop|restart|password]", "The bouncer: who is on, start, stop, restart it, its own password", ""},
     {"login", "user password | keys [del N | clear]", "The login for SSH and the webchat; keys: SSH keys that need no password", "passwd"},
     {"wifi", "scan | \"network\" [\"password\"]", "The Wi-Fi: alone, where the board is; scan lists the networks", ""},
