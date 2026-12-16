@@ -163,7 +163,8 @@ static const std::vector<HelpInfo> HELP = {
                      "the clients), restart drops them and listens again. password asks, hidden, for a password of the bouncer's own, so the board's login isn't in every IRC client; "
                      "password off goes back to the board's login. Clients log in with PASS user/network:password, TLS on bnc.port.",
      "/bnc\n/bnc start\n/bnc password\n/bnc password off\n/bnc restart\n/bnc stop"},
-    {"login", "Board", "The user and password for SSH and the webchat (kept as a hash).", "/login admin a-long-password"},
+    {"login", "Board", "The user and password for SSH and the webchat (kept as a hash). SSH keys log in without the password: "
+                       "ssh-copy-id user@board from your computer adds yours (the password once); keys lists them.", "/login admin a-long-password\n/login keys\n/login keys del 1"},
     {"log", "Board", "Logs channels and private chats to the SD card, only while one is in (never the board's own flash).", "/log on\n/log off"},
     {"logs", "Board", "The webchat's window to browse and search the SD card's logs.", "/logs"},
     {"backup", "Board", "Settings, networks, passwords and the board's certificate in one file locked with the passphrase: to the SD card's backups folder, "

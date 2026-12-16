@@ -266,6 +266,11 @@ struct Core {
     void conf_cmd(Buffer* b, const std::string& cmd);  // /save, /reload, /checkconf
     std::function<void(std::function<void(const std::vector<WifiNet>&)>)> wifi_scan;  // the board scans, then done(list) under mu
     std::string set_login(const std::string& user, const std::string& pass);  // "" or what is wrong
+    // SSH keys that log in without the password ([login] ssh_keys: "type base64 comment" entries, commas between);
+    // ssh-copy-id adds them, /login keys lists and removes them
+    std::string ssh_key_add(const std::string& line);  // "" or why not
+    bool ssh_key_ok(const std::string& type, const std::string& b64);
+    std::vector<std::string> ssh_keys();
     std::string set_wifi(const std::string& ssid, const std::string& pass);
     static std::string wifi_check(const std::string& ssid, const std::string& pass);
     std::function<std::string()> clock_status;  // where the time came from

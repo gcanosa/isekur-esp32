@@ -293,6 +293,14 @@ int main(int, char** argv) {
         c.exec(c.home, "/wifi open-cafe"), assert(applied == 2 && c.cfg["wifi"]["password"].empty());
         assert(c.set_wifi(std::string(33, 'x'), "") != "" && c.set_login("a b", "0123456789") != "" && c.set_login("me", "short") != "");
         assert(c.set_login("me.2", "0123456789") == "" && c.cfg["login"]["hash"] == "h:0123456789");
+        // SSH keys (ssh-copy-id): kept once, checked by type and key, listed and removed with /login keys
+        std::string k1 = "AAAAC3NzaC1lZDI1NTE5AAAAIOn6dV4o1wEXAMPLEkeyEXAMPLEkeyEXAMPLEkey01";
+        assert(c.ssh_key_add("ssh-ed25519 " + k1 + " me@laptop, home") == "" && c.ssh_key_add("ssh-ed25519 " + k1 + " again") == "");
+        assert(c.ssh_keys().size() == 1 && c.ssh_key_ok("ssh-ed25519", k1) && !c.ssh_key_ok("ssh-rsa", k1) && !c.ssh_key_ok("ssh-ed25519", k1 + "x"));
+        assert(c.ssh_key_add("hello world") != "" && c.ssh_key_add("ssh-ed25519 not*base64*but*long*enough*to*pass*the*size") != "");
+        c.exec(c.home, "/login keys"), assert(has(c.home->lines[c.home->lines.size() - 2].text, "1. ssh-ed25519 ...") && has(c.home->lines[c.home->lines.size() - 2].text, "me@laptop  home"));
+        c.exec(c.home, "/login keys del 2"), assert(c.home->lines.back().kind == LK::ERROR);
+        c.exec(c.home, "/login keys del 1"), assert(c.ssh_keys().empty() && c.cfg["login"]["hash"] == "h:0123456789");
         c.exec(c.home, "/wifi scan"), assert(c.home->lines.back().kind == LK::ERROR);  // no scanner
         std::function<void(const std::vector<WifiNet>&)> done;
         c.wifi_scan = [&](std::function<void(const std::vector<WifiNet>&)> d) { done = d; };

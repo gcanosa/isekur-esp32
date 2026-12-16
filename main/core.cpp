@@ -59,7 +59,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"logs", "", "Browse and search the logs (the webchat's window)", ""},
     {"web", "[status|start|stop|restart]", "The webchat: how it is, or start, stop, restart it", ""},
     {"bnc", "[status|start|stop|restart|password]", "The bouncer: who is on, start, stop, restart it, its own password", ""},
-    {"login", "user password", "The login for SSH and the webchat", "passwd"},
+    {"login", "user password | keys [del N | clear]", "The login for SSH and the webchat; keys: SSH keys that need no password", "passwd"},
     {"wifi", "scan | \"network\" [\"password\"]", "The Wi-Fi: alone, where the board is; scan lists the networks", ""},
     {"status", "", "The board: address, memory, uptime", ""},
     {"reboot", "", "Restart the board", ""},
@@ -1168,6 +1168,29 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     }
     // ---- the board
     else if (cmd == "web" || cmd == "bnc") serve_cmd(b, cmd, args);
+    else if (cmd == "login" && (args == "keys" || args.rfind("keys ", 0) == 0)) {  // /login keys [del N | clear]
+        word(args);
+        std::string w = word(args), n = word(args);
+        auto v = ssh_keys();
+        if (w == "clear") return cfg["login"].erase("ssh_keys"), save = true, print(b, LK::INFO, "No SSH keys now: SSH asks the password again");
+        if (w == "del") {
+            size_t i = (size_t)atoi(n.c_str());
+            if (i < 1 || i > v.size()) return err("Usage: /login keys del N (N from /login keys)");
+            v.erase(v.begin() + i - 1);
+            std::string o;
+            for (auto& e : v) o += (o.empty() ? "" : ",") + e;
+            cfg["login"]["ssh_keys"] = o, save = true;
+            return print(b, LK::INFO, "Key " + n + " removed");
+        }
+        if (!w.empty()) return err("Usage: /login keys [del N | clear]");
+        if (v.empty()) return print(b, LK::INFO, "No SSH keys: from your computer, ssh-copy-id " + opt("login", "user") + "@this-board adds yours (the password once)");
+        for (size_t i = 0; i < v.size(); i++) {
+            auto f = split(v[i], ' ');
+            std::string b64 = f.size() > 1 ? f[1] : "";
+            print(b, LK::INFO, std::to_string(i + 1) + ". " + f[0] + " ..." + b64.substr(b64.size() > 12 ? b64.size() - 12 : 0) + (f.size() > 2 ? "  " + v[i].substr(f[0].size() + b64.size() + 2) : ""));
+        }
+        print(b, LK::INFO, "They log in to SSH without the password. /login keys del N removes one, /login keys clear all");
+    }
     else if (cmd == "login") {
         std::string u = word(args), p = word(args);
         if (u.empty() || p.empty()) return usage();
@@ -1504,4 +1527,28 @@ void Core::wifi_pick(Buffer* b, const std::string& v) {
     };
     if (open) return ask(b, "yes to join " + v, [go](const std::string&) { go(""); }, false, "Wi-Fi", info);
     ask(b, "password for " + v, [go](const std::string& p) { go(p); }, true, "Wi-Fi", info);
+}
+
+std::vector<std::string> Core::ssh_keys() {
+    std::vector<std::string> v;
+    for (auto& e : split(cfg["login"]["ssh_keys"], ',')) if (!trim(e).empty()) v.push_back(trim(e));
+    return v;
+}
+bool Core::ssh_key_ok(const std::string& type, const std::string& b64) {
+    for (auto& e : ssh_keys()) if (split(e, ' ').size() >= 2 && split(e, ' ')[0] == type && split(e, ' ')[1] == b64) return true;
+    return false;
+}
+std::string Core::ssh_key_add(const std::string& line) {
+    std::string l = trim(line), type = word(l), b64 = word(l), note = trim(l);
+    if (type.rfind("ssh-", 0) != 0 && type.rfind("ecdsa-", 0) != 0) return "Not an SSH public key";
+    if (b64.size() < 32 || b64.size() > 2048 || b64.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != std::string::npos) return "Not an SSH public key";
+    if (ssh_key_ok(type, b64)) return "";  // there already
+    auto v = ssh_keys();
+    if (v.size() >= 16) return "16 keys already: /login keys del N first";
+    for (auto& ch : note) if (ch == ',' || (unsigned char)ch < ' ') ch = ' ';
+    v.push_back(type + " " + b64 + (note.empty() ? "" : " " + note.substr(0, 64)));
+    std::string o;
+    for (auto& e : v) o += (o.empty() ? "" : ",") + e;
+    cfg["login"]["ssh_keys"] = o, save = true;
+    return "";
 }

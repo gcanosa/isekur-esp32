@@ -17,7 +17,8 @@ std::string ssh_fingerprint;
 struct Term {
     std::string ip, in;  // in: keys not handled yet
     int cols = 80, rows = 24, tries = 0;
-    bool authed = false, shell = false, resized = false;
+    bool authed = false, shell = false, resized = false, exec = false;
+    std::string cmd;  // an exec's command: ssh-copy-id's, or its "exit" probe
     ssh_channel ch = nullptr;
     ssh_channel_callbacks_struct ccb = {};
 };
@@ -28,6 +29,29 @@ static int on_password(ssh_session, const char* user, const char* pass, void* u)
     t->authed = login_ok(user, pass, t->ip);
     ESP_LOGI(TAG, "login %s from %s", t->authed ? "accepted" : "refused", t->ip.c_str());
     return t->authed ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;
+}
+// a key from /login keys (ssh-copy-id put it there), for the login's user: no password
+static int on_pubkey(ssh_session, const char* user, ssh_key k, char state, void* u) {
+    Term* t = (Term*)u;
+    char* b64 = nullptr;
+    if (ssh_pki_export_pubkey_base64(k, &b64) != SSH_OK) return SSH_AUTH_DENIED;
+    std::string type = ssh_key_type_to_char(ssh_key_type(k)) ? ssh_key_type_to_char(ssh_key_type(k)) : "", key = b64;
+    ssh_string_free_char(b64);
+    bool ok;
+    {
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        ok = core.cfg["login"]["user"] == user && core.ssh_key_ok(type, key);
+    }
+    if (!ok || state == SSH_PUBLICKEY_STATE_NONE) return ok ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;  // NONE: "would this key do?"
+    if (state != SSH_PUBLICKEY_STATE_VALID) return SSH_AUTH_DENIED;
+    t->authed = true;
+    ESP_LOGI(TAG, "login accepted from %s (key)", t->ip.c_str());
+    return SSH_AUTH_SUCCESS;
+}
+static int on_exec(ssh_session, ssh_channel, const char* cmd, void* u) {
+    Term* t = (Term*)u;
+    t->cmd = cmd ? cmd : "", t->exec = true;
+    return 0;
 }
 static int on_data(ssh_session, ssh_channel, void* d, uint32_t n, int, void* u) {
     Term* t = (Term*)u;
@@ -43,13 +67,14 @@ static int on_resize(ssh_session s, ssh_channel c, int w, int h, int x, int y, v
 static int on_shell(ssh_session, ssh_channel, void* u) { ((Term*)u)->shell = true; return 0; }
 static ssh_channel on_open(ssh_session s, void* u) {
     Term* t = (Term*)u;
-    if (!t->authed || t->ch) return nullptr;  // one terminal a connection; no forwarding, no exec, no sftp
+    if (!t->authed || t->ch) return nullptr;  // one terminal a connection; no forwarding or sftp; exec only for ssh-copy-id
     if (!(t->ch = ssh_channel_new(s))) return nullptr;
     t->ccb.userdata = t;
     t->ccb.channel_data_function = on_data;
     t->ccb.channel_pty_request_function = on_pty;
     t->ccb.channel_pty_window_change_function = on_resize;
     t->ccb.channel_shell_request_function = on_shell;
+    t->ccb.channel_exec_request_function = on_exec;
     ssh_callbacks_init(&t->ccb);
     ssh_set_channel_callbacks(t->ch, &t->ccb);
     return t->ch;
@@ -78,17 +103,45 @@ static void serve(ssh_session s) {
     ssh_server_callbacks_struct scb = {};
     scb.userdata = &t;
     scb.auth_password_function = on_password;
+    scb.auth_pubkey_function = on_pubkey;
     scb.channel_open_request_session_function = on_open;
     ssh_callbacks_init(&scb);
     ssh_set_server_callbacks(s, &scb);
-    ssh_set_auth_methods(s, SSH_AUTH_METHOD_PASSWORD);
+    ssh_set_auth_methods(s, SSH_AUTH_METHOD_PASSWORD | SSH_AUTH_METHOD_PUBLICKEY);
     if (ssh_handle_key_exchange(s) != SSH_OK) { ESP_LOGW(TAG, "%s: %s", t.ip.c_str(), ssh_get_error(s)); return; }
     ssh_event ev = ssh_event_new();
     if (!ev) return;
     ssh_event_add_session(ev, s);
     bool ok = true;
-    for (long long until = core.now_ms() + 60000; ok && !t.shell;)
+    for (long long until = core.now_ms() + 60000; ok && !t.shell && !t.exec;)
         ok = ssh_event_dopoll(ev, 500) != SSH_ERROR && t.tries <= 3 && core.now_ms() < until;
+    if (ok && t.exec) {  // no shell here: ssh-copy-id's command (keys on stdin, to its EOF) and its "exit" probe are all it takes
+        int code = 1;
+        std::string say;
+        if (t.cmd.find("authorized_keys") != std::string::npos) {
+            for (long long until = core.now_ms() + 30000; ok && !ssh_channel_is_eof(t.ch) && core.now_ms() < until;) ok = ssh_event_dopoll(ev, 200) != SSH_ERROR;
+            int added = 0;
+            for (auto& line : split(t.in, '\n')) {
+                std::string l = trim(line), type = word(l), b64 = word(l);
+                if (type.empty() || type[0] == '#') continue;
+                ssh_key k = nullptr;  // one libssh can read, or it could never log in
+                bool good = ssh_pki_import_pubkey_base64(b64.c_str(), ssh_key_type_from_name(type.c_str()), &k) == SSH_OK;
+                ssh_key_free(k);
+                std::lock_guard<std::recursive_mutex> lk(core.mu);
+                std::string e = good ? core.ssh_key_add(line) : type + " keys don't work here";
+                if (e.empty()) added++, core.print(core.home, LK::INFO, "SSH key added from " + t.ip + ": " + type + " " + trim(l) + " (/login keys)");
+                else say += e + "\r\n";
+            }
+            code = added || say.empty() ? 0 : 1;
+        } else if (t.cmd == "exit" || t.cmd == "true") code = 0;
+        else say = "This is iSekur on a board: no shell, no commands. ssh in alone for its screen.\r\n";
+        if (!say.empty()) ssh_channel_write_stderr(t.ch, say.data(), say.size());
+        ssh_channel_request_send_exit_status(t.ch, code), ssh_channel_send_eof(t.ch);
+        // the client closes once it has the status; only then this end, or it may miss it (ssh-copy-id then says it failed)
+        for (long long until = core.now_ms() + 3000; !ssh_channel_is_closed(t.ch) && core.now_ms() < until && ssh_event_dopoll(ev, 100) != SSH_ERROR;) {}
+        if (!ssh_channel_is_closed(t.ch)) ssh_channel_close(t.ch);
+        ok = false;
+    }
     if (ok) {
         Tui tui(core);
         {
