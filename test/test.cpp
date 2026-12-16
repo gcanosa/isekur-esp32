@@ -842,6 +842,15 @@ int main(int, char** argv) {
             Tui p2(c);
             p2.resize(100, 30), p2.input("\x03", 1), p2.input("\x1b", 1), assert(!has(p2.render(), " Color ") && !has(p2.render(), "␃"));
             p2.input("\x03" "4", 2), p2.resize(100, 30), assert(has(p2.render(), "text red"));  // typed digits move the highlight
+            p2.input("\x1b[6~", 4), p2.resize(100, 30), assert(has(p2.render(), "Fewer colors"));  // PgDn: the other 83
+            p2.input("\x1b[B\x1b[B\x1b[B", 9), p2.resize(100, 30), assert(has(p2.render(), "text 34"));  // 4, 12, then down the hues: 22, 34
+            p2.input("\r", 1), p2.input("\x15\x03" "7", 3), p2.input("\x1b[5~", 4), p2.resize(100, 30), o = p2.render(), assert(has(o, "More colors") && has(o, "text orange"));
+            p2.input("\x15\x03" "88", 4), p2.resize(100, 30), o = p2.render(), assert(has(o, "text 88 ") && has(o, "Fewer colors"));  // typed past 15: shown
+            // a click on a color only picks it (the box stays), OK puts it in; at 100x30 the box is rows 21-28 from column 0
+            Tui pm(c);
+            pm.resize(100, 30), pm.input("\x03", 1), pm.render(), pm.input("\x1b[<0;19;24M", 11), pm.resize(100, 30), o = pm.render();
+            assert(has(o, " Color ") && has(o, "text red"));
+            pm.input("\x1b[<0;31;28M", 11), pm.resize(100, 30), o = pm.render(), assert(!has(o, " Color ") && has(o, "␃04"));
             // the suggestion list: Down highlights, Tab takes it; a line brought back from history has none, Up goes on through history
             Tui sg(c);
             c.select(c.home), sg.resize(100, 30);

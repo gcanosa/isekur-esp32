@@ -555,8 +555,9 @@ void Tui::sequence(const std::string& s) {
     if (s.rfind("[<", 0) == 0) {  // a mouse report: [<button;x;yM (pressed) or m (let go), x and y from 1
         int bt = 0, x = 0, y = 0;
         if (dlg || paste || sscanf(s.c_str() + 2, "%d;%d;%d", &bt, &x, &y) != 3 || s.back() != 'M') return;
-        if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + 38 && y - 1 >= pal.y0 && y - 1 < pal.y0 + 7) pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
-        else if (bt == 64) scroll(-1);
+        if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + (pal_more ? 42 : 38) && y - 1 >= pal.y0 && y - 1 < pal.y0 + (pal_more ? 15 : 8)) return pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
+        if (bt == 0 && pal_on()) pal_put();  // a click outside it: the pick goes in, then the click does what it does
+        if (bt == 64) scroll(-1);
         else if (bt == 65) scroll(1);
         else if (bt == 0 && pane[2] && x - 1 >= pane[0] && x - 1 < pane[2] && y - 1 >= pane[1] && y - 1 < pane[3]) swap_panes();
         else if (bt == 0 && y == 2 && !top_tabs.empty()) { for (auto& t : top_tabs) if (x - 1 >= t[0] && x - 1 < t[1] && t[2] < (int)c.bufs.size()) c.select(c.bufs[t[2]].get()); }
@@ -571,7 +572,7 @@ void Tui::sequence(const std::string& s) {
     else if (s.size() == 2 && (s[0] == '[' || s[0] == 'O') && s[1] >= 'A' && s[1] <= 'D' && pal_on()) {  // arrows pick in the palette
         static const uint32_t AR[] = {PAL_UP, PAL_DOWN, PAL_RIGHT, PAL_LEFT};
         pal_key(AR[s[1] - 'A']);
-    }
+    } else if ((s == "[5~" || s == "[6~") && pal_on()) pal_key(s[1] == '5' ? PAL_PGUP : PAL_PGDN);  // fewer / more colors
     else if (bound(spec_of(s))) return;
     else if (s == "\x7f" || s == "\b") { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); }  // Alt+Backspace: the word before
     else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // the suggestion list's while it shows, else history
@@ -947,8 +948,37 @@ void Tui::draw_dialog(int& cx, int& cy) {
 static const char* const PAL_NAMES[16] = {"white", "black", "navy", "green", "red", "maroon", "purple", "orange",
                                           "yellow", "lime", "teal", "cyan", "blue", "pink", "grey", "silver"};
 static bool pal_digit(char c) { return c >= '0' && c <= '9'; }
-static int pal_ink(int bg) { return bg == 0 || bg == 8 || bg == 9 || bg == 11 || bg == 15 ? 1 : 0; }  // a background needs a color: black or white on it
-static const int PAL_W = 38, PAL_H = 7;
+// the grid: the 16 in two rows of 8 (4 cells each); "More colors" adds 16-87 in six rows of 12 (one hue a column, dark
+// to light) and the greys 88-98 in one row (3 cells each). Up/Down go to the color under the same spot in the next row
+static void pal_cell(int n, int& row, int& x) {
+    if (n < 16) row = n / 8, x = (n % 8) * 4 + 2;
+    else if (n < 88) row = 2 + (n - 16) / 12, x = (n - 16) % 12 * 3 + 1;
+    else row = 8, x = (n - 88) * 3 + 1;
+}
+static int pal_step(int v, int k, bool more) {  // k: 0 left, 1 right, 2 up, 3 down
+    int n = more ? 99 : 16, rows = more ? 9 : 2, row, x;
+    if (v < 0 || v >= n) return 0;
+    if (k == 0) return (v + n - 1) % n;
+    if (k == 1) return (v + 1) % n;
+    pal_cell(v, row, x);
+    row = (row + (k == 3 ? 1 : -1) + rows) % rows;
+    if (row < 2) return row * 8 + std::min(x / 4, 7);
+    if (row < 8) return 16 + (row - 2) * 12 + std::min(x / 3, 11);
+    return 88 + std::min(x / 3, 10);
+}
+static RGB pal_rgb(int n) {  // color n as the chat draws it
+    RGB c = 0;
+    char code[12];
+    snprintf(code, sizeof code, "\x03" "01,%02dx", n);
+    mirc_walk(code, Style{}, [&](uint32_t, const Style& st) { c = st.bg; });
+    return c;
+}
+static bool pal_light(int n) {
+    RGB c = pal_rgb(n);
+    return ((c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114) / 1000 > 140;
+}
+static int pal_ink(int bg) { return pal_light(bg) ? 1 : 0; }  // a background needs a color: black or white on it
+static std::string pal_name(int v) { return v < 0 ? std::string("none") : v < 16 ? std::string(PAL_NAMES[v]) : std::to_string(v); }
 
 size_t Tui::pal_code() const {
     if (!cur) return std::string::npos;
@@ -971,9 +1001,10 @@ bool Tui::pal_on() {
     if (d != pal.seen) {  // digits typed: the highlight follows them (99 and the other extended colors: none of the 16)
         pal.seen = d;
         size_t comma = d.find(',');
-        auto num = [](const std::string& t) { return t.empty() ? -1 : atoi(t.c_str()) < 16 ? atoi(t.c_str()) : -1; };
+        auto num = [](const std::string& t) { return t.empty() ? -1 : atoi(t.c_str()) < 99 ? atoi(t.c_str()) : -1; };
         pal.fg = num(d.substr(0, comma));
         if (comma != std::string::npos) pal.bg = num(d.substr(comma + 1)), pal.on_bg = true;
+        if (pal.fg >= 16 || pal.bg >= 16) pal_more = true;  // an extended one typed: shown
     }
     return true;
 }
@@ -1021,9 +1052,9 @@ bool Tui::pal_key(uint32_t k) {
         pal_put();
         return true;
     }
-    if (k == PAL_LEFT) v = v < 0 ? 0 : (v + 15) % 16;
-    else if (k == PAL_RIGHT) v = v < 0 ? 0 : (v + 1) % 16;
-    else if (k == PAL_UP || k == PAL_DOWN) v = v < 0 ? 0 : (v + 8) % 16;
+    if (k >= PAL_LEFT && k <= PAL_DOWN) v = pal_step(v, (int)(k - PAL_LEFT), pal_more);
+    else if (k == PAL_PGDN) pal_more = true;  // More colors
+    else if (k == PAL_PGUP) { pal_more = false; if (pal.fg >= 16) pal.fg = -1; if (pal.bg >= 16) pal.bg = -1; }
     else if (k == 9) pal.on_bg = !pal.on_bg;
     else if (k == '\r' || k == '\n') pal_put();
     // the formatting keys turn bold, underline, italic on and off (plain b u i can't be: a word starting with one is text)
@@ -1043,12 +1074,12 @@ void Tui::draw_pal(int y) {
     const Theme& T = c.theme;
     Style def = T.get("default"), bs = over(T.get("status"), def), hs = over(T.get("status_hi"), bs), ls = over(T.get("nicklist_border"), bs), dim = bs;
     ls.bg = bs.bg, dim.attr |= A_DIM, hs.attr |= A_BOLD;
-    int x0 = 0, y0 = y - PAL_H, x1 = x0 + PAL_W;
-    if (y0 < 0 || w < PAL_W) { pal.x0 = -1; return; }
+    int pw = pal_more ? 42 : 38, ph = pal_more ? 15 : 8, x0 = 0, y0 = y - ph, x1 = x0 + pw;
+    if (y0 < 0 || w < pw) { pal.x0 = -1; return; }
     pal.x0 = x0, pal.y0 = y0;
-    for (int yy = y0; yy < y0 + PAL_H; yy++) fill(x0, yy, x1, bs), put(x0, yy, x1, "│", ls), put(x1 - 1, yy, x1, "│", ls);
-    for (int xx = x0; xx < x1; xx++) put(xx, y0, x1, "─", ls), put(xx, y0 + PAL_H - 1, x1, "─", ls);
-    put(x0, y0, x1, "┌", ls), put(x1 - 1, y0, x1, "┐", ls), put(x0, y0 + PAL_H - 1, x1, "└", ls), put(x1 - 1, y0 + PAL_H - 1, x1, "┘", ls);
+    for (int yy = y0; yy < y0 + ph; yy++) fill(x0, yy, x1, bs), put(x0, yy, x1, "│", ls), put(x1 - 1, yy, x1, "│", ls);
+    for (int xx = x0; xx < x1; xx++) put(xx, y0, x1, "─", ls), put(xx, y0 + ph - 1, x1, "─", ls);
+    put(x0, y0, x1, "┌", ls), put(x1 - 1, y0, x1, "┐", ls), put(x0, y0 + ph - 1, x1, "└", ls), put(x1 - 1, y0 + ph - 1, x1, "┘", ls);
     put(x0 + 2, y0, x1, " Color ", hs);
     Style mo = hs;
     mo.attr |= A_REV;
@@ -1064,28 +1095,39 @@ void Tui::draw_pal(int y) {
         put(x1 - 10, y0 + 1, x1 - 1, code + " Sample ", def);
     }
     int mark = pal.on_bg ? pal.bg : pal.fg;
-    for (int n = 0; n < 16; n++) {  // each one in its own color, the number readable on it
-        bool light = n == 0 || n == 7 || n == 8 || n == 9 || n == 10 || n == 11 || n == 14 || n == 15;
-        char lab[24];
-        snprintf(lab, sizeof lab, n == mark ? "\x02\x03%s,%02d[%02d]" : "\x03%s,%02d %02d ", light ? "01" : "00", n, n);
-        put(x0 + 2 + (n % 8) * 4, y0 + 2 + n / 8, x1 - 1, lab, bs);
+    for (int n = 0; n < (pal_more ? 99 : 16); n++) {  // each one in its own color: the 16 with their numbers readable on it, the rest []
+        Style sw = bs;
+        sw.bg = pal_rgb(n), sw.fg = pal_light(n) ? 0x000000 : 0xffffff, sw.attr = n == mark ? A_BOLD : 0;
+        int row, x;
+        pal_cell(n, row, x);
+        char lab[8];
+        if (n < 16) snprintf(lab, sizeof lab, n == mark ? "[%02d]" : " %02d ", n);
+        else snprintf(lab, sizeof lab, n == mark ? "[]" : "  ");
+        put(x0 + 2 + x - (n < 16 ? 2 : 1), y0 + 2 + row, x1 - 1, lab, sw);
     }
+    int sr = y0 + (pal_more ? 11 : 4);  // the row under the colors
     const char* tg[3] = {" B ", " U ", " I "};
     bool on[3] = {pal.b, pal.u, pal.i};
-    for (int j = 0; j < 3; j++) put(x0 + 2 + j * 3, y0 + 4, x1 - 1, tg[j], on[j] ? mo : hs);
-    auto nm = [](int v) { return v < 0 ? std::string("none") : std::string(PAL_NAMES[v]); };
-    put(x0 + 13, y0 + 4, x1 - 1, "text " + nm(pal.fg) + " · bg " + nm(pal.bg), dim);
-    put(x0 + 2, y0 + 5, x1 - 1, "←→↑↓ Tab · C-b C-_ C-] · ⏎ · Esc", dim);
+    for (int j = 0; j < 3; j++) put(x0 + 2 + j * 3, sr, x1 - 1, tg[j], on[j] ? mo : hs);
+    put(x0 + 13, sr, x1 - 1, "text " + pal_name(pal.fg) + " · bg " + pal_name(pal.bg), dim);
+    put(x0 + 2, sr + 1, x1 - 1, "←→↑↓ Tab · C-b C-_ C-] · ⏎ · Esc", dim);
+    put(x0 + 2, sr + 2, x1 - 1, pal_more ? "▴ Fewer colors  PgUp" : "▾ More colors  PgDn", hs);
+    put(x1 - 8, sr + 2, x1 - 1, " OK ", mo);  // puts the pick in, like Enter
 }
 
-// a click on a color puts it (with Tab's background, if one was picked); on Text | Background switches; on B U I toggles
+// a click on a color picks it (the box stays: Background, B U I can follow); on Text | Background switches; on B U I toggles;
+// OK puts it in
 void Tui::pal_mouse(int x, int y) {
     int r = y - pal.y0, cx = x - pal.x0 - 2;
+    int sr = pal_more ? 11 : 4;  // the row under the colors
     if (r == 1 && cx >= 0 && cx < 19) pal.on_bg = cx >= 7;
-    else if ((r == 2 || r == 3) && cx >= 0 && cx < 32) {
-        (pal.on_bg ? pal.bg : pal.fg) = (r - 2) * 8 + cx / 4;
-        pal_put();
-    } else if (r == 4 && cx >= 0 && cx < 9) {
+    else if (r >= 2 && r < sr && cx >= 0) {
+        int n = r < 4 ? (cx < 32 ? (r - 2) * 8 + cx / 4 : -1) : r < 10 ? (cx < 36 ? 16 + (r - 4) * 12 + cx / 3 : -1) : (cx < 33 ? 88 + cx / 3 : -1);
+        if (n < 0) return;
+        (pal.on_bg ? pal.bg : pal.fg) = n;
+    } else if (r == sr + 2 && x >= pal.x0 + (pal_more ? 42 : 38) - 8 && x < pal.x0 + (pal_more ? 42 : 38) - 4) pal_put();  // OK
+    else if (r == sr + 2 && cx >= 0 && cx < 20) pal_key(pal_more ? PAL_PGUP : PAL_PGDN);
+    else if (r == sr && cx >= 0 && cx < 9) {
         bool* t[3] = {&pal.b, &pal.u, &pal.i};
         *t[cx / 3] = !*t[cx / 3];
     }

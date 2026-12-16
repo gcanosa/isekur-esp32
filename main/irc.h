@@ -547,12 +547,13 @@ private:
         std::string seen;  // the code's digits as last read: typed ones move the highlight
     };
     Pal pal;
+    bool pal_more = false;      // "More colors": the extended 16-98 shown too, kept for the next Ctrl+C
     size_t pal_code() const;    // where the \x03 the cursor is in the code of is, npos if none
     bool pal_on();              // shows (closed when the cursor left its code)
     void pal_open();
     void pal_put();             // the pick into the line
-    bool pal_key(uint32_t k);   // false: not its key. Arrows come as PAL_LEFT..PAL_DOWN
+    bool pal_key(uint32_t k);   // false: not its key. Arrows, PgUp and PgDn come as PAL_LEFT..PAL_PGDN
     void pal_mouse(int x, int y);
     void draw_pal(int y);       // above row y
-    enum : uint32_t { PAL_LEFT = 0x110000, PAL_RIGHT, PAL_UP, PAL_DOWN };
+    enum : uint32_t { PAL_LEFT = 0x110000, PAL_RIGHT, PAL_UP, PAL_DOWN, PAL_PGUP, PAL_PGDN };
 };
