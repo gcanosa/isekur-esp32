@@ -191,6 +191,7 @@ const std::vector<Key> KEYS = {
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
     {"web", "port", "443", nullptr, false, "Webchat", "the webchat's port (https); it moves at once"},
     {"ssh", "port", "22", nullptr, false, "SSH", "SSH's port; it moves at the next restart (/reboot)"},
+    {"wifi", "network", "", "wifi", false, "Wi-Fi", "the network the board is on: pick (scan) to look around, then one to join it (its password is asked)"},
     {"wifi", "setup_ap", "on", ONOFF, false, "Wi-Fi", "the setup network (iSekur-XXXX) opens while no Wi-Fi is saved; on: also when it is lost for 2 minutes"},
     {"wifi", "ap_password", "", nullptr, true, "Wi-Fi", "the setup network's password, 8 to 63 characters; empty: an open network"},
     {"autoaway", "enabled", "off", ONOFF, false, "Away by itself when nobody is attached"},
@@ -285,9 +286,11 @@ std::string Core::sopt(const Server* s, const std::string& k) const {
     return opt("general", k);
 }
 
-void Core::ask(Buffer* b, const std::string& label, std::function<void(const std::string&)> done) {
-    ask_buf = b, ask_label = label, ask_done = std::move(done), ask_web = from_web, ask_hidden = true;
-    print(b, LK::INFO, "Type the " + label + " (hidden, kept out of the history; an empty line cancels)");
+void Core::ask(Buffer* b, const std::string& label, std::function<void(const std::string&)> done, bool hidden,
+               const std::string& title, const std::vector<std::string>& info) {
+    ask_buf = b, ask_label = label, ask_done = std::move(done), ask_web = from_web, ask_hidden = hidden, ask_title = title, ask_info = info;
+    if (!from_web) for (auto& l : info) print(b, l[0] == '!' ? LK::ERROR : LK::INFO, l[0] == '!' ? l.substr(1) : l);  // the box shows them in the webchat
+    print(b, LK::INFO, "Type the " + label + (hidden ? " (hidden, kept out of the history; an empty line cancels)" : " (an empty line cancels)"));
     changed(b);  // the webchat's input line turns into a password field
 }
 
@@ -1176,22 +1179,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             print(b, LK::INFO, split(board_status ? board_status() : "", '\n')[0]);
             return print(b, LK::INFO, "/wifi scan lists the networks; /wifi \"network\" \"password\" joins one");
         }
-        if (n == "scan" && p.empty()) {
-            if (!wifi_scan) return err("No Wi-Fi here");
-            print(b, LK::INFO, "Looking for networks...");
-            long long id = b->id;
-            return wifi_scan([this, id](const std::vector<WifiNet>& l) {
-                Buffer* x = by_id(id) ? by_id(id) : home;
-                std::map<std::string, WifiNet> best;  // a network on several access points: the strongest
-                for (auto& w : l) if (!w.ssid.empty() && (!best.count(w.ssid) || best[w.ssid].rssi < w.rssi)) best[w.ssid] = w;
-                std::vector<WifiNet> v;
-                for (auto& [k, w] : best) v.push_back(w);
-                std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.rssi > b.rssi; });
-                if (v.empty()) return print(x, LK::INFO, "No networks found");
-                for (auto& w : v) print(x, LK::INFO, std::to_string(w.rssi) + " dBm  " + (w.open ? "open    " : "password") + "  " + w.ssid);
-                print(x, LK::INFO, "/wifi \"network\" \"password\" joins one");
-            });
-        }
+        if (n == "scan" && p.empty()) return wifi_list(b, true);
         if (std::string e = set_wifi(n, p); !e.empty()) return err(e);
         print(b, LK::INFO, "Saved: joining " + n + ". /wifi shows how it went");
     } else if (cmd == "status") {
@@ -1324,6 +1312,10 @@ void Core::set(Buffer* b, std::string args) {
                 if (std::string(i.sec) == "server")
                     if (auto x = opt("server." + s->name, i.key); !x.empty()) print(b, LK::INFO, "server." + s->name + "." + i.key + " = " + (i.secret ? "********" : x));
         return;
+    }
+    if (sec == "wifi" && k == "network") {  // not a setting kept: the picker (Core::wifi_pick)
+        if (args.empty()) return print(b, LK::INFO, "wifi.network = " + (cfg["wifi"]["ssid"].empty() ? std::string("(none)") : cfg["wifi"]["ssid"])), print(b, LK::INFO, "  /set wifi.network (scan) looks around; /set wifi.network name joins one");
+        return wifi_pick(b, v);
     }
     const Key* i = key_info(sec, k);
     if (!i || (sec.rfind("server.", 0) == 0 && !name_ok(sec.substr(7)))) return err("No setting " + sec + "." + k + " here: /set lists them");
@@ -1470,4 +1462,46 @@ void Core::names_table(Buffer* to, Buffer* c) {
     }
     print(to, LK::INFO, "Users in " + c->name + ": " + std::to_string(v.size()));
     if (!grid.empty()) print(to, LK::INFO, grid);
+}
+
+void Core::wifi_list(Buffer* b, bool show) {
+    if (!wifi_scan) return print(b, LK::ERROR, "No Wi-Fi here");
+    if (show) print(b, LK::INFO, "Looking for networks...");
+    long long id = b->id;
+    wifi_scan([this, id, show](const std::vector<WifiNet>& l) {
+        Buffer* x = by_id(id) ? by_id(id) : home;
+        std::map<std::string, WifiNet> best;  // a network on several access points: the strongest
+        for (auto& w : l) if (!w.ssid.empty() && (!best.count(w.ssid) || best[w.ssid].rssi < w.rssi)) best[w.ssid] = w;
+        wifi_seen.clear();
+        for (auto& [k, w] : best) wifi_seen.push_back(w);
+        std::sort(wifi_seen.begin(), wifi_seen.end(), [](auto& a, auto& b) { return a.rssi > b.rssi; });
+        if (cast) cast(web_settings());  // an open Settings window gets the list
+        if (!show) return;
+        if (wifi_seen.empty()) return print(x, LK::INFO, "No networks found");
+        for (auto& w : wifi_seen) print(x, LK::INFO, std::to_string(w.rssi) + " dBm  " + (w.open ? "open    " : "password") + "  " + w.ssid);
+        print(x, LK::INFO, "/wifi \"network\" \"password\" joins one; or Settings, Wi-Fi, network");
+    });
+}
+
+// /set wifi.network: the Settings window's Wi-Fi picker. "(scan)" looks around; a network asks its password (none if open)
+// and warns first: joining another drops the webchat and SSH. "" (Close undoing the pick) and the one it is on do nothing
+void Core::wifi_pick(Buffer* b, const std::string& v) {
+    std::string now = cfg["wifi"]["ssid"];
+    if (v.empty() || v == "\"\"") return;
+    if (v == "(scan)") return print(b, LK::INFO, "Looking for networks..."), wifi_list(b, false);
+    if (v == now && board_status && board_status().find("not connected") == std::string::npos) return print(b, LK::INFO, "Already on " + v);
+    if (std::string e = wifi_check(v, ""); !e.empty()) return print(b, LK::ERROR, e);
+    auto it = std::find_if(wifi_seen.begin(), wifi_seen.end(), [&](const WifiNet& w) { return w.ssid == v; });
+    bool open = it != wifi_seen.end() && it->open;
+    std::vector<std::string> info = {
+        "!\u26a0 The board leaves " + (now.empty() ? std::string("the setup network") : now) + " to join " + v + ": the webchat and SSH drop for a few seconds.",
+        "Come back at the address " + v + " gives it (the serial console and your router show it).",
+        on("wifi", "setup_ap") ? "If it can't join (a wrong password), the setup network iSekur-XXXX opens in 2 minutes to fix it." : "If it can't join, wifi.setup_ap is off: only the serial console can fix it then."};
+    if (it == wifi_seen.end()) info.push_back("Not in the last scan: (scan) looks again.");
+    auto go = [this, b, v](const std::string& p) {
+        if (std::string e = set_wifi(v, p); !e.empty()) return print(b, LK::ERROR, e);
+        print(b, LK::INFO, "Joining " + v + "...");
+    };
+    if (open) return ask(b, "yes to join " + v, [go](const std::string&) { go(""); }, false, "Wi-Fi", info);
+    ask(b, "password for " + v, [go](const std::string& p) { go(p); }, true, "Wi-Fi", info);
 }

@@ -131,7 +131,8 @@ static void listen_task(void* arg) {
         if (ssh_bind_accept(b, s) != SSH_OK) { ssh_free(s), vTaskDelay(pdMS_TO_TICKS(200)); continue; }
         if (sessions >= MAX_SESSIONS) { ssh_disconnect(s), ssh_free(s); continue; }
         sessions++;
-        if (!spawn(session_task, "ssh", 32768, s)) sessions--, ssh_disconnect(s), ssh_free(s);
+        if (!spawn(session_task, "ssh", 65536, s))  // the ML-KEM key exchange (post-quantum) takes ~40 KB of stack: PSRAM
+        sessions--, ssh_disconnect(s), ssh_free(s);
     }
 }
 

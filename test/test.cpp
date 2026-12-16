@@ -301,6 +301,22 @@ int main(int, char** argv) {
         size_t n = b->lines.size();
         assert(has(b->lines[n - 4].text, "-40 dBm  password  home") && has(b->lines[n - 3].text, "-60 dBm  open      cafe") && has(b->lines[n - 2].text, "far"));
         c.exec(c.home, "/set wifi.ap_password 1234"), assert(c.home->lines.back().kind == LK::ERROR);
+        // the Settings window's picker: the scan's networks as choices, the one it is on as the default, nothing kept
+        std::string seen;
+        auto cast0 = c.cast;
+        c.cast = [&](const std::string& j) { seen += j; };
+        c.from_web = true, c.exec(b, "/set wifi.network (scan)"), c.from_web = false;
+        done({{"home", -40, false}, {"cafe", -60, true}});
+        assert(has(seen, "[\"wifi\",\"network\",\"\",\"open-cafe\",0,0,[\"open-cafe\",\"(scan)\",\"home\",\"cafe\"]"));
+        int was = applied;
+        c.exec(b, "/set wifi.network \"\""), c.exec(b, "/set wifi.network"), assert(applied == was && !c.ask_buf);  // Close's undo: nothing
+        c.from_web = true, c.exec(b, "/set wifi.network home"), c.from_web = false;
+        assert(c.ask_buf == b && c.ask_hidden && c.ask_title == "Wi-Fi" && has(c.ask_info[0], "drop") && has(c.web_buf(b, false), "\"title\":\"Wi-Fi\""));
+        c.from_web = true, c.exec(b, "a good password"), c.from_web = false;
+        assert(applied == was + 1 && c.cfg["wifi"]["ssid"] == "home" && c.cfg["wifi"]["password"] == "a good password");
+        c.exec(b, "/set wifi.network cafe"), assert(c.ask_buf == b && !c.ask_hidden), c.exec(b, "yes");  // open: a yes, no password
+        assert(applied == was + 2 && c.cfg["wifi"]["ssid"] == "cafe" && c.cfg["wifi"]["password"].empty());
+        c.cast = cast0;
         c.wifi_scan = nullptr, c.wifi_apply = nullptr, c.cfg.erase("login");
     }
 

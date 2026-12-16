@@ -38,7 +38,7 @@ std::string Core::web_buf(Buffer* b, bool nicks) {
     std::string o = "{\"t\":\"buf\",\"id\":" + num(b->id) + ",\"name\":" + json_str(b->name) + ",\"type\":\"" + TYPE[(int)b->type] + "\",\"srv\":" + json_str(s ? net_label(s) : "cmd") +
                     ",\"net\":" + json_str(s ? s->name : "") + ",\"topic\":" + json_str(b->topic) + ",\"modes\":" + json_str(b->modes) + ",\"home\":" + (s ? "0" : "1") +
                     ",\"fold\":" + (b->collapsed ? "1" : "0") + ",\"q\":" + (b->quiet == 'a' ? "1" : b->quiet == 's' ? "2" : "0") + "," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":" + std::string(b->muted ? "1" : "0") + ",\"e2e\":" + std::string(e2e_on(b) ? "1" : "0") + ",\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
-                    ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5," + (ask_buf == b && ask_web ? "\"ask\":{\"title\":\"\",\"label\":" + json_str(ask_label) + ",\"hidden\":true,\"info\":[]}," : std::string()) + "\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
+                    ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5," + (ask_buf == b && ask_web ? "\"ask\":{\"title\":" + json_str(ask_title) + ",\"label\":" + json_str(ask_label) + ",\"hidden\":" + (ask_hidden ? "true" : "false") + ",\"info\":[" + ask_infos() + "]}," : std::string()) + "\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
     if (nicks) {
         o += ",\"nicks\":[";
         for (auto& [k, e] : b->nicks) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + ",0]";
@@ -118,6 +118,11 @@ std::vector<std::string> Core::web_snapshot() {
     return v;
 }
 
+std::string Core::ask_infos() const {
+    std::string o;
+    for (auto& l : ask_info) o += (o.empty() ? "" : ",") + json_str(l);
+    return o;
+}
 static std::string settings_json(Core& c) {
     std::string o = "{\"t\":\"settings\",\"list\":[";
     auto row = [&](const std::string& sec, const Key& k, const std::string& cat, const std::string& head) {
@@ -125,9 +130,16 @@ static std::string settings_json(Core& c) {
         std::string v;
         if (s != c.cfg.end()) if (auto i = s->second.find(k.key); i != s->second.end()) v = i->second;
         if (k.secret && !v.empty()) v = "\x01";  // only that it's set
-        o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(sec) + "," + json_str(k.key) + "," + json_str(v) + "," + json_str(k.def) + ",0," + (k.secret ? "1" : "0") + ",[";
-        if (k.choices)
-            for (auto& x : std::string(k.choices) == "theme" ? theme_names() : split(k.choices, ' ')) o += std::string(o.back() == '[' ? "" : ",") + json_str(x);
+        bool wifi = k.choices && std::string(k.choices) == "wifi";  // the picker: nothing kept (Close sends "" back), the network it is on as the default
+        std::string def = wifi ? c.cfg["wifi"]["ssid"] : k.def;
+        o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(sec) + "," + json_str(k.key) + "," + json_str(wifi ? "" : v) + "," + json_str(def) + ",0," + (k.secret ? "1" : "0") + ",[";
+        std::vector<std::string> ch;
+        if (wifi) {
+            if (!def.empty()) ch.push_back(def);
+            ch.push_back("(scan)");
+            for (auto& w : c.wifi_seen) if (w.ssid != def) ch.push_back(w.ssid);
+        } else if (k.choices) ch = std::string(k.choices) == "theme" ? theme_names() : split(k.choices, ' ');
+        for (auto& x : ch) o += std::string(o.back() == '[' ? "" : ",") + json_str(x);
         o += "]," + json_str(cat) + "," + json_str(head) + ",0,\"\",\"\"," + json_str(k.help) + "]";
     };
     for (auto& k : KEYS) if (std::string(k.sec) != "server") row(k.sec, k, k.sec == std::string("general") ? std::string("general/") + k.group : k.sec, k.group);
@@ -135,6 +147,8 @@ static std::string settings_json(Core& c) {
         for (auto& k : KEYS) if (std::string(k.sec) == "server") row("server." + s->name, k, "server." + s->name + "/" + k.group, "⇢ " + s->name + " · " + k.group);
     return o;
 }
+
+std::string Core::web_settings() { return settings_json(*this) + "],\"poll\":0,\"err\":\"\"}"; }
 
 std::vector<std::string> Core::web_input(const std::string& json) {
     auto m = json_flat(json);

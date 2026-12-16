@@ -418,10 +418,18 @@ struct Core {
 
     // a line asked for (the /oper or /register password): the next one typed in that tab, from the side that asked, is it
     Buffer* ask_buf = nullptr;
-    std::string ask_label;
+    std::string ask_label, ask_title;
+    std::vector<std::string> ask_info;
     bool ask_hidden = true, ask_web = false, from_web = false;  // from_web: what exec() runs came from a browser
     std::function<void(const std::string&)> ask_done;
-    void ask(Buffer* b, const std::string& label, std::function<void(const std::string&)> done);
+    // a line asked for in b (hidden: a password); the webchat shows a box with title and info, the console prints info first
+    void ask(Buffer* b, const std::string& label, std::function<void(const std::string&)> done, bool hidden = true,
+             const std::string& title = "", const std::vector<std::string>& info = {});
+    std::vector<WifiNet> wifi_seen;  // the last scan, strongest first: /set wifi.network's choices
+    void wifi_list(Buffer* b, bool show);
+    void wifi_pick(Buffer* b, const std::string& v);
+    std::string web_settings();
+    std::string ask_infos() const;  // the Settings window's list  // scans, then wifi_seen; show: prints it in b
     long long typing_until = 0;  // typing_effect: a line is still typing itself out (the console draws more often)
     bool next_hilight = false;   // print(): the hilight_window copy of a line
     // check_updates (update.cpp): once a day <update.url>.version, a newer one is said once
