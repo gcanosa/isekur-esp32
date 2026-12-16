@@ -733,6 +733,13 @@ int main(int, char** argv) {
         assert(has(o, "1 hit") && has(o, "<r> logged line"));
         lg.input("\x1b", 1), lg.resize(110, 40), o = lg.render();  // Esc: the search first
         assert(has(o, " Logs ") && !has(o, "1 hit"));
+        lg.input("c", 1), lg.resize(110, 40), o = lg.render();  // the calendar of #auto, then its day opened from it
+        assert(has(o, "Calendar") && has(o, "1 day with a log"));
+        lg.input("\x1b[A", 3), lg.input("\x1b[B", 3), lg.input("\r", 1), lg.resize(110, 40), o = lg.render();
+        assert(!has(o, "Calendar") && has(o, "logged line"));
+        lg.input("d", 1), lg.resize(110, 40), o = lg.render();  // delete asks first; n leaves it
+        assert(has(o, "Delete 1 log file of #auto") && has(o, "y: yes"));
+        lg.input("n", 1), lg.resize(110, 40), assert(!has(lg.render(), "y: yes") && c.log_files().size() == 2);
         lg.input("q", 1), lg.resize(110, 40), assert(!has(lg.render(), " Logs "));
     }
     std::string lj = all(c.web_input("{\"t\":\"logread\",\"buf\":1,\"net\":\"ex\",\"name\":\"#auto\",\"day\":\"" + lf[0].day + "\"}"));
@@ -742,6 +749,7 @@ int main(int, char** argv) {
     js << all(c.web_input("{\"t\":\"logs\",\"buf\":1}")) << "\n" << lj << "\n" << fj << "\n";
     for (const char* x : {"{\"t\":\"logread\",\"buf\":1,\"net\":\"../..\",\"name\":\"x\",\"day\":\"1\"}", "{\"t\":\"logfind\",\"buf\":1}"}) c.web_input(x);
     assert(has(all(c.web_input("{\"t\":\"logrm\",\"buf\":1,\"net\":\"ex\",\"name\":\"r\"}")), "\"n\":1") && c.log_files().size() == 1);
+    assert(c.log_remove("ex", "", "") == 1 && c.log_files().empty());
     // the card taken out: what is waiting fails, logging stops, nothing else breaks
     rmdir(cdir.c_str());
     std::string gone = std::string(card) + "/nope/logs";
@@ -1414,6 +1422,54 @@ int main(int, char** argv) {
         b->read_sent = 0, c.select(c.home), c.select(b), assert(!has(all(c.take(s)), "MARKREAD"));
         feed(":x 900 me me!u@h acct :You are now logged in as acct\r\n"), assert(!s->markread_off);
         s->caps.erase("draft/read-marker");
+    }
+    // cap off, join_wait (+x and a perform: the channels wait for the hidden host), a legacy charset
+    {
+        auto out = [&] { return clock += 60000, all(c.take(s)); };
+        c.exec(c.home, "/set server.ex.cap off"), c.connected(s), assert(!has(out(), "CAP LS"));
+        c.exec(c.home, "/set server.ex.cap on"), c.exec(c.home, "/set server.ex.umodes +x"), c.exec(c.home, "/set server.ex.perform /msg X login a b");
+        c.connected(s), out(), feed(":x 001 me_ :Welcome\r\n");
+        std::string o = out();
+        assert(has(o, "PRIVMSG X :login a b") && !has(o, "JOIN #auto") && s->join_hold);
+        feed(":x 396 me_ h.example :is now your host\r\n"), o = out(), assert(has(o, "JOIN #auto") && !s->join_hold);
+        c.connected(s), out(), feed(":x 001 me_ :Welcome\r\n"), out(), c.exec(c.home, "/set server.ex.join_wait off"), c.connected(s), out(), feed(":x 001 me_ :Welcome\r\n");
+        assert(has(out(), "JOIN #auto"));
+        c.cfg["server.ex"].erase("umodes"), c.cfg["server.ex"].erase("perform"), c.exec(c.home, "/set server.ex.join_wait on");
+        c.exec(c.home, "/set server.ex.encoding iso-8859-9"), c.exec(c.home, "/set server.ex.encoding klingon"), assert(c.opt("server.ex", "encoding") == "iso-8859-9");
+        feed(":bob!u@h PRIVMSG #auto :k\xfdz\r\n"), assert(b->lines.back().text == "k\xc4\xb1z");
+        c.exec(c.open(s, BT::QUERY, "carol"), "k\xc4\xb1z \xe2\x82\xac"), o = out() + out() + out() + out();
+        if (!has(o, "PRIVMSG carol :k\xfdz ?\r\n")) fprintf(stderr, "[%s]\n", o.c_str());
+        assert(has(o, "PRIVMSG carol :k\xfdz ?\r\n"));
+        c.exec(c.home, "/set server.ex.encoding utf-8");
+        c.cfg["server.ex"].erase("encoding"), assert(c.opt("server.ex", "encoding").empty());
+    }
+    // STS: plain text is told to move to TLS; over checked TLS the policy is kept for its duration
+    {
+        c.exec(c.home, "/server plain.example.org 6667 -name pl -noconnect");
+        Server* p = c.by_name("pl");
+        auto pf = [&](const std::string& t) { c.feed(p, t.data(), t.size()); };
+        c.clock_ok = true, c.connected(p), c.take(p);
+        unsigned g = p->gen;
+        pf(":x CAP * LS :sasl sts=port=6697,duration=1000\r\n");
+        int port = 0;
+        assert(p->sts_port == 6697 && p->gen != g && c.sts_target(p, port) && port == 6697);
+        p->conn_tls = true, p->sts_port = 0, c.connected(p), p->conn_tls = true, c.take(p);
+        pf(":x CAP * LS :sts=port=6697,duration=1000\r\n");
+        assert(c.cfg["store.sts"].count("plain.example.org") && c.sts_target(p, port) && port == 6697);
+        p->conn_tls = true, c.connected(p), p->conn_tls = true, pf(":x CAP * LS :sts=duration=0\r\n");
+        assert(!c.sts_target(p, port) && c.cfg["store.sts"].empty());
+        c.exec(c.home, "/server del pl");
+    }
+    // a tab opened again starts with the tail of its log
+    {
+        std::string d = "/tmp/claude-501/lgt";
+        if (system(("rm -rf " + d + " && mkdir -p " + d + "/ex").c_str())) abort();
+        FILE* f = fopen((d + "/ex/#lgx.2026-12-15.log").c_str(), "w");
+        fputs("2026-12-15 10:00:00 <bob> hello\n2026-12-15 10:00:05 -!- bob has joined #lgx\n", f), fclose(f);
+        c.log_dir = d, c.exec(c.home, "/set general.log on");
+        Buffer* h = c.open(s, BT::CHANNEL, "#lgx");
+        assert(h->lines.size() == 3 && h->lines[0].text == "hello" && h->lines[2].text == "--- end of log history ---");
+        c.exec(c.home, "/set general.log off"), c.log_dir.clear();
     }
     // znc.in/playback and no-implicit-names
     {

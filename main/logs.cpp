@@ -60,6 +60,40 @@ void Core::card_gone(const std::string& why) {
     if (cast) cast(web_theme());
 }
 
+int Core::log_remove(const std::string& net, const std::string& name, const std::string& day) {
+    log_flush();  // what waits to be written goes first, so it isn't written into a hole
+    int n = 0;
+    for (auto& f : log_files())
+        if ((net.empty() || f.net == net) && (name.empty() || f.name == name) && (day.empty() || f.day == day) && !remove(f.path.c_str())) n++;
+    return n;
+}
+
+// a tab opened again starts with the tail of its log, then a line saying where the log ends (as iSekur's log_history)
+void Core::load_history(Buffer* b) {
+    int n = atoi(opt("general", "log_history").c_str());
+    if (n <= 0 || log_dir.empty() || !on("general", "log") || !b->srv || b->type == BT::STATUS || b->name[0] == '*') return;
+    std::string dir = log_dir + "/" + safe_name(b->srv->name), pre = safe_name(b->name) + ".";
+    std::vector<std::string> days;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (dirent* e = readdir(d)) {
+            std::string f = e->d_name;  // name.YYYY-MM-DD.log
+            if (f.size() == pre.size() + 14 && !f.compare(0, pre.size(), pre) && !f.compare(f.size() - 4, 4, ".log")) days.push_back(f);
+        }
+        closedir(d);
+    }
+    std::sort(days.begin(), days.end(), std::greater<std::string>());
+    std::vector<Line> hist;
+    for (size_t i = 0; i < days.size() && i < 3 && hist.size() < (size_t)n; i++) {  // newest day first, older ones in front until it is enough
+        auto rows = log_read(dir + "/" + days[i], nullptr);
+        hist.insert(hist.begin(), rows.begin(), rows.end());
+    }
+    if (hist.empty()) return;
+    if (hist.size() > (size_t)n) hist.erase(hist.begin(), hist.end() - n);
+    std::string me = irc_lower(b->srv->nick);
+    for (auto& l : hist) l.self = irc_lower(l.nick) == me, b->lines.push_back(l), b->added++;  // not add(): it must not be logged again
+    b->lines.push_back(Line{hist.back().ts, LK::INFO, "", "--- end of log history ---"}), b->added++;
+}
+
 // ---- reading them back: the webchat's Logs window -------------------------------------
 std::vector<LogFile> Core::log_files() const {
     std::vector<LogFile> out;

@@ -1,5 +1,6 @@
 // Text helpers, lifted from iSekur (src/config.cpp, src/irc.cpp, src/web.cpp).
 #include "irc.h"
+#include "charsets.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdlib>
@@ -499,4 +500,38 @@ std::string ign_addr(const std::string& nick, const std::string& uh, int type) {
     }
     std::string u = t == 0 ? uh.substr(0, at == std::string::npos ? 0 : at) : t == 2 || t == 4 ? "*" : "*" + user;
     return (type >= 5 ? nick : "*") + "!" + u + "@" + host;
+}
+
+// legacy charsets: [server.x] encoding = iso-8859-9 etc. Inside it is always UTF-8; only the wire changes
+static const Charset* charset(const std::string& n) {
+    std::string l = irc_lower(n);
+    for (auto& c : CHARSETS) if (l == c.name) return &c;
+    return nullptr;
+}
+bool legacy_charset_ok(const std::string& n) { return charset(n); }
+std::string from_legacy(const std::string& in, const std::string& cs) {
+    const Charset* c = charset(cs);
+    if (!c) return in;
+    std::string o;
+    for (unsigned char b : in) {
+        uint32_t u = b < 0x80 ? b : c->hi[b - 0x80];
+        if (!u) u = '?';
+        if (u < 0x80) o += (char)u;
+        else if (u < 0x800) o += (char)(0xc0 | u >> 6), o += (char)(0x80 | (u & 0x3f));
+        else o += (char)(0xe0 | u >> 12), o += (char)(0x80 | (u >> 6 & 0x3f)), o += (char)(0x80 | (u & 0x3f));
+    }
+    return o;
+}
+std::string to_legacy(const std::string& in, const std::string& cs) {
+    const Charset* c = charset(cs);
+    if (!c) return in;
+    std::string o;
+    for (size_t i = 0; i < in.size();) {
+        uint32_t u = utf8_next(in, i);
+        if (u < 0x80) { o += (char)u; continue; }
+        int b = -1;
+        for (int k = 0; k < 128 && b < 0; k++) if (c->hi[k] == u) b = 0x80 + k;
+        o += b < 0 ? '?' : (char)b;
+    }
+    return o;
 }

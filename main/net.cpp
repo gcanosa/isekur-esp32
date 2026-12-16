@@ -66,12 +66,14 @@ static void task(void* arg) {
             if (s->dead) break;
             std::string sec = "server." + s->name;
             host = core.opt(sec, "host"), port = atoi(core.opt(sec, "port").c_str()), tls = core.on(sec, "tls"), verify = core.on(sec, "tls_verify"), gen = s->gen;
+            bool sts = !tls && core.clock_ok && core.sts_target(s.get(), port);  // the server asked for TLS: that, checked, on its port
+            if (sts) tls = verify = true;
             cert = tls && core.on(sec, "tls_cert") && !board_crt.empty();
             // certificates have dates: no TLS before the clock is set
             bool clock = !tls || !verify || time(nullptr) > 1700000000;
             if (!s->want || host.empty() || core.now_ms() < s->retry_at || !clock || !esp_netif_get_default_netif() || !esp_netif_is_netif_up(esp_netif_get_default_netif())) { l.unlock(), nap(200); continue; }
             s->state = SS::CONNECTING, s->status->web_dirty = true;
-            core.print(s->status, LK::INFO, "Connecting to " + host + ":" + std::to_string(port) + (tls ? verify ? " (TLS)" : " (TLS, certificate not checked)" : " (not encrypted)"));
+            core.print(s->status, LK::INFO, "Connecting to " + host + ":" + std::to_string(port) + (tls ? verify ? sts ? " (TLS, STS)" : " (TLS)" : " (TLS, certificate not checked)" : " (not encrypted)"));
         }
         esp_tls_cfg_t cfg = {};
         cfg.timeout_ms = 15000, cfg.is_plain_tcp = !tls;
@@ -91,7 +93,7 @@ static void task(void* arg) {
             why = flags ? "the server's certificate isn't valid (a self-signed one: /set server." + s->name + ".tls_verify false)" : "can't connect (" + std::string(esp_err_to_name(e)) + ")";
         } else {
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-            { std::lock_guard<std::recursive_mutex> l(core.mu); core.connected(s.get()); }
+            { std::lock_guard<std::recursive_mutex> l(core.mu); s->conn_tls = tls && verify; core.connected(s.get()); }
             why = talk(t, fd, s.get(), gen);
         }
         if (t) esp_tls_conn_destroy(t);

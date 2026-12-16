@@ -172,7 +172,9 @@ Logs go only to an SD card, never the board's own flash, which would wear out an
     /set sd.pins 12,11,13,10    # an SPI card module: clk,mosi,miso,cs
     /set sd.pins 39,38,40       # a card slot on the SD bus: clk,cmd,d0
 
-The card must be FAT (as cards come); it is never formatted. With a card in, `/log on` logs channels and private chats to `logs/<network>/<name>.YYYY-MM-DD.log`, the files iSekur writes, so its `/logs` reads a card put in a computer. The webchat's Logs window browses and searches them. Take the card out and logging stops until it is back; `/status` shows the card. `/set log_keep 30` (or `2w`, `6m`, `1y`) deletes the days older than that; the default, 0, keeps them all.
+The card must be FAT (as cards come); it is never formatted. With a card in, `/log on` logs channels and private chats to `logs/<network>/<name>.YYYY-MM-DD.log`, the files iSekur writes, so its `/logs` reads a card put in a computer. The webchat's Logs window browses and searches them. Take the card out and logging stops until it is back; `/status` shows the card. `/set log_keep 30` (or `2w`, `6m`, `1y`) deletes the days older than that; the default, 0, keeps them all. A tab you open again starts with the last `log_history` lines of its log (100 by default, `--- end of log history ---` marks where they stop). `/logs` in the console also has `c` (a calendar of the chat's days) and `d` / `D` (delete a day, a chat, a network, or everything, after a y/n and the lock password when locking is on); `/upload <file on the card>` sends a file to the dropzone's file host.
+
+Per network: `server.<net>.cap off` skips CAP negotiation, `auto_identify off` leaves SASL and NickServ to your `perform`, `join_wait` holds the channels until the hidden host (+x) is set, `encoding` reads and writes a legacy charset (iso-8859-1, -2, -9, -15, windows-1250, -1251, -1252, koi8-r). A server that offers STS gets TLS on its port at once, and the policy is kept for as long as it says (`store.sts`).
 
 ## Good to know
 

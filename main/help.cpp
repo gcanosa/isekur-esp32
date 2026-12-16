@@ -189,6 +189,7 @@ static const std::vector<HelpInfo> HELP = {
     {"login", "Board", "The user and password for SSH and the webchat (kept as a hash). SSH keys log in without the password: "
                        "ssh-copy-id user@board from your computer adds yours (the password once); keys lists them.", "/login admin a-long-password\n/login keys\n/login keys del 1"},
     {"log", "Board", "Logs channels and private chats to the SD card, only while one is in (never the board's own flash).", "/log on\n/log off"},
+    {"upload", "Board", "Sends a file from the SD card (a path from the card's top, or /sdcard/...) to the file host the dropzone plugin uses (/plugin enable dropzone), in this chat; the link comes back as the plugin says. 5 MB at most. The webchat: /upload opens the file picker, or drop a file on the page.", "/upload photos/cat.jpg"},
     {"logs", "Board", "A window to browse and search the SD card's logs: networks, chats and days at the left, the day (or what a search found) at the right. / finds words, nick:alice only theirs, e hides or shows joins and parts. The webchat has its own.", "/logs"},
     {"backup", "Board", "Settings, networks, passwords and the board's certificate in one file locked with the passphrase: to the SD card's backups folder, "
                         "and https://<board>/backup.isebak until the board restarts. The same format as iSekur's.", "/backup a passphrase I won't forget"},

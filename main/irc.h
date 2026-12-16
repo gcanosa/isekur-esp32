@@ -51,6 +51,9 @@ std::vector<std::string> theme_names();
 bool load_theme(const std::string& name, Theme& out);
 RGB nick_rgb(const Theme& t, const std::string& nick);
 uint32_t utf8_next(const std::string& s, size_t& i);
+bool legacy_charset_ok(const std::string& name);
+std::string from_legacy(const std::string& in, const std::string& charset);  // the network's bytes as UTF-8
+std::string to_legacy(const std::string& in, const std::string& charset);
 void utf8_put(std::string& out, uint32_t cp);
 int cp_width(uint32_t cp);
 void mirc_walk(const std::string& s, Style base, const std::function<void(uint32_t, const Style&)>& f);
@@ -164,6 +167,10 @@ struct Server {
     std::map<std::string, Multi> multi;      // draft/multiline batches being received, by id
     int label_buf = 0, label_next = 1;       // labeled-response: a typed command is running for that tab: its lines get labels
     bool names_off() const { return caps.count("no-implicit-names") || caps.count("draft/no-implicit-names"); }  // no NAMES after a JOIN
+    time_t join_hold = 0;                    // join_wait: the autojoin waits for 396 (the hidden host) until then
+    int sts_port = 0;                        // STS: TLS on this port whatever the config says (an upgrade)
+    bool conn_tls = false;                   // this connection is TLS with the certificate checked (set by the network task)
+    bool utf8only = false;                   // ISUPPORT UTF8ONLY: the legacy charset stays off
     bool markread_off = false;               // draft/read-marker refused (not logged in): quiet until a login
     int label_tab = 0;                       // while a labeled reply is handled: the tab its command was typed in
     std::map<std::string, int> labels, batch_labels;  // label -> the tab it was typed in; batch id -> the label's tab
@@ -383,6 +390,8 @@ struct Core {
     void preview(Buffer* b, Line& l);
     void fetched(const Fetch& f);
     void extras();
+    bool sts_target(Server* s, int& port);  // a plain network the server (or a stored policy) wants on TLS: its port
+    void autojoin_now(Server* s);  // after 001 (or the hidden host, join_wait): the channels of open tabs and of the autojoin list
     // plugins.cpp: autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push
     std::shared_ptr<struct Pl> pl;
     std::function<void(const std::string& url, const std::string& text, std::function<void(int status, const std::string& body)> done)> http_post;  // done under mu
@@ -493,6 +502,8 @@ struct Core {
     std::function<void(const std::string& url)> ota_peek;  // gets that small file, then update_seen() under mu
     void update_seen(const std::string& got);
     void update_tick();
+    int log_remove(const std::string& net, const std::string& name, const std::string& day);  // delete log files: all, a network's, a chat's, a day's; how many
+    void load_history(Buffer* b);  // a new tab starts with the tail of its log (log_history lines)
     void log_prune();            // log_keep: the old days' files off the card
     long long prune_at = 0;
     bool was_attached = false;  // pre_away: someone attached since
@@ -654,6 +665,12 @@ private:
     std::vector<std::string> ltext, lwrap; // the day's (or the hits') rows; as wrapped for the width lwid
     int lwid = 0, ltop = 0, lgeo[6] = {};  // the first row shown; x0, tree width, body y, rows, text x, 1 once drawn
     std::string lnote;                     // a line under the text: what was found, or why not
+    bool lcal = false;                     // the calendar of the chat picked, over the text
+    int lcy = 0, lcm = 0, lcd = 0;         // its month and the day under the cursor
+    std::string lcnet, lcname, lask, lmsg; // the calendar's chat; a delete waiting for y; the last answer
+    LNode ldel{-1, "", "", "", 0, 0};      // what that delete takes (lvl -1: everything)
+    void logs_cal();
+    void logs_delete();
     void open_logs();
     void logs_tree();
     void logs_load();

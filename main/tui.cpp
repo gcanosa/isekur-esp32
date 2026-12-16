@@ -1603,7 +1603,7 @@ void Tui::logs_tree() {  // the nodes shown: networks, their chats if unfolded, 
 }
 
 void Tui::open_logs() {
-    dlg = 5, lfocus = 0, lq.clear(), lsearch = false, lttop = 0, ltop = 0, lnote.clear(), ltext.clear(), lwrap.clear(), lwid = 0, lsel = 0;
+    dlg = 5, lfocus = 0, lq.clear(), lsearch = false, lttop = 0, ltop = 0, lnote.clear(), ltext.clear(), lwrap.clear(), lwid = 0, lsel = 0, lcal = false, lask.clear(), lmsg.clear();
     lfiles = c.log_files();
     lopen.clear();
     auto [net, name] = c.log_of(c.active);  // this tab's chat, unfolded
@@ -1638,6 +1638,8 @@ void Tui::logs_load() {  // what the right side shows: the day's text, or the se
         ltop = 0;
     }
 }
+
+static int cal_days(int y, int m) { static const int d[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; return m == 2 && (y % 4 == 0 && (y % 100 || y % 400 == 0)) ? 29 : d[m - 1]; }
 
 void Tui::draw_logs(int& cx, int& cy) {
     const Theme& T = c.theme;
@@ -1714,10 +1716,103 @@ void Tui::draw_logs(int& cx, int& cy) {
     for (int i = 0; i < vrows && ltop + i < (int)lwrap.size(); i++) put(vx, by + i, x1 - 2, lwrap[ltop + i], bs);
     if (!lnote.empty()) put(vx, by + rows - 1, x1 - 2, lnote, dim);
     if (ltop < last) put(x1 - 3, by + vrows - 1, x1 - 2, "\xe2\x86\x93", dim);
-    put(x0 + 2, h - 2, x1 - 2, lfocus == 2 ? "type the words \xc2\xb7 Enter: search \xc2\xb7 Esc: back" : "\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 Enter: open \xc2\xb7 Tab: text \xc2\xb7 /: find \xc2\xb7 e: events \xc2\xb7 PgUp PgDn: scroll \xc2\xb7 q: close", dim);
+    if (lcal) {  // the calendar of the chat picked, over the text
+        std::set<int> have;
+        for (auto& f : lfiles)
+            if (f.net == lcnet && f.name == lcname && atoi(f.day.substr(0, 4).c_str()) == lcy && atoi(f.day.substr(5, 2).c_str()) == lcm) have.insert(atoi(f.day.substr(8, 2).c_str()));
+        int cw = 30, ch = 13, cx0 = xd + 1 + std::max(0, (x1 - 1 - xd - cw) / 2), cy0 = by + std::max(0, (rows - ch) / 2);
+        for (int y = cy0; y < cy0 + ch; y++) fill(cx0, y, cx0 + cw, bs), put(cx0, y, cx0 + 1, "\xe2\x94\x82", ls), put(cx0 + cw - 1, y, cx0 + cw, "\xe2\x94\x82", ls);
+        std::string bar2;
+        for (int i = 0; i < cw - 2; i++) bar2 += "\xe2\x94\x80";
+        put(cx0, cy0, cx0 + cw, "\xe2\x94\x8c" + bar2 + "\xe2\x94\x90", ls), put(cx0, cy0 + ch - 1, cx0 + cw, "\xe2\x94\x94" + bar2 + "\xe2\x94\x98", ls);
+        put(cx0 + 2, cy0, cx0 + cw - 1, " Calendar \xc2\xb7 " + lcname.substr(0, 14) + " ", hs);
+        static const char* const MON[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+        std::string mt = std::string(MON[lcm - 1]) + " " + std::to_string(lcy);
+        put(cx0 + 2, cy0 + 2, cx0 + cw, "\xe2\x97\x82", keyst), put(cx0 + cw - 3, cy0 + 2, cx0 + cw, "\xe2\x96\xb8", keyst);
+        put(cx0 + (cw - (int)mt.size()) / 2, cy0 + 2, cx0 + cw - 3, mt, hs);
+        const char* wd[] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
+        for (int i = 0; i < 7; i++) put(cx0 + 4 + i * 3, cy0 + 3, cx0 + cw, wd[i], dim);
+        tm t1{};
+        t1.tm_year = lcy - 1900, t1.tm_mon = lcm - 1, t1.tm_mday = 1, t1.tm_hour = 12, t1.tm_isdst = -1;
+        mktime(&t1);
+        int off = (t1.tm_wday + 6) % 7, nd = cal_days(lcy, lcm);
+        for (int d = 1; d <= nd; d++) {
+            int k = off + d - 1, x = cx0 + 4 + (k % 7) * 3, y = cy0 + 4 + k / 7;
+            Style st = d == lcd ? sel : have.count(d) ? keyst : dim;
+            char nb[16];
+            snprintf(nb, sizeof nb, "%2d", d);
+            if (d == lcd) put(x - 1, y, x, " ", st), put(x + 2, y, x + 3, " ", st);
+            put(x, y, x + 2, nb, st);
+        }
+        std::string cnt = std::to_string(have.size()) + (have.size() == 1 ? " day" : " days") + " with a log";
+        put(cx0 + 2, cy0 + ch - 2, cx0 + cw - 1, cnt, dim);
+    }
+    if (!lask.empty() || !lmsg.empty()) put(x0 + 2, h - 2, x1 - 2, lask.empty() ? lmsg : lask + "  y: yes \xc2\xb7 n: no", lask.empty() ? keyst : hs);
+    else
+    put(x0 + 2, h - 2, x1 - 2, lfocus == 2 ? "type the words \xc2\xb7 Enter: search \xc2\xb7 Esc: back" : "\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 Enter: open \xc2\xb7 Tab: text \xc2\xb7 /: find \xc2\xb7 e: events \xc2\xb7 c: calendar \xc2\xb7 d: delete (D: all) \xc2\xb7 q: close", dim);
+}
+
+void Tui::logs_cal() {  // the calendar of the chat picked, at the day shown or its newest
+    const LNode& n = lnodes[lsel];
+    if (n.lvl == 0) { lmsg = "Pick a chat first: the calendar shows its days"; return; }
+    std::string day = n.lvl == 2 ? n.day : "";
+    for (auto& f : lfiles) if (day.empty() && f.net == n.net && f.name == n.name) day = f.day;  // newest first
+    if (day.size() < 10) return;
+    lcnet = n.net, lcname = n.name, lcy = atoi(day.c_str()), lcm = atoi(day.c_str() + 5), lcd = atoi(day.c_str() + 8), lcal = true;
+}
+
+void Tui::logs_delete() {
+    int n = c.log_remove(ldel.lvl < 0 ? "" : ldel.net, ldel.lvl < 1 ? "" : ldel.name, ldel.lvl == 2 ? ldel.day : "");
+    lfiles = c.log_files(), logs_tree(), lsel = std::min(lsel, std::max(0, (int)lnodes.size() - 1)), logs_load();
+    lmsg = n ? "Deleted " + std::to_string(n) + (n == 1 ? " log file" : " log files") : "Nothing was deleted";
 }
 
 void Tui::logs_key(const std::string& k) {
+    lmsg.clear();
+    if (!lask.empty()) {  // delete them? y, then the lock password when locking is on
+        lask.clear();
+        if (k != "y" && k != "Y") return;
+        if (!c.lock_on()) return logs_delete();
+        dlg = 0;
+        c.ask(c.active, "lock password", [this](const std::string& p) {
+            if (p.empty()) return;
+            if (auto e = c.lock_try(p, "nothing was deleted"); !e.empty()) return c.print(c.active, LK::ERROR, e);
+            logs_delete(), open_logs(), lmsg = "Deleted", c.ver++;
+        }, true, "Delete logs", {"Locking is on: the lock password deletes logs"});
+        return;
+    }
+    if (lcal) {  // the calendar: arrows move the day, PgUp PgDn the month, Enter opens it
+        auto move = [&](int dd) {
+            tm t1{};
+            t1.tm_year = lcy - 1900, t1.tm_mon = lcm - 1, t1.tm_mday = lcd + dd, t1.tm_hour = 12, t1.tm_isdst = -1;
+            mktime(&t1), lcy = t1.tm_year + 1900, lcm = t1.tm_mon + 1, lcd = t1.tm_mday;
+        };
+        auto month = [&](int dm) { lcm += dm; if (lcm < 1) lcm = 12, lcy--; if (lcm > 12) lcm = 1, lcy++; lcd = std::min(lcd, cal_days(lcy, lcm)); };
+        if (k == "\x1b[D" || k == "\x1bOD") move(-1);
+        else if (k == "\x1b[C" || k == "\x1bOC") move(1);
+        else if (k == "\x1b[A" || k == "\x1bOA") move(-7);
+        else if (k == "\x1b[B" || k == "\x1bOB") move(7);
+        else if (k == "\x1b[5~") month(-1);
+        else if (k == "\x1b[6~") month(1);
+        else if (k == "\r" || k == "\n") {
+            char day[16];
+            snprintf(day, sizeof day, "%04d-%02d-%02d", lcy, lcm, lcd);
+            lopen.insert(lcnet), lopen.insert(lcnet + "\t" + lcname), logs_tree();
+            for (size_t i = 0; i < lnodes.size(); i++)
+                if (lnodes[i].lvl == 2 && lnodes[i].net == lcnet && lnodes[i].name == lcname && lnodes[i].day == day) { lcal = false, lsel = (int)i, lsearch = false, lq.clear(), logs_load(); return; }
+            lmsg = std::string("No log for ") + day;
+        } else if (k == "c" || k == "q" || k == "\x1b" || k == "\x03") lcal = false;
+        return;
+    }
+    if ((k == "d" || k == "D") && lfocus != 2 && !lnodes.empty()) {
+        const LNode& n = lnodes[lsel];
+        ldel = k == "D" ? LNode{-1, "", "", "", 0, 0} : n;
+        int files = 0;
+        for (auto& f : lfiles) files += (ldel.lvl < 0 || f.net == ldel.net) && (ldel.lvl < 1 || f.name == ldel.name) && (ldel.lvl < 2 || f.day == ldel.day);
+        lask = "Delete " + std::to_string(files) + (files == 1 ? " log file" : " log files") + (ldel.lvl < 0 ? " (all of them)" : ldel.lvl == 0 ? " of " + ldel.net : ldel.lvl == 1 ? " of " + ldel.name : " of " + ldel.name + ", " + ldel.day) + "?";
+        return;
+    }
+    if (k == "c" && lfocus != 2 && !lnodes.empty()) return logs_cal();
     bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", left = k == "\x1b[D" || k == "\x1bOD", right = k == "\x1b[C" || k == "\x1bOC";
     bool enter = k == "\r" || k == "\n", back = k == "\x7f" || k == "\b", esc = k == "\x1b";
     int page = std::max(1, lgeo[3] - 1);

@@ -45,7 +45,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"away", "[message]", "Mark yourself away; alone: back", ""},
     {"back", "", "No longer away", ""},
     {"raw", "line", "Send a line to the server as it is", "quote"},
-    {"server", "host [port] [-tls] [-noverify] [-name name] [-nick nick] [-noconnect] | del name | rename old new", "Add a network and connect", ""},
+    {"server", "host [port] [-tls] [-noverify] [-name name] [-nick nick] [-nocap] [-noconnect] | del name | rename old new", "Add a network and connect", ""},
     {"connect", "[name]", "Connect to a network", ""},
     {"disconnect", "[name]", "Disconnect from a network", ""},
     {"reconnect", "[name]", "Connect again", ""},
@@ -64,6 +64,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"plugin", "[name [args]] | enable|disable name | set name key [value]", "Autoaway, previews, screensaver, twilight: on, off, their settings", "plugins"},
     {"log", "[on|off]", "Log channels and private chats to the SD card", ""},
     {"logs", "", "Browse and search the logs", ""},
+    {"upload", "<file on the SD card>", "Send a file from the SD card to the file host (dropzone plugin)", ""},
     {"web", "[status|start|stop|restart|app]", "The webchat: how it is, start, stop, restart it; app: install it as an app", ""},
     {"bnc", "[status|start|stop|restart|password]", "The bouncer: who is on, start, stop, restart it, its own password", ""},
     {"login", "user password | keys [del N | clear]", "The login for SSH and the webchat; keys: SSH keys that need no password", "passwd"},
@@ -187,6 +188,7 @@ const std::vector<Key> KEYS = {
     {"general", "timestamp_hover", "off", "off web", false, "Webchat", "web: the time hides in the webchat, it fades in under the mouse"},
     {"general", "lock_idle", "0", nullptr, false, "Security", "minutes without a key before the console and the webchat lock (/lock sets the password); 0 never"},
     {"general", "theme_url", "https://raw.githubusercontent.com/gcanosa/isekur-themes/main/", nullptr, false, "Look", "the theme catalog /theme available and /theme install read (index.json and themes/)"},
+    {"general", "log_history", "100", nullptr, false, "Logs", "lines of the log a tab you open starts with (0: none); needs log on and the card in"},
     {"general", "log", "off", ONOFF, false, "Logs", "channels and private chats to the SD card, only while one is in"},
     {"general", "log_keep", "0", nullptr, false, "Logs", "delete the logs of days older than this: 30 (days), 30d, 2w, 6m, 1y; 0 keeps all (a file a day, always)"},
     {"sd", "pins", "", nullptr, false, "Board", "the card's GPIOs: clk,mosi,miso,cs (an SPI module) or clk,cmd,d0 (the SD bus)"},
@@ -274,6 +276,10 @@ const std::vector<Key> KEYS = {
     {"server", "perform", "", nullptr, false, "On connect"},
     {"server", "autojoin", "", nullptr, false, "On connect"},
     {"server", "hilight_words", "", nullptr, false, "Chat", "words that light up besides your nick (/hilight)"},
+    {"server", "cap", "on", ONOFF, false, "Connection", "ask for IRCv3 capabilities (CAP LS); off for a server that chokes on it (reconnect to apply)"},
+    {"server", "auto_identify", "on", ONOFF, false, "Login", "log in by SASL and NickServ at connect; off: not by itself (perform can)"},
+    {"server", "join_wait", "on", ONOFF, false, "On connect", "umodes with +x and a perform: the channels are joined once the hidden host is set (396), 10 s at most"},
+    {"server", "encoding", "", nullptr, false, "Connection", "a legacy charset (iso-8859-1, iso-8859-2, iso-8859-9, iso-8859-15, windows-1250, windows-1251, windows-1252, koi8-r); empty: UTF-8"},
     {"server", "no_implicit_names", "off", ONOFF, false, "Chat", "join channels without their member list (IRCv3 no-implicit-names): it loads when you open the tab or /names; reconnect to apply"},
     {"server", "history_fetch", "50", nullptr, false, "Chat", "lines of chathistory a tab gets at join (0: none), where the server keeps them"},
     {"server", "sasl_mech", "auto", "auto plain scram external", false, "Login", "auto: SCRAM-SHA-256 where offered, else PLAIN; external: the board's client certificate"},
@@ -475,6 +481,7 @@ Buffer* Core::open(Server* s, BT t, const std::string& name) {
     for (size_t i = 0; i < bufs.size(); i++) if (s && bufs[i]->srv == s) at = i + 1;
     bufs.insert(bufs.begin() + at, std::move(nb));
     ver++;
+    if (s && t != BT::STATUS) load_history(b);
     if (cast) cast(web_buf(b, true)), cast(web_lines(b, "lines", 0, 0)), cast(web_order());
     return b;
 }
@@ -620,6 +627,7 @@ std::vector<std::string> Core::take(Server* s) {
         if (s->state == SS::CONNECTED && s->tokens < 1 && !pong) break;
         if (s->state == SS::CONNECTED && !pong) s->tokens -= 1;
         if (s->raw_id) raw_show(s, "\xe2\x86\x92 ", s->sendq.front().substr(0, s->sendq.front().size() - 2));
+        if (!s->utf8only) if (auto e = opt("server." + s->name, "encoding"); !e.empty()) s->sendq.front() = to_legacy(s->sendq.front(), e);
         out.push_back(std::move(s->sendq.front())), s->sendq.pop_front();
     }
     return out;
@@ -631,7 +639,8 @@ void Core::connected(Server* s) {
     s->nick = opt(sec, "nick").empty() ? opt("general", "nick") : opt(sec, "nick");
     s->markread_off = false, s->umodes.clear(), s->away = s->auto_away = false, s->lag_ms = 0, s->ping_at = 0, s->rx_at = now_ms(), s->tokens = 5, s->tokens_at = now_ms();
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
-    send(s, "CAP LS 302");
+    s->join_hold = 0, s->utf8only = false;
+    if (on(sec, "cap")) send(s, "CAP LS 302");
     if (!pass.empty()) send(s, "PASS :" + pass);
     send(s, "NICK " + s->nick);
     send(s, "USER " + (user.empty() ? s->nick : user) + " 0 * :" + opt("general", "realname"));
@@ -639,7 +648,7 @@ void Core::connected(Server* s) {
 }
 void Core::disconnected(Server* s, const std::string& why) {
     if (s->state == SS::CONNECTED && now_ms() - s->up_at > 60000) s->fails = 0;
-    s->state = SS::DISCONNECTED, s->sendq.clear(), s->inbuf.clear(), s->hist.clear(), s->typing_at = 0;
+    s->state = SS::DISCONNECTED, s->sendq.clear(), s->inbuf.clear(), s->hist.clear(), s->typing_at = 0, s->join_hold = 0;
     for (auto& b : bufs)
         if (b->srv == s) {
             b->typing.clear();
@@ -665,6 +674,7 @@ void Core::feed(Server* s, const char* d, size_t n) {
         std::string l = s->inbuf.substr(at, nl - at);
         at = nl + 1;
         while (!l.empty() && l.back() == '\r') l.pop_back();
+        if (!s->utf8only) if (auto e = opt("server." + s->name, "encoding"); !e.empty()) l = from_legacy(l, e);
         if (s->raw_id) raw_show(s, "\xe2\x86\x90 ", l);
         Msg m;
         if (!irc_parse(l, m)) continue;
@@ -749,6 +759,24 @@ void Core::line(Server* s, const Msg& m) {
             for (auto& w : split(m.last(), ' '))
                 if (!w.empty()) s->caps_ls.insert(w.substr(0, w.find('='))), s->cap_vals[w.substr(0, w.find('='))] = w.find('=') == std::string::npos ? "" : w.substr(w.find('=') + 1);
             if (m.p(2) == "*" && m.params.size() > 3) return;  // more to come
+            if (auto sv = s->cap_vals.find("sts"); sv != s->cap_vals.end() && m.p(1) == "LS") {  // STS: over plain text reconnect with TLS now; over checked TLS remember it for "duration"
+                std::map<std::string, std::string> kv;
+                for (auto& p : split(sv->second, ',')) kv[p.substr(0, p.find('='))] = p.find('=') == std::string::npos ? "" : p.substr(p.find('=') + 1);
+                int port = atoi(kv["port"].c_str());
+                std::string h = irc_lower(opt(sec, "host"));
+                if (!s->conn_tls && !on(sec, "tls") && port > 0 && port < 65536) {
+                    print(s->status, LK::INFO, "STS: " + h + " wants TLS, reconnecting on port " + std::to_string(port));
+                    s->sts_port = port, s->gen++;  // the network task drops this connection and opens the next at once
+                    return;
+                }
+                if (s->conn_tls && kv.count("duration") && clock_ok) {
+                    long dur = atol(kv["duration"].c_str());
+                    auto& store = cfg["store.sts"];
+                    if (dur > 0) store[h] = std::to_string(s->sts_port ? s->sts_port : port ? port : atoi(opt(sec, "port").c_str())) + " " + std::to_string((long long)time(nullptr) + dur);
+                    else store.erase(h);
+                    save = true;
+                }
+            }
             std::string req;
             for (auto& w : WANT_CAPS)
                 if (cap_wanted(*this, s, w) && s->caps_ls.count(w) && (w != "sasl" || !sasl_pick(s).empty())) req += (req.empty() ? "" : " ") + w;
@@ -1004,6 +1032,33 @@ void Core::message(Server* s, const Msg& m) {
     if (b->added > before && !self) plug_msg(s, b, m, text, k, chan, b->lines.back().hilight || (b->type == BT::QUERY && k != LK::NOTICE && !b->muted));
 }
 
+bool Core::sts_target(Server* s, int& port) {
+    std::string sec = "server." + s->name;
+    if (on(sec, "tls")) return false;
+    if (s->sts_port) return port = s->sts_port, true;
+    auto& store = cfg["store.sts"];
+    auto it = store.find(irc_lower(opt(sec, "host")));
+    if (it == store.end()) return false;
+    long p = 0;
+    long long until = 0;
+    if (sscanf(it->second.c_str(), "%ld %lld", &p, &until) != 2 || until <= time(nullptr) || p < 1 || p > 65535) {
+        if (clock_ok) store.erase(it), save = true;  // lapsed
+        return false;
+    }
+    return port = (int)p, true;
+}
+
+void Core::autojoin_now(Server* s) {
+    std::string sec = "server." + s->name;
+    std::set<std::string> done;
+    for (auto& x : bufs)
+        if (x->srv == s && x->type == BT::CHANNEL && x->want) done.insert(irc_lower(x->name)), send(s, "JOIN " + x->name + (x->key.empty() ? "" : " " + x->key));
+    for (auto& x : split(opt(sec, "autojoin"), ',')) {
+        std::string r = x, ch = word(r);
+        if (!ch.empty() && done.insert(irc_lower(ch)).second) send(s, "JOIN " + ch + (r.empty() ? "" : " " + r));
+    }
+}
+
 void Core::numeric(Server* s, const Msg& m) {
     int n = atoi(m.cmd.c_str());
     std::string sec = "server." + s->name;
@@ -1015,7 +1070,7 @@ void Core::numeric(Server* s, const Msg& m) {
     case 1: {
         s->nick = m.p(0), s->state = SS::CONNECTED, s->up_at = now_ms(), s->tokens = 5;
         print(s->status, LK::INFO, m.last());
-        if (auto p = opt(sec, "nickserv_pass"); !p.empty()) send(s, "PRIVMSG NickServ :IDENTIFY " + p);
+        if (auto p = opt(sec, "nickserv_pass"); !p.empty() && on(sec, "auto_identify")) send(s, "PRIVMSG NickServ :IDENTIFY " + p);
         if (auto u = opt(sec, "umodes"); !u.empty()) send(s, "MODE " + s->nick + " " + u);
         for (std::string p = opt(sec, "perform"); !p.empty();) {  // "/msg x login && /mode y"
             size_t e = p.find("&&");
@@ -1032,13 +1087,13 @@ void Core::numeric(Server* s, const Msg& m) {
                         if ((it->kind == LK::MSG || it->kind == LK::ACTION || it->kind == LK::NOTICE) && it->ts > 1700000000) { last = std::max(last, it->ts); break; }
             send(s, "PRIVMSG *playback :PLAY * " + std::to_string((long long)last));
         }
-        std::set<std::string> done;
-        for (auto& x : bufs)
-            if (x->srv == s && x->type == BT::CHANNEL && x->want) done.insert(irc_lower(x->name)), send(s, "JOIN " + x->name + (x->key.empty() ? "" : " " + x->key));
-        for (auto& x : split(opt(sec, "autojoin"), ',')) {
-            std::string r = x, ch = word(r);
-            if (!ch.empty() && done.insert(irc_lower(ch)).second) send(s, "JOIN " + ch + (r.empty() ? "" : " " + r));
+        // +x with a login: the channels see the hidden host only once X / Q set it (396), or 10 s on
+        {
+            bool x = false, add = true;
+            for (char ch : opt(sec, "umodes")) if (ch == '+' || ch == '-') add = ch == '+'; else if (ch == 'x') x = add;
+            s->join_hold = on(sec, "join_wait") && x && !opt(sec, "perform").empty() ? time(nullptr) + 10 : 0;
         }
+        if (!s->join_hold) autojoin_now(s);
         changed(s->status);
         return;
     }
@@ -1051,6 +1106,7 @@ void Core::numeric(Server* s, const Msg& m) {
             else if (k == "MONITOR") s->monitor = true;
             else if (k == "WHOX") s->whox = true;
             else if (k == "BOT") s->botflag = v;
+            else if (k == "UTF8ONLY") s->utf8only = true;
             else if (k == "CHATHISTORY") s->hist_max = atoi(v.c_str());
             else if (k == "CLIENTTAGDENY") s->tagdeny = v;
             else if (k == "CHANTYPES" && !v.empty()) s->chantypes = v;
@@ -1059,6 +1115,9 @@ void Core::numeric(Server* s, const Msg& m) {
         }
         for (auto& x : bufs) if (x->srv == s) x->web_dirty = true;
         return;
+    case 396:  // the hidden host is on: join now (then printed as usual)
+        if (s->join_hold) s->join_hold = 0, autojoin_now(s);
+        break;
     case 305: s->away = s->auto_away = s->pre_away = false; break;
     case 730: case 731: notify_seen(s, m.last(), n == 730, false); return;
     case 303: notify_seen(s, m.last(), true, true); return;
@@ -1466,6 +1525,20 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         if (!args.empty()) return usage();
         std::string card = sd_status ? sd_status() : log_dir.empty() ? "" : log_dir;
         print(b, LK::INFO, "Logging is " + std::string(on("general", "log") ? "on" : "off") + ". " + (card.empty() ? "No SD card" + std::string(opt("sd", "pins").empty() ? ": set its pins with /set sd.pins" : "") : card));
+    } else if (cmd == "upload") {
+        std::string p = trim(args);
+        if (p.empty()) return err("Usage: /upload <file on the SD card> (the webchat: /upload opens the file picker, or drop one on the page)");
+        if (log_dir.empty()) return err("No SD card: a file to send has to be on it (the webchat takes files from your computer)");
+        if (p[0] != '/') p = log_dir.substr(0, log_dir.rfind('/')) + "/" + p;  // ponytail: the card's own paths, from its top
+        if (p.find("..") != std::string::npos) return err("No .. in the path");
+        FILE* f = fopen(p.c_str(), "rb");
+        if (!f) return err("Can't read " + p);
+        std::string d;
+        char buf[4096];
+        for (size_t n; d.size() <= (5 << 20) && (n = fread(buf, 1, sizeof buf, f)) > 0;) d.append(buf, n);
+        fclose(f);
+        if (std::string e = drop_check(b->id, d.size()); !e.empty()) return err(e);
+        drop_take(b->id, p.substr(p.rfind('/') + 1), std::move(d));
     } else if (cmd == "logs") print(b, LK::INFO, log_dir.empty() ? "No SD card, so no logs" : "The logs: the webchat's Logs window, or the card's logs folder on a computer (iSekur's /logs reads it)");
     else if (cmd == "twilight") {
         std::string r = twilight_cmd(args);
@@ -1524,7 +1597,7 @@ void Core::server_cmd(Buffer* b, std::string args) {
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
     std::vector<std::string> pos;
     std::string name, nick;
-    bool tls = false, verify = true, connect = true;
+    bool tls = false, verify = true, connect = true, nocap = false;
     for (std::string w = word(args); !w.empty(); w = word(args)) {
         if (w == "-tls" || w == "-ssl") tls = true;
         else if (w == "-noverify") verify = false;
@@ -1532,12 +1605,13 @@ void Core::server_cmd(Buffer* b, std::string args) {
         else if (w == "-save") {}
         else if (w == "-name") name = word(args);
         else if (w == "-nick") nick = word(args);
+        else if (w == "-cap" || w == "-nocap") nocap = w == "-nocap";
         else if (w[0] == '-') return err(w + " isn't in this small iSekur");
         else pos.push_back(w);
     }
     if (pos.empty()) {  // as /servers, then how to add one
         if (!servers.empty()) command(b, "servers", "");
-        return print(b, servers.empty() ? LK::ERROR : LK::INFO, "Usage: /server host [port] [-tls] [-noverify] [-name name] [-nick nick]");
+        return print(b, servers.empty() ? LK::ERROR : LK::INFO, "Usage: /server host [port] [-tls] [-noverify] [-name name] [-nick nick] [-nocap]");
     }
     if (pos[0] == "del" || pos[0] == "rename") {
         Server* s = pos.size() > 1 ? by_name(pos[1]) : nullptr;
@@ -1566,6 +1640,7 @@ void Core::server_cmd(Buffer* b, std::string args) {
     auto& kv = cfg["server." + s->name];
     kv["host"] = host, kv["port"] = pos.size() > 1 ? pos[1] : tls ? "6697" : "6667", kv["tls"] = tls ? "true" : "false", kv["tls_verify"] = verify ? "true" : "false";
     if (!nick.empty()) kv["nick"] = nick;
+    if (nocap) kv["cap"] = "off";
     save = true;
     if (connect) s->want = true, s->gen++, s->fails = 0, s->retry_at = 0, select(s->status);
 }
@@ -1601,6 +1676,7 @@ std::string Core::value_err(const std::string& sec, const std::string& k, const 
         int l[3], n = 0;
         if (sscanf(v.c_str(), "%d %d %d %n", &l[0], &l[1], &l[2], &n) != 3 || v[n] || l[0] < 0 || l[0] > l[1] || l[1] > l[2] || l[2] > 100) return k + " is three rising percents, as 50 75 90";
     }
+    if (k == "encoding" && !v.empty() && irc_lower(v) != "utf-8" && irc_lower(v) != "utf8" && !legacy_charset_ok(v)) return "encoding " + v + " isn't one the board converts: iso-8859-1, -2, -9, -15, windows-1250, -1251, -1252, koi8-r";
     double la, lo;
     if (k == "location" && !v.empty() && !parse_place(v, la, lo)) return "location is latitude,longitude, as 52.52,13.40";
     if ((k == "start" || k == "end") && !v.empty() && parse_hhmm(v) < 0) return k + " is an hour, as 21:00";
@@ -1697,6 +1773,12 @@ void Core::tick() {
         was_attached = a;
         for (auto& x : servers) if (a && x->pre_away && x->state >= SS::REGISTERING) send(x.get(), "AWAY"), x->pre_away = false;  // the AWAY * sent while nobody was here
     }
+    for (auto& x : servers)
+        if (x->join_hold && time(nullptr) >= x->join_hold) {
+            x->join_hold = 0;
+            info_note(x->status, "No hidden host 10s after connecting (did the login work?): joining the channels anyway");
+            autojoin_now(x.get());
+        }
     update_tick();
     lock_tick();
     if (now >= prune_at) prune_at = now + 6 * 3600 * 1000LL, log_prune();

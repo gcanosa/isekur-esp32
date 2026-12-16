@@ -283,6 +283,7 @@ void Core::typed(Buffer* b, const std::string& text) {
 // ---- SASL: PLAIN, SCRAM-SHA-256, EXTERNAL --------------------------------------------------------
 std::string Core::sasl_pick(Server* s) {
     std::string sec = "server." + s->name, want = opt(sec, "sasl_mech"), offered = s->cap_vals["sasl"];
+    if (!on(sec, "auto_identify")) return "";
     bool pass = !opt(sec, "sasl_pass").empty();
     auto has = [&](const char* m) { return offered.empty() ? strcmp(m, "PLAIN") == 0 : ("," + offered + ",").find(std::string(",") + m + ",") != std::string::npos; };
     if (want == "external") return on(sec, "tls_cert") ? "EXTERNAL" : "";
