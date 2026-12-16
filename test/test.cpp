@@ -903,6 +903,17 @@ int main(int, char** argv) {
             assert(has(o, "▌") && !has(o, "line here"));  // a part of it, and the cursor
             clock += 3000, o = ty.render(), assert(!has(o, "▌"));
         }
+        {  // many tabs wrap onto more rows (up to 3), then the last row scrolls with a count of the hidden ones
+            Tui wr(c);
+            c.cfg["general"]["tab_bar_position"] = "top";
+            for (int i = 0; i < 14; i++) c.open(s, BT::CHANNEL, "#wrap" + std::to_string(i));
+            c.select(c.find(s, "#wrap0")), wr.resize(60, 24);
+            std::string o = wr.render();
+            assert(has(o, "#wrap0") && has(o, "7\u203a"));  // three rows; the last scrolls: 7 are past its right edge
+            c.select(c.find(s, "#wrap13")), wr.resize(60, 24), o = wr.render();
+            assert(has(o, "#wrap13") && has(o, "\u2039"));  // the active one stays in view; some are past the left
+            for (int i = 0; i < 14; i++) c.close(c.find(s, "#wrap" + std::to_string(i)));
+        }
         {  // /set alone: the settings window; a search, a toggle (applied and kept), Del back to the default, q closes
             Tui sw(c);
             c.select(c.home), sw.resize(120, 40);
@@ -1056,14 +1067,14 @@ int main(int, char** argv) {
         c.serve_state = [](const std::string& w) { return w == "web" ? std::string("listening on https port 443, 1 browser") : std::string(); };
         c.serve_restart = [&](const std::string& w) { restarted = w; };
         c.web_apply = c.bnc_apply = [&] { applied++; };
-        c.exec(c.home, "/web"), assert(has(c.home->lines.back().text, "is on, listening on https port 443"));
+        c.exec(c.home, "/web"), assert(has(c.home->lines.back().text, "Webchat on https://"));
         c.exec(c.home, "/web stop"), assert(!c.on("web", "enabled") && applied == 1);
         c.exec(c.home, "/web restart"), assert(c.home->lines.back().kind == LK::ERROR && restarted.empty());
         c.exec(c.home, "/web start"), c.exec(c.home, "/web restart"), assert(c.on("web", "enabled") && restarted == "web" && applied == 2);
         c.exec(c.home, "/bnc start"), assert(c.on("bnc", "enabled") && applied == 3);
         auto bc = std::make_shared<BncClient>();
         bc->on = true, bc->user = "me", bc->net = "ex", bc->ip = "10.0.0.9";
-        c.bnc_add(bc), c.exec(c.home, "/bnc"), assert(has(c.home->lines.back().text, "me/ex from 10.0.0.9"));
+        c.bnc_add(bc), c.exec(c.home, "/bnc"), assert(has(c.home->lines.back().text, "10.0.0.9  ex as me"));
         c.hash_pw = [](const std::string& p) { return "pbkdf2$sha256$1$s$" + p; };
         c.exec(c.home, "/bnc password"), assert(c.ask_buf == c.home);
         c.exec(c.home, "short"), assert(c.cfg["bnc"]["password_hash"].empty() && c.home->lines.back().kind == LK::ERROR);

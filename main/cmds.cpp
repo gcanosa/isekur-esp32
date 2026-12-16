@@ -773,11 +773,18 @@ void Core::serve_cmd(Buffer* b, const std::string& w, std::string args) {
     }
     if (!a.empty() && a != "status") return print(b, LK::ERROR, "Usage: /" + w + (web ? " [status|start|stop|restart]" : " [status|start|stop|restart|password]"));
     std::string st = serve_state ? serve_state(w) : "";
-    info(name + " is " + (on(w, "enabled") ? "on" : "off") + (st.empty() ? on(w, "enabled") ? ", not listening yet" : "" : ", " + st));
-    if (web) return;
-    info(std::string("Clients log in with ") + (cfg["bnc"]["password_hash"].empty() ? "the board's login" : "the bouncer's own password (/bnc password off: the board's login)") + ": PASS user/network:password");
-    for (auto& x : bncs) info("  " + (x->on ? x->user + (x->net.empty() ? "" : "/" + x->net) : "logging in") + " from " + x->ip);
-    if (bncs.empty()) info("No client is on");
+    // as iSekur's: "Webchat on <url>" or "is stopped"; the bouncer's address, how to log in, and who is on
+    size_t pp = st.find("port ");
+    int port = pp == std::string::npos ? atoi(opt(w, "port").c_str()) : atoi(st.c_str() + pp + 5);
+    std::string ip = board_ip.empty() ? "192.168.4.1" : board_ip;
+    if (!on(w, "enabled")) return info(name + " is stopped (/" + w + " start)");
+    if (web) {
+        size_t cm = st.find(", ");
+        return info("Webchat on https://" + ip + (port == 443 ? "" : ":" + std::to_string(port)) + (cm == std::string::npos ? "" : " (" + st.substr(cm + 2) + ")"));
+    }
+    info("BNC on " + ip + ":" + std::to_string(port) + " (TLS), log in as " + opt("login", "user") + "/<network>:<password>" + (cfg["bnc"]["password_hash"].empty() ? "" : " (the bouncer's own password; /bnc password off: the board's login)"));
+    for (auto& x : bncs) info("  " + x->ip + "  " + (x->net.empty() ? "(no network)" : x->net) + " as " + (x->on ? x->user : "logging in"));
+    if (bncs.empty()) info("  no clients attached");
 }
 
 // ---- /theme available|install|update|remove: the community catalog (github.com/gcanosa/isekur-themes) ------------

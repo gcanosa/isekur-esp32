@@ -283,7 +283,7 @@ std::string Tui::render() {
     std::string pos = c.opt("general", "tab_bar_position");
     bool top_bar = pos == "top" && !page_tab && tabbar;
     int side = w >= 60 && !page_tab && !top_bar && tabbar ? std::clamp(atoi(lay("tab_bar_width", "20").c_str()), 10, std::min(60, w / 3)) : 0;
-    int yt = top_bar ? 2 : 1;  // the first row under the topic (and the tab row)
+    int yt = top_bar ? 2 : 1;  // the first row under the topic (and the tab rows: set once they are known)
     int tl = pos == "right" ? 0 : side, tr = pos == "right" ? side : 0;  // the tab list's width at the left, at the right
     int lo = tl ? tl + 1 : 0, hi = w - (tr ? tr + 1 : 0);  // what is between them
     Buffer* other = c.split_buf && c.split_buf != b ? c.split_buf : nullptr;  // /split: the second pane's tab
@@ -328,8 +328,8 @@ std::string Tui::render() {
         return st;
     };
     auto cols = [](const std::string& x) { int n = 0; for (size_t i = 0; i < x.size();) n += cp_width(utf8_next(x, i)); return n; };
-    if (top_bar) {  // one row: as many as fit, the active one always among them
-        fill(0, 1, w, tab);
+    top_rows = 1;
+    if (top_bar) {  // the tabs wrap onto more rows (up to 3), whole labels; past that the last row scrolls, ‹N and N› counting the hidden ones, as iSekur's
         std::vector<std::string> lab;
         std::vector<int> wid;
         for (int i : tab_rows) {
@@ -339,16 +339,49 @@ std::string Tui::render() {
             lab.push_back(" " + std::to_string(i + 1) + ":" + buf_label(t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : "") + un + " ");
             wid.push_back(cols(lab.back()));
         }
-        int from = 0, sum = 0;
-        for (int r = 0; r <= at && r < (int)wid.size(); r++) sum += wid[r];
-        while (from < at && sum > w) sum -= wid[from++];
-        for (int r = from, x = 0; r < (int)tab_rows.size() && x < w; r++) {
-            std::string un;
-            Style st = tab_look(c.bufs[tab_rows[r]].get(), un);
-            int e = put(x, 1, w, lab[r], st);
-            top_tabs.push_back({x, e, tab_rows[r]});
-            x = e;
+        int nt = (int)lab.size();
+        std::vector<int> starts{0};
+        for (int i = 0, x = 0; i < nt; i++) {
+            if (x && x + wid[i] > w) starts.push_back(i), x = 0;
+            x += wid[i];
         }
+        if (starts.size() > 3) starts.resize(3);
+        top_rows = (int)starts.size();
+        for (int r = 0; r < top_rows; r++) {
+            int ty = 1 + r, from = starts[r], to = r + 1 < top_rows ? starts[r + 1] : nt;
+            fill(0, ty, w, tab);
+            if (from >= to) continue;
+            int a = std::clamp(at, from, to - 1), total = 0, first = from, lm = 0, rm = 0;
+            for (int i = from; i < to; i++) total += wid[i];
+            auto pick = [&] {
+                int span = 0;
+                first = from;
+                for (int i = from; i <= a; i++) span += wid[i];
+                while (span > w - lm - rm && first < a) span -= wid[first++];
+            };
+            if (total > w) rm = 4, pick();
+            if (first > from) lm = 4, pick();
+            int last = first, x = lm;
+            for (int i = first; i < to && (i == first || x + wid[i] <= w - rm); i++) {
+                std::string un;
+                Style st = tab_look(c.bufs[tab_rows[i]].get(), un);
+                int e = put(x, ty, w - rm, lab[i], st);
+                top_tabs.push_back({x, e, tab_rows[i], r});
+                x = e, last = i;
+            }
+            auto more = [&](int f, int t2, bool left) {  // how many are out of sight, lit as the busiest of them
+                int act = 0;
+                for (int i = f; i < t2; i++) act = std::max(act, c.bufs[tab_rows[i]]->activity);
+                Style ms = act ? over(T.get(ACT[act]), tab) : tab;
+                std::string num = std::to_string(t2 - f), m = left ? "\xe2\x80\xb9" + num : num + "\xe2\x80\xba";
+                int x0 = left ? 1 : w - (int)num.size() - 2;
+                put(x0, ty, w, m, ms);
+                top_tabs.push_back({left ? 0 : x0, left ? lm : w, tab_rows[left ? t2 - 1 : f], r});
+            };
+            if (first > from) more(from, first, true);
+            if (last < to - 1) more(last + 1, to, false);
+        }
+        yt = 1 + top_rows;
     }
     if (side) {
         int tx = tr ? w - side : 0, rows = h - 3;
@@ -391,12 +424,12 @@ std::string Tui::render() {
             int nx = nl_left ? nl0 : nl0 + 1, ne = nl_left ? nl0 + right - 1 : nl0 + right;
             size_t i = y - yt - 1;
             bool more = y == h - 3 && v.size() > i + 1;
-            if (y == yt) put(nx, y, ne, std::to_string(v.size()) + " users", over(T.get("nicklist_title"), nl));
-            else if (more) put(nx, y, ne, "+" + std::to_string(v.size() - i) + " more", over(T.get("nicklist_title"), nl));
+            if (y == yt) put(nx + 1, y, ne, std::to_string(v.size()) + (v.size() == 1 ? " user" : " users"), over(T.get("nicklist_title"), nl));
+            else if (more) put(nx + 1, y, ne, "+" + std::to_string(v.size() - i) + " more", over(T.get("nicklist_title"), nl));
             else if (i < v.size()) {
                 Style st = over(!v[i]->prefix.empty() && v[i]->prefix[0] != '+' ? T.get("nicklist_op") : !v[i]->prefix.empty() ? T.get("nicklist_voice") : nl, nl);
                 if (v[i]->away) st.attr |= A_DIM;
-                put(nx, y, ne, v[i]->prefix.substr(0, 1) + v[i]->nick, st);
+                put(nx + 1, y, ne, (v[i]->prefix.empty() ? std::string(" ") : v[i]->prefix.substr(0, 1)) + v[i]->nick, st);
             }
         }
     }
@@ -617,7 +650,7 @@ void Tui::sequence(const std::string& s) {
         if (bt == 64) scroll(-1);
         else if (bt == 65) scroll(1);
         else if (bt == 0 && pane[2] && x - 1 >= pane[0] && x - 1 < pane[2] && y - 1 >= pane[1] && y - 1 < pane[3]) swap_panes();
-        else if (bt == 0 && y == 2 && !top_tabs.empty()) { for (auto& t : top_tabs) if (x - 1 >= t[0] && x - 1 < t[1] && t[2] < (int)c.bufs.size()) c.select(c.bufs[t[2]].get()); }
+        else if (bt == 0 && y >= 2 && y < 2 + top_rows && !top_tabs.empty()) { for (auto& t : top_tabs) if (t[3] == y - 2 && x - 1 >= t[0] && x - 1 < t[1] && t[2] < (int)c.bufs.size()) c.select(c.bufs[t[2]].get()); }
         else if (bt == 0 && x - 1 >= tabs_x && x - 1 < tabs_x + tabs_w && y - 2 >= 0 && y - 2 < h - 3 && tabs_from + y - 2 < (int)tab_rows.size() && tab_rows[tabs_from + y - 2] < (int)c.bufs.size()) c.select(c.bufs[tab_rows[tabs_from + y - 2]].get());
         return;
     }
@@ -1068,7 +1101,7 @@ void Tui::draw_settings(int& cx, int& cy) {
     int x0 = (w - bw) / 2, y0 = std::max(0, (h - 1 - bh) / 2), x1 = x0 + bw, y1 = y0 + bh - 1, nav = 26;
     SView v;
     set_view(c, scat, sq, v);
-    for (int y = c.opt("general", "tab_bar_position") == "top" ? 2 : 1; y < h - 2; y++) fill(0, y, w, def);  // the chat behind it gives way, the bars stay
+    for (int y = c.opt("general", "tab_bar_position") == "top" ? 1 + top_rows : 1; y < h - 2; y++) fill(0, y, w, def);  // the chat behind it gives way, the bars stay
     for (int y = y0; y <= y1; y++) {
         fill(x0, y, x1, bs);
         put(x0, y, x1, "│", ls), put(x1 - 1, y, x1, "│", ls);

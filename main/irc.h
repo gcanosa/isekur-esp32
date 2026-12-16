@@ -550,7 +550,8 @@ private:
     void sugg_take();
     bool mouse = false;              // reports on, as sent to the terminal
     int tabs_w = 0, tabs_from = 0, tabs_x = 0;  // the side tab list as drawn: its width, the first row shown, its first column
-    std::vector<std::array<int, 3>> top_tabs;  // tab_bar_position top: each tab's columns (from, to) and its place in bufs
+    std::vector<std::array<int, 4>> top_tabs;  // tab_bar_position top: each tab's columns (from, to), its place in bufs and its row
+    int top_rows = 1;  // the tab bar's rows (up to 3: the tabs wrap, whole labels)
     unsigned bells_seen;                       // bell_notifications: c.bells when the bell last rang
     unsigned exits_seen;                       // /exit: c.exits when it opened
     std::string lockp;                         // /lock: the password being typed in the box
