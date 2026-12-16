@@ -842,8 +842,7 @@ void Core::numeric(Server* s, const Msg& m) {
         return print(active->srv == s ? active : s->status, LK::INFO, "Your user mode is [+" + s->umodes + "]");
     case 366: case 376:
         if (n == 366 && b) {
-            if (b->naming) {
-                names_table(b, b);  // the join's list: as iSekur, a table
+            if (b->naming) {  // the join's list fills the nick list, nothing is printed (as iSekur: /names prints the table)
                 // then, as iSekur, a WHO for who is away (the nick list greys them, /chanstats counts them); not for huge channels
                 if (b->nicks.size() <= 500) s->who_auto.insert(irc_lower(b->name)), send(s, "WHO " + b->name);
             }
