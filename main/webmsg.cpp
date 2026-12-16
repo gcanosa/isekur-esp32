@@ -144,6 +144,11 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     if (t == "input") poke(), from_web = true, exec(b, m["text"]), from_web = false;
     else if (t == "lock") { if (lock_on()) set_lock(true); else print(b, LK::INFO, "No lock password yet: /lock sets one and locks"); }  // Alt+S
     else if (t == "fold") fold(b);
+    else if (t == "bans") {  // the ban window: the list (mode b, e, I or q), or an add or a lift in it
+        char mode = m["mode"].empty() ? 'b' : m["mode"][0];
+        if (m["op"] == "add" || m["op"] == "del") ban_edit(b, mode, m["op"] == "add", m["mask"]);
+        else ban_list(b, mode);
+    }
     else if (t == "font") {  // Alt+[ / Alt+] in the webchat: web_font_size a step
         static const int SZ[] = {12, 13, 14, 15, 16, 18, 20, 22};
         int was = atoi((opt("general", "web_font_size").empty() ? theme.lay("font_size", "14") : opt("general", "web_font_size")).c_str()), i = 0;

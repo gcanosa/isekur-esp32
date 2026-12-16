@@ -56,6 +56,11 @@ void Core::chan_timers() {  // once a second
             if (it->second <= now) it = b->typing.erase(it), changed(b.get());
             else ++it;
     if (attached()) mark_read(active);
+    for (auto& sp : servers)  // no end to a ban list: an error shown elsewhere, or a server that doesn't say
+        if (sp->bl.loading && t - sp->bl.at > 15) {
+            sp->bl.loading = false, sp->bl.err = "The server did not send the list";
+            if (Buffer* b = find(sp.get(), sp->bl.chan); b && cast) cast(web_bans(b));
+        }
     for (size_t i = 0; i < tempbans.size();) {
         auto& x = tempbans[i];
         Server* s = by_name(x.net);
@@ -1062,4 +1067,73 @@ void Core::conf_cmd(Buffer* b, const std::string& cmd) {
         }
     }
     print(b, LK::INFO, n ? std::to_string(n) + (n == 1 ? " problem" : " problems") + ": fix with /set (\"\" clears one)" : "No problems found in the settings");
+}
+
+// ---- the webchat's ban window: iSekur's chanops.cpp ban_list / ban_edit / ban_reply, web.cpp bans_json -----
+static std::string ban_kinds(const Server* s) {
+    std::string a = s->chanmodes.substr(0, s->chanmodes.find(',')), k;
+    for (char m : std::string("beIq")) if (a.find(m) != std::string::npos) k += m;
+    return k;
+}
+static bool ban_rank(const Buffer* b) {  // halfop or more may change them, an IRC operator too
+    const Server* s = b->srv;
+    auto me = b->nicks.find(irc_lower(s->nick));
+    return (me != b->nicks.end() && me->second.prefix.find_first_of("~&@%") != std::string::npos) || s->umodes.find('o') != std::string::npos;
+}
+std::string Core::web_bans(Buffer* b) {  // v: [mask, set by, when, when our /tempban lifts it (0: never)]
+    Server* s = b->srv;
+    const auto& bl = s->bl;
+    std::string o = "{\"t\":\"bans\",\"buf\":" + std::to_string(b->id) + ",\"chan\":" + json_str(bl.chan) + ",\"mode\":\"" + bl.mode + "\",\"kinds\":" + json_str(ban_kinds(s)) +
+                    ",\"loading\":" + (bl.loading ? "1" : "0") + ",\"err\":" + json_str(bl.err) + ",\"can\":" + (ban_rank(b) ? "1" : "0") + ",\"now\":" + std::to_string((long long)time(nullptr)) + ",\"v\":[";
+    for (size_t i = 0; i < bl.v.size(); i++) {
+        long long until = 0;
+        if (bl.mode == 'b')
+            for (auto& t : tempbans) if (t.net == s->name && t.mask == bl.v[i].mask && irc_lower(t.chan) == irc_lower(bl.chan)) until = t.at;
+        o += (i ? ",[" : "[") + json_str(bl.v[i].mask) + "," + json_str(bl.v[i].setter) + "," + std::to_string((long long)bl.v[i].ts) + "," + std::to_string(until) + "]";
+    }
+    return o + "]}";
+}
+void Core::ban_list(Buffer* b, char mode) {
+    Server* s = b->srv;
+    if (!s || b->type != BT::CHANNEL || !b->joined || s->state != SS::CONNECTED) return print(b, LK::ERROR, "The lists are those of a channel you are in: use it in its tab");
+    std::string kinds = ban_kinds(s);
+    if (kinds.find(mode) == std::string::npos) return print(b, LK::ERROR, std::string("This server has no +") + mode + " list" + (kinds.empty() ? "" : " (it has: " + kinds + ")"));
+    s->bl = Server::BanList{};
+    s->bl.chan = b->name, s->bl.mode = mode, s->bl.loading = true, s->bl.at = time(nullptr);
+    send(s, std::string("MODE ") + b->name + " +" + mode);
+    if (cast) cast(web_bans(b));
+}
+void Core::ban_edit(Buffer* b, char mode, bool add, const std::string& mask) {
+    Server* s = b->srv;
+    if (!s || b->type != BT::CHANNEL || !b->joined) return;
+    if (!ban_rank(b)) return print(b, LK::ERROR, "You need to be a channel operator or halfop to change this list");
+    std::string m = mask.find_first_of("!@*:") == std::string::npos ? mask + "!*@*" : mask;  // a bare nick: nick!*@*
+    if (!strchr("beIq", mode) || m.empty() || m.find_first_of(" \r\n") != std::string::npos) return;
+    send(s, std::string("MODE ") + b->name + (add ? " +" : " -") + mode + " " + m);
+    send(s, std::string("MODE ") + b->name + " +" + mode);  // the list again, with the change in
+    s->bl.err.clear(), s->bl.v.clear(), s->bl.loading = true, s->bl.at = time(nullptr);
+    if (cast) cast(web_bans(b));
+}
+// the replies to a list the window asked for are its; a /mode +b typed by hand has nobody waiting: the generic lines show it
+bool Core::ban_reply(Server* s, const Msg& m) {
+    static const std::map<std::string, std::pair<char, bool>> num = {  // reply -> list mode, is it the end
+        {"367", {'b', false}}, {"368", {'b', true}}, {"348", {'e', false}}, {"349", {'e', true}},
+        {"346", {'I', false}}, {"347", {'I', true}}, {"728", {'q', false}}, {"729", {'q', true}}};
+    auto& bl = s->bl;
+    if (!bl.loading) return false;
+    Buffer* b = find(s, bl.chan);
+    if (!b) return false;
+    if (m.cmd == "482") {  // not allowed to see it: the wait ends; the generic line shows it too
+        if (irc_lower(m.p(1)) != irc_lower(bl.chan)) return false;
+        bl.loading = false, bl.err = m.p(2);
+        if (cast) cast(web_bans(b));
+        return false;
+    }
+    auto it = num.find(m.cmd);
+    if (it == num.end() || it->second.first != bl.mode || irc_lower(m.p(1)) != irc_lower(bl.chan)) return false;
+    size_t o = bl.mode == 'q' ? 3 : 2;  // 728/729 name the mode: "me #chan q mask setter time"
+    if (!it->second.second) return bl.v.push_back({m.p(o), m.p(o + 1), (time_t)atoll(m.p(o + 2).c_str())}), true;
+    bl.loading = false;
+    if (cast) cast(web_bans(b));
+    return true;
 }

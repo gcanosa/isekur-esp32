@@ -108,10 +108,11 @@ void Core::keys_cmd(Buffer* b, std::string args) {
                       {"next_server", "next server or console tab"}, {"prev_server", "previous server or console tab"}, {"other_pane", "the other /split pane"}, {"close_tab", "close the tab"}}},
             {"View", {{"scroll_up", "scroll up half a page"}, {"scroll_down", "scroll down half a page"}, {"toggle_nicklist", "show or hide the nick list"},
                       {"toggle_topic", "show or hide the topic"}, {"toggle_tabs", "show or hide the tab list"}, {"toggle_mouse", "mouse on / off"},
-                      {"toggle_events", "every join and part on its own line"}, {"copy_input", "copy the line"}, {"color_palette", "colors, bold, underline (also Ctrl+C)"}, {"keys", "this list"}}},
+                      {"toggle_events", "every join and part on its own line"}, {"copy_input", "copy the line"}, {"color_palette", "colors, bold, underline (a palette)"}, {"keys", "this list"}}},
             {"Session", {{"lock", "lock the console and the webchat now (/lock)"}, {"detach", "leave; iSekur stays connected (/detach)"}}}};
         std::map<std::string, std::string> by;  // action -> its keys
         for (auto& [sp, act] : keymap()) by[act] += (by[act].empty() ? "" : " / ") + key_label(sp);
+        by["color_palette"] = "Ctrl+C" + (by["color_palette"].empty() ? "" : " / " + by["color_palette"]);  // Ctrl+C is the line's own, not in the keymap
         auto row = [&](const std::string& keys, const std::string& what, const std::string& act) {
             print(b, LK::INFO, "  " + (keys.empty() ? "(no key)" : keys) + "  " + what + (act.empty() ? "" : "  [" + act + "]"));
         };

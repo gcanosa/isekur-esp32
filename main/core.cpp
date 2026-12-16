@@ -754,6 +754,7 @@ void Core::numeric(Server* s, const Msg& m) {
     Buffer* b = find(s, m.p(1));
     std::string rest;
     for (size_t i = 1; i < m.params.size(); i++) rest += (i > 1 ? " " : "") + m.params[i];
+    if (ban_reply(s, m)) return;
     switch (n) {
     case 1: {
         s->nick = m.p(0), s->state = SS::CONNECTED, s->up_at = now_ms(), s->tokens = 5;
@@ -1160,7 +1161,10 @@ void Core::server_cmd(Buffer* b, std::string args) {
         else if (w[0] == '-') return err(w + " isn't in this small iSekur");
         else pos.push_back(w);
     }
-    if (pos.empty()) return err("Usage: /server host [port] [-tls] [-noverify] [-name name] [-nick nick]");
+    if (pos.empty()) {  // as /servers, then how to add one
+        if (!servers.empty()) command(b, "servers", "");
+        return print(b, servers.empty() ? LK::ERROR : LK::INFO, "Usage: /server host [port] [-tls] [-noverify] [-name name] [-nick nick]");
+    }
     if (pos[0] == "del" || pos[0] == "rename") {
         Server* s = pos.size() > 1 ? by_name(pos[1]) : nullptr;
         if (!s) return err("No such network");

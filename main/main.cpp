@@ -1,6 +1,7 @@
 // The board: settings in NVS, the USB console, Wi-Fi, the clock; then the client, SSH and the webchat.
 #include "board.h"
 #include <atomic>
+#include <deque>
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include "driver/temperature_sensor.h"
@@ -462,19 +463,28 @@ static std::string bar_part(const std::string& p) {
 }
 
 // ---- the USB console: the same commands as everywhere else -----------------------------------
-static int on_command(int argc, char** argv) {
-    std::string l = "/" + std::string(argv[0]);
-    for (int i = 1; i < argc; i++) l += strchr(argv[i], ' ') || !*argv[i] ? " \"" + std::string(argv[i]) + "\"" : " " + std::string(argv[i]);
+// what the home tab gets, printed here: also what comes later, like /wifi scan's networks
+static long long serial_shown;
+static void serial_print() {
     std::lock_guard<std::recursive_mutex> g(core.mu);
     Buffer* h = core.home;
-    long long from = h->added;
-    core.exec(h, l);
     long long first = h->added - (long long)h->lines.size();
-    for (long long n = std::max(from, first); n < h->added; n++) {
+    for (long long n = std::max(serial_shown, first); n < h->added; n++) {
         std::string t;
         mirc_walk(h->lines[n - first].text, {}, [&](uint32_t c, const Style&) { if (c < 0x7f || c > 0x9f) utf8_put(t, c); });
         printf("%s\n", t.c_str());
     }
+    serial_shown = h->added;
+}
+static int on_command(int argc, char** argv) {
+    std::string l = "/" + std::string(argv[0] + (argv[0][0] == '/'));  // "/sysinfo" works here as in the other consoles
+    for (int i = 1; i < argc; i++) l += strchr(argv[i], ' ') || !*argv[i] ? " \"" + std::string(argv[i]) + "\"" : " " + std::string(argv[i]);
+    {
+        std::lock_guard<std::recursive_mutex> g(core.mu);
+        serial_print();
+        core.exec(core.home, l);
+    }
+    serial_print();
     return 0;
 }
 static void console() {
@@ -487,7 +497,16 @@ static void console() {
         esp_console_cmd_t e = {};
         e.command = k.name, e.help = k.summary, e.hint = *k.usage ? k.usage : nullptr, e.func = on_command;
         ESP_ERROR_CHECK(esp_console_cmd_register(&e));
+        static std::deque<std::string> slashed;  // a deque: esp_console keeps the pointers, which push_back must not move
+        slashed.push_back("/" + std::string(k.name));
+        e.command = slashed.back().c_str(), e.help = nullptr, e.hint = nullptr;  // no help: listed once, without the slash
+        ESP_ERROR_CHECK(esp_console_cmd_register(&e));
     }
+    {
+        std::lock_guard<std::recursive_mutex> g(core.mu);
+        serial_shown = core.home->added;
+    }
+    spawn([](void*) { for (;;) vTaskDelay(pdMS_TO_TICKS(300)), serial_print(); }, "serial", 6144, nullptr, 1);
     ESP_ERROR_CHECK(esp_console_start_repl(r));
 }
 

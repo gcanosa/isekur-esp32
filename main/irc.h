@@ -133,6 +133,9 @@ struct Server {
     struct ListEntry { std::string chan; int users; std::string topic; };
     std::vector<ListEntry> list;  // /list: the 322s, kept after the 323 so sort and filter redraw them
     size_t list_seen = 0;         // how many came, the ones dropped (past LIST_MAX) too
+    struct BanEntry { std::string mask, setter; time_t ts; };
+    struct BanList { std::string chan, err; char mode = 'b'; std::vector<BanEntry> v; bool loading = false; time_t at = 0; };
+    BanList bl;  // the list the webchat's ban window asked for last
     bool listing = false, list_rev = false;
     char list_sort = 'u';         // 'u' users, 'n' name
     std::string list_filter;
@@ -364,6 +367,11 @@ struct Core {
     void chan_timers();
     void raw_show(Server* s, const char* dir, std::string l);
     void list_table(Server* s);
+    // the webchat's ban window (iSekur's ban_list, ban_edit, ban_reply): a channel's +b, +e, +I or +q list
+    void ban_list(Buffer* b, char mode);
+    void ban_edit(Buffer* b, char mode, bool add, const std::string& mask);
+    bool ban_reply(Server* s, const Msg& m);
+    std::string web_bans(Buffer* b);
     // ircv3.cpp: history, replies, reactions, typing, redaction, read markers, SASL SCRAM/EXTERNAL, soju's networks
     std::vector<Line>* hist_into = nullptr;  // print(): a chathistory batch is being read, its lines go here
     std::string cur_msgid;                   // the msgid of the line being read
@@ -487,7 +495,7 @@ private:
     std::vector<Cell> shown, g;
     std::string line, esc, saved, ret;
     size_t cur = 0, hist_at = 0;
-    std::deque<std::string> hist;
+    static inline std::deque<std::string> hist;  // the board's, not the session's: kept through /detach (always under Core::mu)
     bool paste = false, stale = true, unfold = false;  // unfold: Alt+E, every event as its line
     long long bottom = -1;  // scrolled back: the line number at the bottom; -1: the newest
     int scr_buf = 0, page = 10;

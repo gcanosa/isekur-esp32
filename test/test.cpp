@@ -438,6 +438,21 @@ int main(int, char** argv) {
         assert(has(o, "PRIVMSG bob :hello there you\r\n") && has(o, "PRIVMSG #auto :\1ACTION waves\1\r\n"));
         c.exec(b, "/alias join /x"), assert(b->lines.back().kind == LK::ERROR);
         c.exec(b, "/alias del hi"), assert(!c.cfg["alias"].count("hi"));
+        {  // the webchat's ban window: the list, then a lift in it (the generic 367 lines stay out)
+            std::vector<std::string> got;
+            auto was = c.cast;
+            c.cast = [&](const std::string& j) { got.push_back(j); };
+            feed(":x MODE #auto +o me_\r\n"), c.take(s), clock += 60000;
+            c.web_input("{\"t\":\"bans\",\"buf\":" + std::to_string(b->id) + ",\"mode\":\"b\"}");
+            assert(all(c.take(s)) == "MODE #auto +b\r\n" && has(got.back(), "\"loading\":1"));
+            size_t n = b->lines.size();
+            feed(":x 367 me_ #auto bad!*@* op!u@h 1700000000\r\n"), feed(":x 368 me_ #auto :End\r\n");
+            assert(b->lines.size() == n && has(got.back(), "\"loading\":0") && has(got.back(), "[\"bad!*@*\",\"op!u@h\",1700000000,0]") && has(got.back(), "\"can\":1"));
+            clock += 60000, c.web_input("{\"t\":\"bans\",\"buf\":" + std::to_string(b->id) + ",\"mode\":\"b\",\"op\":\"del\",\"mask\":\"bad!*@*\"}");
+            assert(has(all(c.take(s)), "MODE #auto -b bad!*@*\r\n"));
+            feed(":x 368 me_ #auto :End\r\n"), assert(has(got.back(), "\"v\":[]"));
+            c.cast = was;
+        }
         c.exec(b, "/alias loop /loop"), c.exec(b, "/loop"), c.exec(b, "/alias del loop");  // runs out at depth 5, sent on as LOOP
         clock += 60000, c.take(s);
         c.exec(b, "/notify add alice"), c.chan_timers(), assert(all(c.take(s)) == "ISON :alice\r\n");
@@ -468,6 +483,7 @@ int main(int, char** argv) {
         c.exec(raw, "/close"), feed(":x NOTICE me_ :hi\r\n"), assert(s->raw_id == 0);
         c.exec(b, "/win 1"), assert(c.active == c.home);
         c.exec(c.home, "/servers"), assert(last(c.home) == "ex: irc.example.org:6697 tls, connected as me_");
+        c.exec(c.home, "/server"), assert(last(c.home).rfind("Usage: /server", 0) == 0);
         c.exec(c.home, "/sysinfo"), assert(c.home->lines.back().kind == LK::ERROR);  // no board here
         c.sys_part = [](const std::string& p) { return p == "sd" ? std::string() : "P:" + p; };
         c.exec(c.home, "/sysinfo"), assert(last(c.home) == "P:host | P:os | P:cpu | P:load | P:uptime | P:memory | P:flash | P:wifi | P:temp");

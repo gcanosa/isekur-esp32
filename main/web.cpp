@@ -428,6 +428,32 @@ void board_cert_load() {
 }
 
 static int web_port = 0;  // the port it listens on, while it does
+// port 80: everything to https, so an address typed without https:// (the setup network's, on a phone) still opens the page
+static httpd_handle_t plain;
+static esp_err_t to_https(httpd_req_t* r) {
+    char host[64] = "";
+    httpd_req_get_hdr_value_str(r, "Host", host, sizeof host);
+    std::string h = host;
+    if (h.empty() || h.find_first_of("/\\\"<> ") != std::string::npos) h = "192.168.4.1";
+    if (h[0] != '[' && h.find(':') != std::string::npos) h.resize(h.find(':'));  // the port asked for is 80's
+    std::string to = "https://" + h + (web_port == 443 ? "" : ":" + std::to_string(web_port)) + "/";
+    httpd_resp_set_status(r, "301 Moved Permanently");
+    httpd_resp_set_hdr(r, "Location", to.c_str());
+    return httpd_resp_send(r, nullptr, 0);
+}
+static void plain_start(bool on) {
+    if (!on || plain) {
+        if (!on && plain) httpd_stop(plain), plain = nullptr;
+        return;
+    }
+    httpd_config_t c = HTTPD_DEFAULT_CONFIG();
+    c.server_port = 80, c.ctrl_port = ESP_HTTPD_DEF_CTRL_PORT + 2,  /* +1: the https one's */ c.max_open_sockets = 2, c.max_uri_handlers = 1, c.stack_size = 3072;
+    c.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, c.uri_match_fn = httpd_uri_match_wildcard, c.lru_purge_enable = true;
+    if (httpd_start(&plain, &c) != ESP_OK) { plain = nullptr; return; }
+    httpd_uri_t u = {};
+    u.uri = "/*", u.method = HTTP_GET, u.handler = to_https;
+    httpd_register_uri_handler(plain, &u);
+}
 std::string web_state() {
     std::lock_guard<std::recursive_mutex> l(core.mu);
     if (!server) return "";
@@ -443,6 +469,7 @@ void web_start(bool on) {
             h = server, core.cast = nullptr;
         }
         if (h) httpd_ssl_stop(h);
+        plain_start(false);
         std::lock_guard<std::recursive_mutex> l(core.mu);
         server = nullptr, clients.clear(), out_first += outbox.size(), outbox.clear(), queued = false;
         if (h) ESP_LOGI(TAG, "stopped");
@@ -481,5 +508,6 @@ void web_start(bool on) {
     add("/backup.isebak", HTTP_GET, get_backup), add("/restore.isebak", HTTP_POST, post_restore);
     add("/update", HTTP_GET, get_update), add("/update.bin", HTTP_POST, post_update);
     add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
+    plain_start(web_port != 80);
     ESP_LOGI(TAG, "webchat on port %d", port);
 }
