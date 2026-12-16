@@ -9,7 +9,7 @@ static const size_t PAGE = 100;
 std::string net_label(const Server* s) { return s->network.empty() ? s->name : s->network; }
 
 std::string Core::web_line(const Line& l) {
-    static const char* KIND[] = {"msg", "action", "notice", "join", "part", "quit", "nick", "mode", "topic", "info", "error"};
+    static const char* KIND[] = {"msg", "action", "notice", "join", "part", "quit", "nick", "mode", "topic", "info", "error", "host"};
     tm lt;
     localtime_r(&l.ts, &lt);
     lt.tm_hour = lt.tm_min = lt.tm_sec = 0, lt.tm_isdst = -1, lt.tm_mday++;  // its day ends at the next midnight
@@ -38,10 +38,11 @@ std::string Core::web_buf(Buffer* b, bool nicks) {
     std::string o = "{\"t\":\"buf\",\"id\":" + num(b->id) + ",\"name\":" + json_str(b->name) + ",\"type\":\"" + TYPE[(int)b->type] + "\",\"srv\":" + json_str(s ? net_label(s) : "cmd") +
                     ",\"net\":" + json_str(s ? s->name : "") + ",\"topic\":" + json_str(b->topic) + ",\"modes\":" + json_str(b->modes) + ",\"home\":" + (s ? "0" : "1") +
                     ",\"fold\":" + (b->collapsed ? "1" : "0") + ",\"q\":" + (b->quiet == 'a' ? "1" : b->quiet == 's' ? "2" : "0") + "," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":" + std::string(b->muted ? "1" : "0") + ",\"e2e\":" + std::string(e2e_on(b) ? "1" : "0") + ",\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
-                    ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":5," + (ask_buf == b && ask_web ? "\"ask\":{\"title\":" + json_str(ask_title) + ",\"label\":" + json_str(ask_label) + ",\"hidden\":" + (ask_hidden ? "true" : "false") + ",\"info\":[" + ask_infos() + "]}," : std::string()) + "\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
+                    ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":" + std::string(plug_paste_on(b) ? "0" : "5") + "," + (ask_buf == b && ask_web ? "\"ask\":{\"title\":" + json_str(ask_title) + ",\"label\":" + json_str(ask_label) + ",\"hidden\":" + (ask_hidden ? "true" : "false") + ",\"info\":[" + ask_infos() + "]}," : std::string()) + "\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
     if (nicks) {
         o += ",\"nicks\":[";
-        for (auto& [k, e] : b->nicks) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + ",0]";
+        for (auto& [k, e] : b->nicks) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + "," + (e.bot ? "1" : "0") +
+                                                                                (e.account.empty() && e.realname.empty() ? "" : "," + json_str(e.account) + "," + json_str(e.realname)) + "]";  // [prefix, nick, away, bot, account, real name]: the last two when known
         o += "]";
     }
     return o + "}";
@@ -322,6 +323,13 @@ std::vector<std::pair<std::string, std::string>> Core::nick_menu(Buffer* b, cons
         add(their.find('+') != std::string::npos ? "Devoice" : "Voice", (their.find('+') != std::string::npos ? "/devoice " : "/voice ") + nick);
         add("Kick", "/kick " + nick), add("Kick with reason...", "/kick " + nick + " ");
         if (op) add("Kickban", "/kickban " + nick), add("Ban 10 minutes", "/tempban " + nick + " 10");
+    }
+    if (on("pmguard", "enabled") && s->nick != nick && nick.find_first_of(".*") == std::string::npos) {
+        std::string l = irc_lower(nick), a = " " + opt("server." + s->name, "pm_allowed") + " ";
+        if (opt("server." + s->name, "pm_allowed").empty()) a = " " + opt("pmguard", "allowed") + " ";
+        bool yes = false;
+        for (auto& x : split(a, ' ')) yes |= irc_lower(x) == l;
+        add("", ""), add(yes ? "Remove from PM list" : "Allow PMs", (yes ? "/pmguard deny " : "/pmguard allow ") + nick);
     }
     if (s->umodes.find('o') != std::string::npos) add("", ""), add("Kill...", "/kill " + nick + " ");  // an IRC operator
     return m;

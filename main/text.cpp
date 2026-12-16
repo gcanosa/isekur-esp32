@@ -449,3 +449,54 @@ Style note_style(const Theme& t) {
     double l = 0.2126 * lin(bg >> 16 & 255) + 0.7152 * lin(bg >> 8 & 255) + 0.0722 * lin(bg & 255);
     return {(1.05 / (l + .05) >= (l + .05) / .05) ? 0xffffff : 0x000000, bg, A_BOLD};
 }
+
+// 28s, 1h2m5s, 3d4h5m: iSekur's fmt_dur
+std::string fmt_dur(long up) {
+    std::string u;
+    const std::pair<long, const char*> units[] = {{2592000, "mo"}, {86400, "d"}, {3600, "h"}, {60, "m"}, {1, "s"}};
+    bool days = up >= 86400;
+    for (auto& [n, name] : units)
+        if ((!u.empty() || up >= n || n == 1) && !(n == 1 && days)) u += std::to_string(up / n) + name, up %= n;
+    return u;
+}
+std::string mirc_strip(const std::string& s) {  // the text without colors, bold and the rest
+    std::string o;
+    mirc_walk(s, {}, [&](uint32_t c, const Style&) { utf8_put(o, c); });
+    return o;
+}
+// "30", "30m", "2h", "1d12h": seconds; 0 if it isn't one. A bare number is minutes after units, as iSekur's /ignore -u
+long long parse_span(const std::string& w) {
+    static const long long mult[] = {1, 60, 3600, 86400, 604800};
+    long long t = 0, n = -1;
+    for (char c : w) {
+        if (isdigit((unsigned char)c)) n = (n < 0 ? 0 : n) * 10 + (c - '0');
+        else if (const char* u = c ? strchr("smhdw", c) : nullptr; u && n >= 0) t += n * mult[u - "smhdw"], n = -1;
+        else return 0;
+        if (n > 100000000 || t > 100000000LL * 604800) return 0;
+    }
+    return n < 0 ? t : t + n * 60;
+}
+// /ignore's entries, "mask,types=epoch" as iSekur keeps them: "=epoch" and ",types" can't be part of a mask (no = or , in nicks or hosts)
+std::string ign_mask(const std::string& e, time_t* until, std::string* types) {
+    size_t eq = e.rfind('=');
+    bool timed = eq != std::string::npos && eq + 1 < e.size() && e.find_first_not_of("0123456789", eq + 1) == std::string::npos;
+    if (until) *until = timed ? (time_t)atoll(e.c_str() + eq + 1) : 0;
+    std::string m = timed ? e.substr(0, eq) : e;
+    size_t c = m.find(',');
+    if (types) *types = c == std::string::npos ? "pcntid" : m.substr(c + 1);
+    return m.substr(0, c);
+}
+// mIRC's mask types: 0 *!user@host 1 *!*user@host 2 *!*@host 3 *!*user@*.host 4 *!*@*.host, 5-9 the same with the nick
+std::string ign_addr(const std::string& nick, const std::string& uh, int type) {
+    size_t at = uh.find('@');
+    std::string user = at == std::string::npos ? "*" : uh.substr(0, at), host = uh.substr(at == std::string::npos ? 0 : at + 1);
+    if (!user.empty() && user[0] == '~') user.erase(0, 1);
+    int t = type % 5;
+    if (t >= 3) {  // *.domain: an IP keeps its first three parts, a name loses its first
+        bool ip = host.find_first_not_of("0123456789.") == std::string::npos;
+        size_t d = ip ? host.rfind('.') : host.find('.');
+        if (d != std::string::npos && (ip || host.find('.', d + 1) != std::string::npos)) host = ip ? host.substr(0, d) + ".*" : "*" + host.substr(d);
+    }
+    std::string u = t == 0 ? uh.substr(0, at == std::string::npos ? 0 : at) : t == 2 || t == 4 ? "*" : "*" + user;
+    return (type >= 5 ? nick : "*") + "!" + u + "@" + host;
+}

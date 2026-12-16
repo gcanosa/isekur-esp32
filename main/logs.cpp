@@ -6,11 +6,6 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
-static std::string mirc_strip(const std::string& s) {
-    std::string o;
-    mirc_walk(s, {}, [&](uint32_t c, const Style&) { utf8_put(o, c); });
-    return o;
-}
 static std::string safe_name(const std::string& n) {  // a name as a file name, also on FAT
     std::string o = irc_lower(n);
     for (auto& ch : o) if ((unsigned char)ch < 0x20 || strchr("/\\:*?\"<>|", ch)) ch = '_';

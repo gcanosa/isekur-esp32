@@ -1,5 +1,5 @@
 // What iSekur has as plugins, built in here and off until /set <name>.enabled on (the screensaver: an idle time):
-// autoaway, preview, screensaver and twilight. Everything runs under Core::mu.
+// autoaway, preview, screensaver, twilight and (plugins.cpp) autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard and push. Everything runs under Core::mu.
 #include "irc.h"
 #include <algorithm>
 #include <cmath>
@@ -302,7 +302,7 @@ void Core::preview(Buffer* b, Line& l) {  // before the line goes to the screens
             char e[4];
             for (unsigned char c : u) snprintf(e, sizeof e, "%%%02X", c), ask += e;
         }
-        if (fetch) fetch({b->id, l.id, ask, u, 0, "", ""});
+        if (fetch) fetch({b->id, l.id, ask, u, 0, "", "", ""});
     }
 }
 void Core::fetched(const Fetch& f) {
@@ -353,7 +353,9 @@ void Core::extras() {
     long long now = now_ms();
     if (now - extra_at < 1000) return;
     extra_at = now;
-    autoaway(*this), twilight(*this), log_flush(), chan_timers();
+    autoaway(*this), twilight(*this), log_flush(), chan_timers(), plug_tick();
+    for (Buffer* x : {active, split_buf})  // no_implicit_names: the channel on screen loads its list once per join
+        if (x && x->srv && x->type == BT::CHANNEL && x->joined && !x->names_got && x->srv->state == SS::CONNECTED && x->srv->names_off()) x->names_got = true, send(x->srv, "NAMES " + x->name);
     if (time_t t = time(nullptr); !clock_ok && t > 1700000000) {  // the time came: lines from before it get theirs
         long long shift = (long long)t - now / 1000 - clock_base;
         clock_ok = true, prune_at = 0;  // log_keep can tell old files now
@@ -396,6 +398,14 @@ const std::vector<Plugin> PLUGINS = {
     {"preview", "A card under links people post: title, description and picture in the webchat, a line of text in the terminal. The board fetches the pages (https only, never your network)."},
     {"screensaver", "After a while without a key or the mouse, the terminal and the webchat show digital rain, floating particles or drifting stars until you touch something."},
     {"twilight", "Warms the colors after dark, like Night Shift, in the terminal and the webchat. Night is sunset to sunrise where you are, worked out on the board, or the hours you pick."},
+    {"autosort", "Keeps the tabs in order: each network's together, its console first, then channels and chats A to Z. A tab you /move stays where you put it."},
+    {"awaylog", "While you're away (or nothing is attached) it keeps your highlights and private messages; when you're back, a summary in each network's console. /awaylog shows it again."},
+    {"keepnick", "Takes your nick back when it's free: while you're on another one it asks the server every `every` seconds, and right away when its holder quits or renames. A /nick of yours stops it on that network."},
+    {"seen", "/seen nick says when and where a nick was last seen: talking, joining, leaving, quitting, renaming. With `reply` on, !seen nick in a channel gets an answer too. Kept until a restart."},
+    {"remind", "/remind 10m check the build, /remind 1h30m ..., /remind 18:30 call home: shown in the tab you set it in and the one you're on. Saved: one that came due while the board was off shows when it starts."},
+    {"pmguard", "Private messages from people you haven't let through are held, not opened in a tab. /pmguard allow nick opens it. People you /msg or /query are let through, and so are services and notices."},
+    {"pasteguard", "A paste of several lines into a channel or a query goes to a pastebin (paste.rs) and only its link is said. If the upload fails, nothing is sent: /pasteguard send or retry."},
+    {"push", "Your highlights and private messages to your phone while you're away or nothing is attached: ntfy (no account) or a Telegram bot. /push test checks it."},
     {"eventshidemgr", "Runs of joins, parts, quits and other events folded into one row, \"3 joined, 2 left\", in the terminal (Alt+E opens them) and the webchat (a click). Logs keep every line."},
     {"dropzone", "Drop a file on the webchat (or paste a screenshot) and it goes to a file host: litterbox (the link lasts `expire`), else uguu. The link shows in your tab to copy, or is said there (action send). Up to 5 MB; whoever has the link can open the file."},
 };
@@ -417,7 +427,7 @@ Panel Core::panel(const std::string& n) {
         std::string away;
         for (auto& s : servers) if (s->auto_away) away += " " + net_label(s.get());
         if (!away.empty()) p.lines.push_back("Away now on" + away);
-    }
+    } else plug_panel(n, p);
     return p;
 }
 
@@ -433,10 +443,11 @@ void Core::plugin_cmd(Buffer* b, std::string args) {  // what it says goes to th
         std::string a = trim(n + " " + args);
         if (w == "twilight") return command(b, "twilight", a);
         if (w == "screensaver") return command(b, "screensaver", a);
+        for (const char* c : {"awaylog", "seen", "remind", "pmguard", "pasteguard", "push"}) if (w == c) return command(b, w, a);
         return err("Nothing to run in " + w);
     }
     if (w == "enable" || w == "disable") {
-        if (!plugin(n)) return err("No plugin " + n + " here: there are autoaway, preview, screensaver and twilight");
+        if (!plugin(n)) return err("No plugin " + n + " here: /plugin lists them");
         return set(b, n + ".enabled " + (w == "enable" ? "on" : "off"));
     }
     if (w == "set") {
@@ -444,10 +455,14 @@ void Core::plugin_cmd(Buffer* b, std::string args) {  // what it says goes to th
         if (!plugin(n) || k.empty()) return err("Usage: /plugin set name key [value]");
         return set(b, n + "." + k + " " + (trim(args).empty() ? "\"\"" : args));
     }
-    if (w == "install" || w == "remove" || w == "update" || w == "reload" || w == "refresh" || w == "available") return err("These four are built in: nothing to " + w + " on the ESP32");
+    if (w == "install" || w == "remove" || w == "update" || w == "reload" || w == "refresh" || w == "available") return err("They are built in: nothing to " + w + " on the ESP32");
     err("Usage: /plugin [name [args]] | enable|disable name | set name key [value]");
 }
 
+static bool has_cmd(const std::string& n) {  // the plugins with a command of their own
+    for (const char* c : {"twilight", "screensaver", "awaylog", "seen", "remind", "pmguard", "pasteguard", "push"}) if (n == c) return true;
+    return false;
+}
 std::string Core::plugins_json(Buffer*) {
     auto arr = [](const std::vector<std::string>& v) { std::string o = "["; for (auto& x : v) o += (o.size() > 1 ? "," : "") + json_str(x); return o + "]"; };
     Buffer* con = home;
@@ -457,7 +472,7 @@ std::string Core::plugins_json(Buffer*) {
         bool onn = on(p.name, "enabled");
         o += std::string(o.back() == '[' ? "" : ",") + "{\"name\":\"" + p.name + "\",\"state\":\"" + (onn ? "on" : "off") + "\",\"version\":\"\",\"local\":\"\",\"desc\":" + json_str(p.desc) +
              ",\"author\":\"Gerardo Canosa\",\"contact\":\"https://github.com/gcanosa/iSekur\",\"official\":1,\"cat\":1,\"update\":0,\"edited\":0,\"on\":" + (onn ? "[\"\"]" : "[]") + ",\"cmds\":" +
-             (p.name == std::string("twilight") || p.name == std::string("screensaver") ? "[\"" + std::string(p.name) + "\"]" : "[]") + ",\"sets\":[";
+             (has_cmd(p.name) ? "[\"" + std::string(p.name) + "\"]" : "[]") + ",\"sets\":[";
         std::string cfgj;
         for (auto& k : KEYS) {
             if (p.name != std::string(k.sec)) continue;
@@ -491,6 +506,7 @@ int fold_kind(const Line& l) {
     case LK::QUIT: return 1;
     case LK::PART: return t.find(" was kicked by ") != std::string::npos ? 5 : 1;
     case LK::NICK: return 2;
+    case LK::HOST: return 3;
     case LK::MODE: return t.rfind("mode/", 0) == 0 ? 4 : -1;
     case LK::TOPIC: return t.find(" changed the topic to: ") != std::string::npos || t.find(" removed the topic") != std::string::npos ? 6 : -1;
     default: return -1;
@@ -499,7 +515,7 @@ int fold_kind(const Line& l) {
 int Core::fold_flags() const {
     if (!on("eventshidemgr", "enabled")) return 0;
     int f = 1 | (on("eventshidemgr", "names") ? 2 : 0);
-    static const std::pair<const char*, int> KIND[] = {{"joins", 0}, {"leaves", 1}, {"nicks", 2}, {"modes", 4}, {"kicks", 5}, {"topics", 6}};
+    static const std::pair<const char*, int> KIND[] = {{"joins", 0}, {"leaves", 1}, {"nicks", 2}, {"hosts", 3}, {"modes", 4}, {"kicks", 5}, {"topics", 6}};
     for (auto [k, n] : KIND) if (on("eventshidemgr", k)) f |= 16 << n;
     return f;
 }

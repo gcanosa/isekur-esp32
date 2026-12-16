@@ -20,13 +20,42 @@ void Core::bnc_from_server(Server* s, const std::string& raw, const Msg& m) {  /
     const std::string& c = m.cmd;
     if (c == "PING" || c == "PONG" || c == "CAP" || c == "AUTHENTICATE" || (c.size() == 3 && c >= "001" && c <= "005")) return;  // the board's own business
     if ((c == "PRIVMSG" || c == "NOTICE") && m.p(1).rfind("+iSE2 ", 0) == 0) return;  // message() passes it on opened
-    if (c == "BATCH" || c == "TAGMSG" || c == "REDACT" || c == "MARKREAD" || c == "CHATHISTORY" || c == "BOUNCER") return;  // the clients didn't ask for these
+    if (c == "BATCH" || c == "ACK" || c == "TAGMSG" || c == "REDACT" || c == "MARKREAD" || c == "CHATHISTORY" || c == "BOUNCER") return;  // the clients didn't ask for these
     if (auto bt = m.tags.find("batch"); bt != m.tags.end() && s->hist.count(bt->second)) return;  // history the board asked for
     std::string l = raw[0] == '@' ? raw.substr(std::min(raw.size(), raw.find(' ') + 1)) : raw;
     auto t = m.tags.find("time");
+    std::string tm = t == m.tags.end() ? "" : t->second;
+    // each client gets these as it asked for them: JOIN with the account and real name (extended-join), NAMES with user@host (userhost-in-names) and every prefix (multi-prefix)
+    auto each = [&](const std::function<std::string(const BncClient&)>& as) {
+        for (auto& cl : bncs)
+            if (cl->on && cl->net == s->name) bnc_put(*cl, (cl->cap_time && !tm.empty() ? "@time=" + tm + " " : "") + as(*cl));
+    };
+    if (c == "JOIN") {
+        bool ext = s->caps.count("extended-join") && m.params.size() >= 3;
+        each([&](const BncClient& cl) { return ":" + m.prefix + " JOIN " + m.p(0) + (cl.caps.count("extended-join") ? " " + (ext ? m.p(1) : std::string("*")) + " :" + (ext ? m.p(2) : "") : ""); });
+        return;
+    }
+    if (c == "353" && m.params.size() >= 4) {
+        each([&](const BncClient& cl) {
+            std::string ns;
+            for (auto& w : split(m.last(), ' ')) {
+                size_t k = std::min(w.find_first_not_of(s->prefix_chars), w.size());
+                std::string nick = w.substr(k), pre = w.substr(0, k);
+                if (size_t bang = nick.find('!'); bang != std::string::npos && !cl.caps.count("userhost-in-names")) nick.erase(bang);
+                if (!cl.caps.count("multi-prefix")) pre = pre.substr(0, 1);
+                ns += (ns.empty() ? "" : " ") + pre + nick;
+            }
+            return ":" + m.prefix + " 353 " + m.p(0) + " " + m.p(1) + " " + m.p(2) + " :" + ns;
+        });
+        return;
+    }
+    if (c == "INVITE" && irc_lower(m.p(0)) != irc_lower(s->nick)) {  // invite-notify: someone else's
+        bnc_relay(s, l, tm, "invite-notify");
+        return;
+    }
     // the clients get these only if they asked for them: a client that didn't can't read them
     const char* need = c == "AWAY" ? "away-notify" : c == "ACCOUNT" ? "account-notify" : c == "CHGHOST" ? "chghost" : c == "SETNAME" ? "setname" : nullptr;
-    bnc_relay(s, l, t == m.tags.end() ? "" : t->second, need);
+    bnc_relay(s, l, tm, need);
 }
 
 // a line of a tab as IRC, the way the client would have got it: in a private chat theirs come to us, ours go to them
@@ -108,8 +137,8 @@ void Core::bnc_line(BncClient& c, const std::string& raw) {
     if (cmd == "CAP") {
         std::string sub = m.p(0);
         for (auto& ch : sub) ch = (char)toupper((unsigned char)ch);
-        static const std::set<std::string> OFFER = {"server-time", "sasl", "echo-message", "batch", "draft/chathistory", "away-notify", "account-notify", "chghost", "setname", "multi-prefix"};
-        if (sub == "LS") c.cap_neg = !c.on, bnc_put(c, ":isekur CAP " + me + " LS :server-time sasl=PLAIN echo-message batch draft/chathistory away-notify account-notify chghost setname multi-prefix");
+        static const std::set<std::string> OFFER = {"server-time", "sasl", "echo-message", "batch", "draft/chathistory", "away-notify", "account-notify", "chghost", "setname", "multi-prefix", "extended-join", "userhost-in-names", "invite-notify"};
+        if (sub == "LS") c.cap_neg = !c.on, bnc_put(c, ":isekur CAP " + me + " LS :server-time sasl=PLAIN echo-message batch draft/chathistory away-notify account-notify chghost setname multi-prefix extended-join userhost-in-names invite-notify");
         else if (sub == "LIST") {
             std::string l;
             for (auto& x : c.caps) l += (l.empty() ? "" : " ") + x;
@@ -234,11 +263,16 @@ void Core::bnc_login(BncClient& c, bool ok) {
         Buffer* b = bp.get();
         if (b->srv != s || b->type == BT::STATUS || (b->type == BT::CHANNEL && !b->joined) || b->name[0] == '*') continue;  // *raw is ours
         if (b->type == BT::CHANNEL) {
-            bnc_put(c, ":" + n + "!isekur@isekur JOIN " + b->name);
+            std::string ext;
+            if (c.caps.count("extended-join")) {
+                auto me_e = b->nicks.find(irc_lower(n));
+                ext = " " + (me_e != b->nicks.end() && !me_e->second.account.empty() ? me_e->second.account : "*") + " :" + (me_e != b->nicks.end() ? me_e->second.realname : "");
+            }
+            bnc_put(c, ":" + n + "!isekur@isekur JOIN " + b->name + ext);
             if (!b->topic.empty()) num("332", b->name + " :" + b->topic);
             std::string names;
             for (auto& [k, e] : b->nicks) {
-                names += (names.empty() ? "" : " ") + e.prefix.substr(0, 1) + e.nick;
+                names += (names.empty() ? "" : " ") + (c.caps.count("multi-prefix") ? e.prefix : e.prefix.substr(0, 1)) + e.nick + (c.caps.count("userhost-in-names") && !e.host.empty() ? "!" + e.host : "");
                 if (names.size() > 400) num("353", "= " + b->name + " :" + names), names.clear();
             }
             if (!names.empty()) num("353", "= " + b->name + " :" + names);

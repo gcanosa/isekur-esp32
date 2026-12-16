@@ -44,12 +44,16 @@ static void get(Fetch& f, size_t cap = CAP, bool any = false, int secs = 20) {  
         esp_http_client_set_header(cl, "Host", host.c_str());
         esp_http_client_set_header(cl, "Accept", "text/html,application/xhtml+xml,application/json,*/*;q=0.5");
         int code = 0;
-        if (esp_http_client_open(cl, 0) == ESP_OK && esp_http_client_fetch_headers(cl) != ESP_FAIL) code = esp_http_client_get_status_code(cl);
+        bool post = !f.post.empty();
+        if (post) esp_http_client_set_method(cl, HTTP_METHOD_POST), esp_http_client_set_header(cl, "Content-Type", "text/plain; charset=utf-8");
+        if (esp_http_client_open(cl, post ? f.post.size() : 0) == ESP_OK && (!post || esp_http_client_write(cl, f.post.data(), f.post.size()) == (int)f.post.size()) &&
+            esp_http_client_fetch_headers(cl) != ESP_FAIL)
+            code = esp_http_client_get_status_code(cl);
         f.type = h.type.substr(0, h.type.find(';'));
         for (auto& ch : f.type) ch = (char)tolower((unsigned char)ch);
         f.type = trim(f.type);
         bool text = any || f.type.empty() || f.type.rfind("text/html", 0) == 0 || f.type.rfind("application/", 0) == 0;
-        if (code == 200 && text) {
+        if ((code == 200 || (post && code / 100 == 2)) && text) {
             std::vector<char> b(4096);
             int n;
             if (any) if (long long len = esp_http_client_get_content_length(cl); len > 0 && (size_t)len <= cap) f.body.reserve(len);
@@ -61,7 +65,7 @@ static void get(Fetch& f, size_t cap = CAP, bool any = false, int secs = 20) {  
             if (any && (f.body.size() >= cap || core.now_ms() >= until || !esp_http_client_is_complete_data_received(cl))) code = 0, f.body.clear();  // too big, too slow or cut short: none of it
         }
         esp_http_client_close(cl), esp_http_client_cleanup(cl);
-        if (code >= 301 && code <= 308) { if ((f.url = url_join(f.url, h.to)).empty()) return; continue; }
+        if (!post && code >= 301 && code <= 308) { if ((f.url = url_join(f.url, h.to)).empty()) return; continue; }
         f.status = code;
         return;
     }
@@ -139,6 +143,15 @@ bool fetch_file(const std::string& url, size_t cap, std::string& out) {
     get(f, cap, true, 180);
     out = std::move(f.body);
     return f.status == 200 && !out.empty();
+}
+
+// a POST of text (a paste): the status and what it answered; https, a public address
+int fetch_post(const std::string& url, const std::string& text, std::string& out) {
+    Fetch f;
+    f.url = url, f.post = text;
+    get(f, 4096, true, 30);
+    out = std::move(f.body);
+    return f.status;
 }
 
 void fetch_start() {

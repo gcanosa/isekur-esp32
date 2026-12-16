@@ -27,13 +27,21 @@ static std::string edit_words(const std::string& list, const std::string& w, boo
     return add ? o + (o.empty() ? "" : " ") + w : o;
 }
 
-bool Core::ignored(Server* s, const std::string& prefix) {
-    if (prefix.find('!') == std::string::npos) return false;  // servers and services' notices stay
-    std::string who = irc_lower(prefix);
-    for (const std::string& sec : {std::string("server.") + s->name, std::string("general")})
-        for (auto& m : split(opt(sec, "ignore"), ' ')) if (!m.empty() && glob(irc_lower(m), who)) return true;
-    return false;
+std::string Core::ignore_types(Server* s, const std::string& prefix) {
+    if (prefix.find('!') == std::string::npos) return "";  // servers and services' notices stay
+    std::string who = irc_lower(prefix), out, types;
+    time_t now = time(nullptr), until;
+    for (const std::string& sec : {std::string("server.") + s->name, std::string("general")})  // general: /ignore -w, every network
+        for (auto& e : split(opt(sec, "ignore"), ' ')) {
+            std::string mask = ign_mask(e, &until, &types);
+            if ((!until || until > now) && !mask.empty() && glob(irc_lower(mask), who)) {
+                if (types.find('x') != std::string::npos) return "";  // an exception wins over any ignore
+                out += types;
+            }
+        }
+    return out;
 }
+bool Core::ignored(Server* s, const std::string& prefix) { return ignore_types(s, prefix).find_first_of("pcntidj") != std::string::npos; }
 bool Core::hilight_word(Server* s, const std::string& text) {  // hilight_words: whole words, * inside
     std::string ws = opt("server." + s->name, "hilight_words");
     if (ws.empty()) return false;
@@ -151,7 +159,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         if (!s) return err("Go to a network's tab first");
         if (s->state != SS::CONNECTED && cmd != "topicrotate") return err("Not connected to " + s->name);
     }
-    if (is({"ignore", "unignore", "hilight", "notify", "perform", "autoconnect"}) && !s && !(cmd == "ignore" && args.rfind("-w", 0) == 0)) return err("Go to a network's tab first");
+    if (is({"hilight", "notify", "perform", "autoconnect"}) && !s) return err("Go to a network's tab first");
     bool in_chan = b->type == BT::CHANNEL;
     bool chat = s && (in_chan || b->type == BT::QUERY) && b->name[0] != '*';
     if (cmd == "spoiler") {  // black on black, as most clients hide one: the webchat shows it on a click, /reveal here
@@ -351,28 +359,74 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
                  ST[(int)x->state] + (x->state == SS::CONNECTED ? " as " + x->nick : ""));
         return true;
     }
-    if (cmd == "ignore" || cmd == "unignore") {
-        bool all = args.rfind("-w", 0) == 0;
-        if (all) args = trim(args.substr(2));
-        std::string where = all || !s ? "general" : sec, m = word(args);
-        if (m.empty()) {
-            std::string g = opt("general", "ignore"), n = s ? opt(sec, "ignore") : "";
-            std::string on = all || !s ? std::string("every network") : s->name, l = all || !s ? g : n;  // as iSekur
-            info(l.empty() ? "Ignore list on " + on + " is empty" : "Ignoring on " + on + ": " + l);
-            if (!all && s && !g.empty()) info("On every network too: " + g);
+    if (cmd == "ignore" || cmd == "unignore") {  // mIRC's: /ignore [-pcntidjkx] [-w] [-r] [-u time] [nick|mask [0-9]]
+        // types: p private, c channel, n notice, t CTCP, i invite, d DCC, j joins/parts/quits/nicks, k strip colors, x exception
+        std::string types, usage = "Usage: /ignore [-pcntidjkx] [-w] [-r] [-u time] [nick|mask [0-9]]  (/help ignore)";
+        bool all = false, rm = cmd == "unignore";
+        time_t now = time(nullptr), span = 0;
+        std::vector<std::string> av = split(args, ' '), rest;
+        for (size_t i = 0; i < av.size(); i++) {
+            const std::string& a = av[i];
+            if (a.size() < 2 || a[0] != '-') { rest.push_back(a); continue; }
+            if (a == "-t" && i + 2 < av.size() && parse_span(av[i + 1])) { span = parse_span(av[++i]); continue; }  // the old "-t 2h mask"; -t alone is CTCPs, as in mIRC
+            for (size_t j = 1; j < a.size(); j++) {
+                char ch = a[j];
+                if (ch == 'w') all = true;
+                else if (ch == 'r') rm = true;
+                else if (ch == 'l') {}  // list: what no mask does anyway
+                else if (ch == 'u') {   // -u60 or -u 2h; a bare number is seconds, as in mIRC
+                    std::string v = j + 1 < a.size() ? a.substr(j + 1) : i + 1 < av.size() ? av[++i] : "";
+                    span = v.find_first_not_of("0123456789") == std::string::npos ? atol(v.c_str()) : parse_span(v);
+                    if (v.empty() || span <= 0 || span > 100000000LL * 604800) return err(usage + "  (time: 60, 30m, 2h, 1d12h)");
+                    break;
+                } else if (strchr("pcntidjkx", ch)) { if (types.find(ch) == std::string::npos) types += ch; }
+                else return err(usage);
+            }
+        }
+        if (!all && !s) return err("Ignores are per network: use it in one of its tabs, or -w for every network");
+        std::string isec = all ? "general" : sec, where = all ? "every network" : s->name;
+        std::vector<std::string> masks;  // the live entries: one that ran out is dropped here
+        for (auto& e : split(opt(isec, "ignore"), ' ')) {
+            time_t until;
+            ign_mask(e, &until);
+            if (!until || until > now) masks.push_back(e);
+        }
+        if (rest.empty()) {
+            std::string shown;
+            for (auto& e : masks) {
+                time_t until;
+                std::string ty, m = ign_mask(e, &until, &ty);
+                shown += (shown.empty() ? "" : " ") + m + (ty != "pcntid" ? " [" + ty + "]" : "") + (until ? " (" + fmt_dur((long)(until - now)) + " left)" : "");
+            }
+            info(masks.empty() ? "Ignore list on " + where + " is empty" : "Ignoring on " + where + ": " + shown);
+            if (!all && !opt("general", "ignore").empty()) info("On every network too: /ignore -lw");
             return true;
         }
-        m = mask_of(m);
-        if (cmd == "unignore") {
-            bool had = has_word(opt("general", "ignore"), m) || (s && has_word(opt(sec, "ignore"), m));
-            if (!had) return err(m + " isn't ignored");
-            cfg["general"]["ignore"] = edit_words(opt("general", "ignore"), m, false);
-            if (s) cfg[sec]["ignore"] = edit_words(opt(sec, "ignore"), m, false);
-            save = true;
-            return info("No longer ignoring " + m + (all || !s ? " on every network" : " on " + s->name) + " (saved)");
+        std::string mask = rest[0];
+        if (rest.size() > 1) {  // nick N: their address, as the nicklists know it
+            const std::string& n = rest[1];
+            if (n.size() != 1 || !isdigit((unsigned char)n[0])) return err(usage);
+            std::string uh;
+            for (auto& o : bufs)
+                if (s && o->srv == s)
+                    if (auto f = o->nicks.find(irc_lower(mask)); f != o->nicks.end() && !f->second.host.empty()) { uh = f->second.host; break; }
+            if (uh.empty()) return err("No address known for " + mask + " (/whois it, or join a channel with it)");
+            mask = ign_addr(mask, uh, n[0] - '0');
+        } else if (mask.find('!') == std::string::npos && mask.find('@') == std::string::npos) mask += "!*@*";
+        auto it = std::find_if(masks.begin(), masks.end(), [&](const std::string& e) { return irc_lower(ign_mask(e)) == irc_lower(mask); });
+        if (rm) {
+            if (it == masks.end()) return err(mask + " is not ignored on " + where);
+            masks.erase(it);
+        } else {  // again: the new types and time (or for good) replace the old
+            std::string e = mask + (types.empty() || types == "pcntid" ? "" : "," + types) + (span ? "=" + std::to_string((long long)(now + span)) : "");
+            if (it == masks.end()) masks.push_back(e);
+            else *it = e;
         }
-        cfg[where]["ignore"] = edit_words(opt(where, "ignore"), m, true), save = true;
-        return info("Ignoring " + m + (where == "general" ? " on every network" : " on " + s->name) + " (saved)");
+        std::string joined;
+        for (auto& m : masks) joined += (joined.empty() ? "" : " ") + m;
+        cfg[isec]["ignore"] = joined, save = true;
+        std::string what = types.empty() || rm ? "" : types == "x" ? " (an exception: never ignored)" : " (" + types + ")";
+        return info((rm ? "No longer ignoring " : types == "x" ? "Never ignoring " : "Ignoring ") + mask + what + " on " + where + (span && !rm ? " for " + fmt_dur((long)span) : "") + " (saved)");
     }
     if (cmd == "hilight") {
         std::string op = word(args), w = word(args), l = opt(sec, "hilight_words");
@@ -423,10 +477,88 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         al[n] = trim(args), save = true;
         return info((had ? "Changed /" : "Made /") + n + " = " + al[n] + " (saved)");
     }
-    if (cmd == "perform") {
-        if (args.empty()) return info(opt(sec, "perform").empty() ? "Nothing runs when " + s->name + " connects: /perform /msg Bot ident pass sets it, /perform \"\" clears it" : "Runs when " + s->name + " connects: " + opt(sec, "perform") + " (/perform \"\" clears it)");
-        put("perform", args == "\"\"" ? "" : args);
-        return info("Saved: run at every connect to " + s->name);
+    if (cmd == "perform") {  // /perform [add <command> | set N <command> | del N | move N M | preset <name>]: run on connect, before autojoin
+        std::vector<std::string> pl;  // the setting is "/cmd && /cmd"
+        for (std::string v = opt(sec, "perform"); !v.empty();) {
+            size_t e = v.find("&&");
+            std::string c = trim(v.substr(0, e));
+            v = e == std::string::npos ? "" : v.substr(e + 2);
+            if (!c.empty()) pl.push_back(c[0] == '/' ? c : "/" + c);
+        }
+        auto show = [](std::string c) {  // /msg Bot IDENTIFY secret: the password stays out of sight
+            auto w = split(c, ' ');
+            static const std::set<std::string> V = {"identify", "id", "login", "auth", "ident", "register"};
+            if (w.size() >= 4 && irc_lower(w[0]) == "/msg" && V.count(irc_lower(w[2])) && w.back()[0] != '$') w.back() = "********";
+            c.clear();
+            for (auto& x : w) c += (c.empty() ? "" : " ") + x;
+            return c;
+        };
+        auto keep = [&](const std::string& said) {
+            std::string o;
+            for (auto& c : pl) o += (o.empty() ? "" : " && ") + c;
+            put("perform", o);
+            info(said + " (saved)");
+        };
+        std::string full = trim(args), sub = irc_lower(word(args)), a1 = trim(args);
+        if (full == "\"\"") return pl.clear(), keep("Nothing runs when " + s->name + " connects now"), true;
+        if (sub.empty()) {
+            if (pl.empty()) info("Nothing runs when " + s->name + " connects: /perform add /msg Bot ident pass, or /perform preset undernet|quakenet|eggdrop|idlerpg");
+            else info("On connect to " + s->name + ", before autojoin:");
+            for (size_t i = 0; i < pl.size(); i++) info("  " + std::to_string(i + 1) + ". " + show(pl[i]));
+            return true;
+        }
+        if (sub != "add" && sub != "set" && sub != "del" && sub != "move" && sub != "preset") return put("perform", full), info("Saved: run at every connect to " + s->name), true;  // /perform /msg Bot ident pass: all of it at once
+        std::string n1 = sub == "set" || sub == "del" || sub == "move" ? word(args) : "";
+        int n = atoi(n1.c_str());
+        bool has_n = n >= 1 && n <= (int)pl.size();
+        std::string c = trim(args);
+        if (!c.empty() && c[0] != '/') c = "/" + c;
+        if (c.find("&&") != std::string::npos) return err("One command at a time, without && in it (it separates them in /set)");
+        if (sub == "add" && !c.empty()) return pl.push_back(c), keep("Added to " + s->name + "'s on-connect commands: " + show(c)), true;
+        if (sub == "set" && has_n && !c.empty()) return pl[n - 1] = c, keep(s->name + "'s on-connect command " + n1 + ": " + show(c)), true;
+        if (sub == "del" && has_n) return pl.erase(pl.begin() + n - 1), keep("Removed " + s->name + "'s on-connect command " + n1), true;
+        if (sub == "move" && has_n && !trim(args).empty()) {
+            int to = std::max(1, std::min((int)pl.size(), atoi(trim(args).c_str())));
+            std::string m = pl[n - 1];
+            pl.erase(pl.begin() + n - 1), pl.insert(pl.begin() + to - 1, m);
+            return keep(s->name + "'s on-connect command " + n1 + " is now " + std::to_string(to)), true;
+        }
+        if (sub == "preset" && !a1.empty()) {  // asks for what the line needs, adds it; X and Q also set +x
+            struct P { const char *name, *title, *tgt, *verb; bool user; };
+            static const P presets[] = {
+                {"undernet", "Undernet X login", "x@channels.undernet.org", "login", true},
+                {"quakenet", "QuakeNet Q login", "Q@CServe.quakenet.org", "AUTH", true},
+                {"eggdrop", "Eggdrop ident", "", "ident", false},
+                {"idlerpg", "IdleRPG login", "", "LOGIN", true},
+            };
+            const P* p = nullptr;
+            for (auto& x : presets) if (irc_lower(a1) == x.name) p = &x;
+            if (!p) return err("No preset " + a1 + ": undernet, quakenet, eggdrop or idlerpg");
+            std::vector<std::string> inf = {std::string("Sent to ") + (*p->tgt ? p->tgt : "the bot"), "each time " + s->name + " connects, before autojoin.",
+                                            "Saved in the settings."};
+            std::string net = s->name;
+            auto finish = [this, b, net, p](const std::string& bot, const std::string& user, const std::string& pw) {
+                if (pw.empty()) return;
+                exec(b, "/perform add /msg " + bot + " " + p->verb + (p->user ? " " + user : "") + " " + pw);
+                std::string sc = "server." + net, u = opt(sc, "umodes");
+                if (!*p->tgt || u.find('x') != std::string::npos) return;  // X and Q: +x hides your host before the joins
+                size_t sg = u.find_last_of("+-");
+                u += u.empty() ? "+x" : sg != std::string::npos && u[sg] == '-' ? "+x" : "x";
+                cfg[sc]["umodes"] = u, save = true;
+                print(b, LK::INFO, net + "'s user modes on connect: " + u + " (saved)");
+            };
+            auto ask_pw = [this, b, p, inf, finish](const std::string& bot, const std::string& user) {
+                ask(b, "password", [finish, bot, user](const std::string& pw) { finish(bot, user, pw); }, true, p->title, inf);
+            };
+            auto ask_user = [this, b, p, inf, ask_pw](const std::string& bot) {
+                if (!p->user) return ask_pw(bot, "");
+                ask(b, "username", [ask_pw, bot](const std::string& u) { if (!u.empty()) ask_pw(bot, u); }, false, p->title, inf);
+            };
+            if (*p->tgt) ask_user(p->tgt);
+            else ask(b, "bot's nick", [ask_user](const std::string& bot) { if (!bot.empty()) ask_user(bot); }, false, p->title, inf);
+            return true;
+        }
+        return err("Usage: /perform [add <command> | set N <command> | del N | move N M | preset undernet|quakenet|eggdrop|idlerpg]");
     }
     if (cmd == "autoconnect") {
         if (args != "on" && args != "off") return info(s->name + (opt(sec, "autoconnect") == "false" ? " doesn't connect" : " connects") + " when iSekur starts (/autoconnect on|off)");
@@ -482,6 +614,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         if (b == home || n == 1) return err("The home tab stays first");
         auto it = std::find_if(bufs.begin(), bufs.end(), [&](auto& x) { return x.get() == b; });
         auto keep = std::move(*it);
+        keep->placed = true;  // autosort leaves it where you put it
         bufs.erase(it), bufs.insert(bufs.begin() + (n - 1), std::move(keep)), ver++;
         if (cast) cast(web_order());
         return true;
@@ -514,7 +647,8 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         std::string n = word(args), mins = cmd == "tempban" ? word(args) : "";
         int m = atoi(mins.c_str());
         if (n.empty() || (cmd == "tempban" && (m < 1 || m > 10080))) return err(cmd == "tempban" ? "Usage: /tempban nick minutes(1-10080) [reason]" : "Usage: /kickban nick [reason]");
-        std::string mask = mask_of(n);  // ponytail: nick!*@*, no host kept in the nicklist
+        std::string mask = mask_of(n);  // nick!*@*, or *!*@host once the nicklist knows it (userhost-in-names, WHOX, JOIN)
+        if (auto it = b->nicks.find(irc_lower(n)); it != b->nicks.end() && it->second.host.find('@') != std::string::npos) mask = "*!*@" + it->second.host.substr(it->second.host.find('@') + 1);
         if (cmd == "tempban" && tempbans.size() >= 50) return err("50 temp bans are pending already");
         send(s, "MODE " + ch + " +b " + mask), send(s, "KICK " + ch + " " + n + (args.empty() ? "" : " :" + args));
         if (cmd == "tempban") {
@@ -523,7 +657,11 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         }
         return true;
     }
-    if (cmd == "bans") return send(s, "MODE " + ch + " +b"), true;
+    if (cmd == "bans") {  // /bans [b|e|I|q]: bans, exceptions, invite exceptions, quiets
+        std::string k = trim(args).empty() ? "b" : trim(args);
+        if (k.size() != 1 || !strchr("beIq", k[0])) return err("Usage: /bans [b|e|I|q]  (bans, exceptions, invite exceptions, quiets)");
+        return send(s, "MODE " + ch + " +" + k), true;
+    }
     if (is({"massop", "massdeop", "massvoice", "massdevoice", "masskick"})) {
         bool yes = args.rfind("-yes", 0) == 0;
         if (yes) args = trim(args.substr(4));
@@ -1105,7 +1243,7 @@ void Core::conf_cmd(Buffer* b, const std::string& cmd) {
     }
     int n = 0;  // checkconf
     for (auto& [sec, kv] : cfg) {
-        if (sec == "login" || sec == "keys" || sec == "alias" || sec == "wifi") continue;  // not settings /set changes
+        if (sec == "login" || sec == "keys" || sec == "alias" || sec == "wifi" || sec.rfind("store.", 0) == 0) continue;  // not settings /set changes
         bool srv = sec.rfind("server.", 0) == 0;
         for (auto& [k, v] : kv) {
             if (v.empty() || (sec == "general" && (k == "lock" || k == "lock_password_hash"))) continue;

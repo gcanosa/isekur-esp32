@@ -39,8 +39,9 @@ static const std::vector<HelpInfo> HELP = {
     {"part", "Channels", "Leaves a channel; its tab stays with what was said (/close closes it).", "/part\n/part #linux bye all"},
     {"close", "Channels", "Closes this tab; a channel is left first.", "/close"},
     {"cycle", "Channels", "Leaves this channel and joins it again (to get ops back from a bot, or see the topic fresh).", "/cycle"},
-    {"topic", "Channels", "Alone: shows the topic. With text: sets it (where you may).", "/topic\n/topic Release on Friday"},
-    {"names", "Channels", "Lists who is in this channel, ops first.", "/names"},
+    {"topic", "Channels", "Alone: shows the topic. With text: sets it (where you may); -delete clears it. A #channel first works on that one from any tab.",
+     "/topic\n/topic Release on Friday\n/topic -delete\n/topic #isekur"},
+    {"names", "Channels", "Lists who is in this channel, ops first. With a #channel: asks the server for that one.", "/names\n/n #isekur"},
     {"invite", "Channels", "Invites a nick to this channel, or the one given.", "/invite bob\n/invite bob #team"},
     {"list", "Channels", "Asks the network for its channels and shows them in a *channels tab of their own: busiest first, with users and topic. "
                          "A mask asks for fewer; sort name or users orders them (twice: the other way); filter keeps the rows with that text. "
@@ -57,12 +58,12 @@ static const std::vector<HelpInfo> HELP = {
     {"dehalfop", "Operators", "Takes halfop (-h).", "/dehalfop bob"},
     {"voice", "Operators", "Gives voice (+v): they can talk in a moderated channel.", "/voice bob"},
     {"devoice", "Operators", "Takes voice (-v).", "/devoice bob"},
-    {"kick", "Operators", "Puts someone out of the channel; they can come back.", "/kick spammer\n/kick bob calm down"},
-    {"ban", "Operators", "Bans a mask (nick!user@host, * for any part): who matches can't join.", "/ban *!*@spam.example\n/ban troll!*@*"},
+    {"kick", "Operators", "Puts someone out of the channel; they can come back. In a channel's tab the channel can be left out.", "/kick spammer\n/kick bob calm down\n/kick #chan troll bye"},
+    {"ban", "Operators", "Bans a mask (nick!user@host, * for any part): who matches can't join. A bare nick bans nick!*@*; /kickban finds the host. Alone: the ban list (/bans).", "/ban\n/ban troll\n/ban *!*@spam.example"},
     {"unban", "Operators", "Lifts a ban.", "/unban *!*@spam.example"},
-    {"kickban", "Operators", "Bans the nick's host and kicks them.", "/kickban troll\n/kb troll bye"},
+    {"kickban", "Operators", "Bans the nick's host (*!*@host, when the nick list knows it) and kicks them.", "/kickban troll\n/kb troll bye"},
     {"tempban", "Operators", "As /kickban, and the ban is lifted after the minutes given (while the board is on).", "/tempban troll 10 cool off"},
-    {"bans", "Operators", "The channel's ban list.", "/bans"},
+    {"bans", "Operators", "The channel's ban list. b is the default; e lists the ban exceptions, I the invite exceptions, q the quiets, on servers that have them.", "/bans\n/bans e"},
     {"mode", "Operators", "Alone: this channel's modes. Else sets modes on a channel or on yourself.", "/mode\n/mode +m\n/mode #team +k secret\n/mode mynick +i"},
     {"massop", "Operators", "Ops everyone in the channel, a few at a time.", "/massop"},
     {"massdeop", "Operators", "Deops everyone but you.", "/massdeop"},
@@ -75,8 +76,13 @@ static const std::vector<HelpInfo> HELP = {
     {"nick", "People", "Changes your nick on this network; server.<name>.nick keeps it for the next connect.", "/nick coolname"},
     {"whois", "People", "Who someone is: their host, channels, server, away and idle time.", "/whois bob"},
     {"setname", "People", "Changes your real name without reconnecting, where the server allows it (IRCv3 setname).", "/setname Bob the Builder"},
-    {"ignore", "People", "Hides what someone says, on this network (-w: on all of them). A nick or a mask; alone, the list.", "/ignore troll\n/ignore -w *!*@spam.example\n/ignore"},
-    {"unignore", "People", "Stops ignoring.", "/unignore troll"},
+    {"ignore", "People", "Each network has its own list: the same nick elsewhere is often someone else; -w puts it on the list for every network. A bare nick becomes nick!*@*; "
+                         "a nick and a type 0-9 takes their address from the nick lists, as mIRC does: 0 *!user@host, 1 *!*user@host, 2 *!*@host, 3 *!*user@*.host, 4 *!*@*.host, 5-9 the same with the nick. "
+                         "Without type letters their messages, notices, CTCPs and invites are dropped; with them only those: p private messages, c channel messages, n notices, t CTCPs, i invites, "
+                         "d DCCs, j their joins, parts, quits and nick changes, k strips their colors instead. -x makes the mask an exception that is never ignored (a friend on an ignored host). "
+                         "-u ends the ignore by itself after that time (60 is seconds, as in mIRC; 30m, 2h, 1d12h, 1w); -r removes. Ignoring a mask again replaces its types and time.",
+     "/ignore\n/ignore spammer\n/ignore -u2h spammer\n/ignore -pn bot\n/ignore -j chatty\n/ignore -k rainbow\n/ignore troll 2\n/ignore -w *!*@*.evil.host\n/ignore -x friend!*@*.evil.host\n/ignore -r spammer"},
+    {"unignore", "People", "On this network (-w: the list for every network). Use the mask as /ignore lists it.", "/unignore spammer!*@*\n/unignore -w *!*@*.evil.host"},
     {"notify", "People", "Tells you when a nick comes online or leaves (MONITOR where the server has it, else a look every minute).", "/notify add bob alice\n/notify del bob\n/notify"},
     {"hilight", "People", "Words that light a line up as your nick does, on this network.", "/hilight add release\n/hilight del release\n/hilight"},
     // ---- Networks
@@ -89,8 +95,10 @@ static const std::vector<HelpInfo> HELP = {
     {"reconnect", "Networks", "Disconnects and connects again.", "/reconnect"},
     {"quit", "Networks", "Disconnects from every network, with a message.", "/quit back soon"},
     {"autoconnect", "Networks", "Whether this network connects when the board starts.", "/autoconnect off"},
-    {"perform", "Networks", "Commands run each time this network connects: split by &&. Alone: the list; \"\" empties it.",
-     "/perform /msg NickServ IDENTIFY secret && /mode mynick +x\n/perform\n/perform \"\""},
+    {"perform", "Networks", "Alone, lists this network's on-connect commands (passwords as ********). They run in order once connected, after the user modes (umodes) and before autojoin. "
+                            "add / set / del / move change the list and keep it at once. preset asks what a login needs and adds it: undernet (X), quakenet (Q), eggdrop (ident), idlerpg; X and Q also add +x. "
+                            "\"\" empties it; the old /perform /msg Bot ident pass && /mode me +x still sets all of it at once.",
+     "/perform\n/perform preset undernet\n/perform add /msg MyBot ident s3cret\n/perform add /oper me s3cret\n/perform del 2\n/perform \"\""},
     {"raw", "Networks", "Sends a line to the server as it is (any command it knows).", "/raw PRIVMSG bob :hi\n/quote MOTD"},
     {"rawlog", "Networks", "Opens a tab with every line to and from this network as it goes (passwords hidden), to see what's wrong.", "/rawlog"},
     {"certfp", "Networks", "The board's own certificate fingerprint. /set server.<name>.tls_cert on sends it when connecting; tell NickServ once "
@@ -146,12 +154,25 @@ static const std::vector<HelpInfo> HELP = {
                           "update gets the catalog's newer version of the ones installed (or of the one named), remove takes one off. Each file is checked against the catalog's sha256; "
                           "they are kept in the board's flash (up to 40 KB together) and stay through an /update.",
      "/theme\n/theme nord\n/theme available\n/theme install amoled\n/theme update\n/theme remove amoled"},
-    {"plugin", "Settings", "iSekur's plugins that are built in here: autoaway, preview (link previews), screensaver, twilight. Alone: a window with them; "
+    {"plugin", "Settings", "iSekur's plugins that are built in here: autoaway, preview (link previews), screensaver, twilight, autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push and more. Alone: a window with them; "
                            "enable and disable switch one; set changes its settings.",
      "/plugin\n/plugin enable autoaway\n/plugin set autoaway idle 20"},
     {"screensaver", "Settings", "Starts a screensaver in the console and the webchat; any key ends it. /plugin screensaver starts one by itself when idle.", "/screensaver matrix\n/screensaver stars"},
     {"twilight", "Settings", "Warmer colors at night, by the sun where you are: preview shows it now, off pauses it, auto follows the sun, a number fixes the warmth (Kelvin).",
      "/twilight preview\n/twilight off 60\n/twilight 3400\n/twilight auto"},
+    {"awaylog", "Settings", "The awaylog plugin keeps your highlights and private messages while you're away or nothing is attached. When you're back: a summary in each network's console. "
+                            "Alone: what came, again, in this tab (or so far, while you're still away); clear forgets it.", "/awaylog\n/awaylog clear"},
+    {"seen", "Settings", "The seen plugin remembers talking, joins, parts, quits and nick changes in your channels (until a restart). /seen nick says when and where. "
+                         "With seen.reply on, !seen nick said in a channel is answered there, once every 10 seconds at most.", "/seen bob"},
+    {"remind", "Settings", "The remind plugin: a reminder after 10m, 1h30m, 2d, 1w or at 18:30, shown in the tab you set it in and the one you're on. Saved in flash: one that came due while the board was off shows when it starts. "
+                           "Alone: the list; del n removes one.", "/remind 10m check the build\n/remind 18:30 call home\n/remind\n/remind del 2"},
+    {"pmguard", "Settings", "The pmguard plugin holds private messages from people you haven't let through (20 lines each, 50 people): you're told once, and a notice goes back (pmguard.reply, off: none). "
+                            "allow opens the query with what they said and lets them through from then on, show prints what is held, drop forgets it, deny holds them again, allowed lists who is let through. "
+                            "People you /msg or /query are let through; services and notices always are.", "/pmguard\n/pmguard allow bob\n/pmguard show bob\n/pmguard allowed"},
+    {"pasteguard", "Settings", "The pasteguard plugin sends a paste of pasteguard.lines lines or more (chat only) to a pastebin (pasteguard.service, paste.rs) and says the link. If the upload fails nothing is sent: "
+                               "send says the lines as they are, retry tries again.", "/pasteguard retry\n/pasteguard send"},
+    {"push", "Settings", "The push plugin sends your highlights and private messages to your phone while you're away or nothing is attached: ntfy (push.topic) or a Telegram bot (push.token, push.chat), "
+                         "up to push.max a minute. test sends one now.", "/push test"},
     // ---- The board
     {"status", "Board", "The board: its address, memory, Wi-Fi, uptime and the time.", "/status"},
     {"sysinfo", "Board", "The board on one line: host, system, CPU, load, uptime, memory, flash, SD card, Wi-Fi, temperature (or the parts named). "

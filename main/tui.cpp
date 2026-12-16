@@ -96,8 +96,8 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         const Line& l = *lp;
         std::string ts = bare ? "" : fmt_time(l.ts, tf), nick = bare ? "" : l.nick, text = l.text;
         Style ns = def, st = def;
-        static const char* EL[] = {"default", "action", "notice", "join", "part", "quit", "event", "event", "event", "info", "error"};
-        static const char* MARK[] = {"", "*", "", "-->", "<--", "<--", "--", "--", "--", "--", "!!"};
+        static const char* EL[] = {"default", "action", "notice", "join", "part", "quit", "event", "event", "event", "info", "error", "event"};
+        static const char* MARK[] = {"", "*", "", "-->", "<--", "<--", "--", "--", "--", "--", "!!", "--"};
         if (l.kind == LK::MSG) {
             ns = over(l.self ? T.get("msg_self") : l.hilight ? T.get("hilight") : Style{nick_rgb(T, l.nick), -1, 0}, def);
             if (l.self && self_fg >= 0) ns.fg = self_fg;
@@ -904,6 +904,7 @@ void Tui::enter_key() {
             if (e == std::string::npos) break;
             a = e + 3;
         }
+        if (c.plug_paste(c.active, v) || c.multi_paste(c.active, v)) return;  // pasteguard: a link instead, no question
         int max = atoi(c.opt("general", "paste_confirm").c_str());
         if (max > 0 && (int)v.size() > max) { pasted = v; return; }
         for (auto& one : v) c.exec(c.active, one);

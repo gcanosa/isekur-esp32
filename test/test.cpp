@@ -391,6 +391,15 @@ int main(int, char** argv) {
         feed(":me_!u@h PRIVMSG #auto :from elsewhere\r\n");  // from a client of the upstream bouncer: everyone gets it
         assert(out(*bc) == ":me_!u@h PRIVMSG #auto :from elsewhere\n" && b->lines.back().self);
         s->caps.erase("echo-message");
+        // extended-join, userhost-in-names, invite-notify: each client gets them as it asked for them
+        other->caps.insert("multi-prefix"), other->caps.insert("extended-join"), other->caps.insert("userhost-in-names"), other->caps.insert("invite-notify"), out(*bc), out(*other);
+        s->caps.insert("extended-join"), s->caps.insert("userhost-in-names"), s->caps.insert("invite-notify");
+        feed(":kimj!ku@kh.example JOIN #auto kimacct :Kim Real\r\n");
+        assert(out(*bc) == ":kimj!ku@kh.example JOIN #auto\n" && out(*other) == ":kimj!ku@kh.example JOIN #auto kimacct :Kim Real\n");
+        feed(":x 353 me_ = #zz :~@kim!ku@kh.example zed!z@zh\r\n");
+        assert(out(*bc) == ":x 353 me_ = #zz :~kim zed\n" && out(*other) == ":x 353 me_ = #zz :~@kim!ku@kh.example zed!z@zh\n");
+        feed(":bob!u@h INVITE zed #auto\r\n"), assert(out(*bc).empty() && out(*other) == ":bob!u@h INVITE zed #auto\n");
+        s->caps.erase("extended-join"), s->caps.erase("userhost-in-names"), s->caps.erase("invite-notify");
         // SASL PLAIN, echo-message, CHATHISTORY, cap-gated events
         auto v3 = std::make_shared<BncClient>();
         c.bnc_add(v3);
@@ -1197,11 +1206,244 @@ int main(int, char** argv) {
         for (const char* k : {"send_typing", "tab_bar_position", "colors", "cursor", "bell_notifications", "paste_confirm", "complete_suffix", "statusbar"}) c.exec(c.home, std::string("/set ") + k + " \"\"");
     }
 
+    // accounts and hosts: extended-join, account-notify, account-tag, chghost, userhost-in-names, WHOX, invite-notify; cap-notify
+    {
+        feed(":x CAP me_ NEW :account-notify away-notify foo\r\n"), assert((clock += 60000, all(c.take(s))) == "CAP REQ :account-notify away-notify\r\n");
+        feed(":x CAP me_ ACK :account-notify away-notify\r\n"), assert(s->caps.count("account-notify") && c.take(s).empty());  // late: nothing starts again
+        feed(":x CAP me_ DEL :away-notify\r\n"), assert(!s->caps.count("away-notify"));
+        for (const char* k : {"extended-join", "account-tag", "chghost", "userhost-in-names", "invite-notify"}) s->caps.insert(k);
+        feed(":kim!ku@kh.example JOIN #auto kimacct :Kim Real\r\n");
+        assert(b->nicks["kim"].account == "kimacct" && b->nicks["kim"].realname == "Kim Real" && b->nicks["kim"].host == "ku@kh.example" && b->lines.back().text == "kim (ku@kh.example) [kimacct] has joined #auto");
+        feed(":kim!ku@kh.example JOIN #auto * :Kim Real\r\n"), assert(b->nicks["kim"].account.empty() && !has(b->lines.back().text, "["));
+        feed(":kim!ku@kh.example ACCOUNT acc2\r\n"), assert(b->nicks["kim"].account == "acc2");
+        feed(":kim!ku@kh.example ACCOUNT *\r\n"), assert(b->nicks["kim"].account.empty());
+        feed("@account=tagged :kim!ku@kh.example PRIVMSG #auto :hi\r\n"), assert(b->nicks["kim"].account == "tagged");
+        feed("@bot :kim!ku@kh.example PRIVMSG #auto :beep\r\n"), assert(b->nicks["kim"].bot);
+        feed(":kim!ku@kh.example CHGHOST ku new.host\r\n");
+        assert(b->nicks["kim"].host == "ku@new.host" && b->lines.back().kind == LK::HOST && b->lines.back().text == "kim changed host to ku@new.host");
+        feed(":kim!ku@new.host SETNAME :Kimberly\r\n"), assert(b->nicks["kim"].realname == "Kimberly" && b->lines.back().text == "kim changed real name to Kimberly");
+        feed(":bob!u@h INVITE zed #auto\r\n"), assert(b->lines.back().text == "bob invites zed to #auto");
+        feed(":x 900 me_ me_!u@h myacct :You are now logged in as myacct\r\n"), assert(s->status->lines.back().text == "You are now logged in as myacct");
+        feed(":x 734 me_ 100 nick :Monitor list is full\r\n"), assert(s->status->lines.back().kind == LK::ERROR && has(s->status->lines.back().text, "100 at most"));
+        feed(":x 005 me_ WHOX BOT=B :are supported\r\n"), assert(s->whox && s->botflag == "B");
+        feed(":me_!u@h JOIN #uh\r\n:x 353 me_ = #uh :@op1!ou@oh.example zed!z@zh\r\n"), clock += 60000, c.take(s), feed(":x 366 me_ #uh :End\r\n");
+        Buffer* uh = c.find(s, "#uh");
+        assert(uh->nicks["op1"].host == "ou@oh.example" && uh->nicks["zed"].host == "z@zh" && has(all(c.take(s)), "WHO #uh %tcuhnfar,777\r\n"));
+        feed(":x 354 me_ 777 #uh ou oh.example op1 HB@ opacct :Op Real\r\n:x 315 me_ #uh :End of WHO\r\n");
+        assert(uh->nicks["op1"].account == "opacct" && uh->nicks["op1"].realname == "Op Real" && uh->nicks["op1"].bot && !uh->nicks["op1"].away);
+        assert(has(web.back() + c.web_buf(uh, true), "[\"@\",\"op1\",0,1,\"opacct\",\"Op Real\"]"));
+        feed(":x RENAME #uh #uh2 :new name\r\n"), assert(uh->name == "#uh2" && c.find(s, "#uh2") == uh && uh->lines.back().text == "Channel #uh is now #uh2 (new name)");
+        c.exec(uh, "/part"), feed(":me_!u@h PART #uh2\r\n");
+        // /topic, /kick, /names with a channel; /bans letters; /ban alone
+        c.exec(b, "/topic -delete"), c.exec(b, "/topic #other"), c.exec(b, "/topic #other new one"), c.exec(c.home, "/topic -delete");
+        assert(has((clock += 60000, all(c.take(s))), "TOPIC #auto :\r\nTOPIC #other\r\nTOPIC #other :new one\r\n"));
+        c.exec(c.home, "/kick #auto troll bye"), c.exec(s->status, "/kick #auto troll bye"), assert(has((clock += 60000, all(c.take(s))), "KICK #auto troll :bye\r\n"));
+        c.exec(s->status, "/names #other"), assert(has((clock += 60000, all(c.take(s))), "NAMES #other\r\n"));
+        c.exec(b, "/bans x"), assert(b->lines.back().kind == LK::ERROR);
+        c.exec(b, "/bans e"), c.exec(b, "/ban"), assert(has((clock += 60000, all(c.take(s))), "MODE #auto +e\r\nMODE #auto +b\r\n"));
+        b->nicks["me_"].prefix = "@", c.exec(b, "/kickban kim"), assert(has((clock += 60000, all(c.take(s))), "MODE #auto +b *!*@new.host\r\nKICK #auto kim\r\n"));
+        // /ignore: by type, with a time, an exception, a nick's address
+        c.exec(s->status, "/ignore -pc troll"), assert(c.opt("server.ex", "ignore") == "troll!*@*,pc");
+        feed(":troll!u@h PRIVMSG #auto :ignored\r\n"), assert(b->lines.back().text != "ignored");
+        feed(":troll!u@h NOTICE #auto :shown\r\n"), assert(b->lines.back().text == "shown");
+        feed(":troll!u@h JOIN #auto\r\n"), assert(b->lines.back().kind == LK::JOIN);
+        c.exec(s->status, "/ignore -j troll"), assert(c.opt("server.ex", "ignore") == "troll!*@*,j");  // again: replaces the types
+        { size_t n = b->lines.size(); feed(":troll!u@h PART #auto\r\n"), assert(b->lines.size() == n); }
+        c.exec(s->status, "/ignore -x -w kim!*@*"), c.exec(s->status, "/ignore -u2h -pc spam"), assert(has(c.opt("server.ex", "ignore"), "spam!*@*,pc=") && c.opt("general", "ignore") == "kim!*@*,x");
+        feed(":spam!u@h PRIVMSG #auto :buy\r\n"), assert(b->lines.back().text != "buy");
+        feed(":spam!u@h NOTICE #auto :fine\r\n"), assert(b->lines.back().text == "fine");
+        c.exec(s->status, "/ignore -r spam"), feed(":spam!u@h PRIVMSG #auto :back\r\n"), assert(b->lines.back().text == "back");
+        c.exec(s->status, "/ignore kim 2"), assert(has(c.opt("server.ex", "ignore"), "*!*@new.host"));
+        c.exec(s->status, "/ignore -k rainbow"), feed(":rainbow!u@h PRIVMSG #auto :\x03" "04red\x0f text\r\n"), assert(b->lines.back().text == "red text");
+        for (const char* x : {"*!*@new.host", "troll!*@*", "rainbow!*@*"}) c.exec(s->status, std::string("/unignore ") + x);
+        c.exec(s->status, "/unignore -w kim!*@*"), assert(c.opt("server.ex", "ignore").empty() && c.opt("general", "ignore").empty());
+        assert(ign_addr("kim", "~ku@host.example.org", 4) == "*!*@*.example.org" && ign_addr("kim", "ku@10.1.2.3", 3) == "*!*ku@10.1.2.*" && parse_span("1d12h") == 129600 && parse_span("90") == 5400);
+        // /perform
+        c.exec(s->status, "/perform add /msg Bot ident s3cret"), c.exec(s->status, "/perform add /mode me_ +x"), c.exec(s->status, "/perform");
+        assert(c.opt("server.ex", "perform") == "/msg Bot ident s3cret && /mode me_ +x" && has(s->status->lines[s->status->lines.size() - 2].text, "1. /msg Bot ident ********"));
+        c.exec(s->status, "/perform move 2 1"), c.exec(s->status, "/perform set 2 /msg Bot ident other"), assert(c.opt("server.ex", "perform") == "/mode me_ +x && /msg Bot ident other");
+        c.exec(s->status, "/perform del 1"), assert(c.opt("server.ex", "perform") == "/msg Bot ident other");
+        c.exec(s->status, "/perform /msg A b && /mode me_ +i"), assert(c.opt("server.ex", "perform") == "/msg A b && /mode me_ +i");
+        c.exec(s->status, "/perform \"\""), assert(c.opt("server.ex", "perform").empty());
+        for (const char* k : {"extended-join", "account-tag", "chghost", "userhost-in-names", "invite-notify", "account-notify"}) s->caps.erase(k);
+    }
+
+    // the plugins that were Lua: autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push
+    {
+        for (const char* p : {"autosort", "awaylog", "keepnick", "seen", "remind", "pmguard", "pasteguard", "push"}) c.exec(c.home, std::string("/plugin enable ") + p);
+        auto sent = [&] { return clock += 60000, all(c.take(s)); };
+        auto last = [&](Buffer* x) { return x->lines.back().text; };
+        sent();
+        // pmguard: /query lets them through, a stranger is held, then allowed with what they said
+        c.exec(s->status, "/query zed"), c.exec(s->status, "/query al");
+        assert(has(c.opt("server.ex", "pm_allowed"), "zed") && has(c.opt("server.ex", "pm_allowed"), "al") && c.find(s, "al"));
+        feed(":stranger!u@h PRIVMSG me_ :hi there\r\n"), assert(!c.find(s, "stranger") && has(last(s->status), "Held a private message from stranger"));
+        assert(has(sent(), "NOTICE stranger :I don't take private messages"));
+        feed(":stranger!u@h PRIVMSG me_ :\x01" "ACTION waves\x01\r\n:NickServ!s@s NOTICE me_ :services\r\n:Serv!s@s PRIVMSG me_ :svc\r\n");
+        assert(!has(sent(), "NOTICE stranger") && c.find(s, "Serv"));
+        c.exec(s->status, "/pmguard"), assert(has(last(s->status), "stranger: 2 held, the first ") && has(last(s->status), "<stranger> hi there"));
+        c.exec(s->status, "/pmguard show stranger"), assert(has(last(s->status), "* stranger waves"));
+        c.exec(s->status, "/pmguard allow stranger");
+        assert(c.find(s, "stranger") && c.find(s, "stranger")->lines.size() >= 2 && has(c.find(s, "stranger")->lines[0].text, "<stranger> hi there") && has(c.opt("server.ex", "pm_allowed"), "stranger"));
+        feed(":stranger!u@h NICK stranger2\r\n"), assert(has(c.opt("server.ex", "pm_allowed"), "stranger2"));
+        c.exec(s->status, "/pmguard deny stranger2"), assert(!has(c.opt("server.ex", "pm_allowed"), "stranger2"));
+        c.exec(s->status, "/msg other hello"), assert(has(sent(), "PRIVMSG other :hello") && has(c.opt("server.ex", "pm_allowed"), "other"));
+        c.exec(s->status, "/pmguard allowed"), assert(has(last(s->status), "Let through on ex: ") && has(c.nick_menu(b, "bob").at(c.nick_menu(b, "bob").size() - 1).second + c.nick_menu(b, "bob").at(c.nick_menu(b, "bob").size() - 3).second, "/pmguard allow bob"));
+        // autosort: a network's tabs together, A to Z; a /moved one stays
+        c.plug_tick();
+        { std::vector<std::string> v; for (auto& x : c.bufs) if (x->srv == s && x.get() != s->status) v.push_back(irc_lower(x->name)); assert(c.bufs[1].get() == s->status && std::is_sorted(v.begin(), v.end())); }
+        c.exec(c.find(s, "zed"), "/move 3"), c.plug_tick(), assert(c.bufs[2]->name == "zed" && c.bufs[2]->placed);
+        // awaylog and push: while the server has you away
+        std::vector<std::string> urls;
+        c.get_file = [&](const std::string& u, size_t, std::function<void(bool, const std::string&)> done) { urls.push_back(u), done(true, "{}"); };
+        c.exec(c.home, "/set push.topic mytopic");
+        feed(":bob!u@h PRIVMSG #auto :hey me_ here\r\n"), assert(urls.empty());  // you're here and attached
+        s->away = true, c.plug_tick();
+        feed(":bob!u@h PRIVMSG #auto :hey me_ again\r\n:al!u@h PRIVMSG me_ :psst\r\n");
+        assert(urls.size() == 2 && has(urls[0], "https://ntfy.sh/mytopic/publish?title=bob%20in%20%23auto%20%28ex%29&message=hey%20me_%20again") && has(urls[1], "title=al%20%28ex%29&message=psst"));
+        s->away = false, c.plug_tick();
+        { bool head = false, line = false; for (auto& l : s->status->lines) head |= has(l.text, "While you were away (") && has(l.text, "1 mention in #auto, 1 PM from al"), line |= has(l.text, "<bob> hey me_ again"); assert(head && line); }
+        assert(has(last(c.active), "2 messages for you while you were away"));
+        c.exec(b, "/awaylog"), assert(has(last(b), "<al> psst") && has(b->lines[b->lines.size() - 2].text, "#auto <bob> hey me_ again") && has(b->lines[b->lines.size() - 3].text, "While you were away"));
+        c.exec(b, "/awaylog clear"), c.exec(b, "/awaylog"), assert(has(last(b), "nothing came"));
+        c.exec(b, "/push test"), assert(urls.size() == 3 && has(urls[2], "title=iSekur&message=push%20works"));
+        c.get_file = [&](const std::string&, size_t, std::function<void(bool, const std::string&)> done) { done(false, ""); };
+        c.exec(b, "/push test"), assert(has(b->lines[b->lines.size() - 2].text, "push failed"));  // the test line came first in real life: the answer is later
+        c.get_file = nullptr;
+        // keepnick: ISON every 30 s while on another nick, the answer hidden, the grab, a /nick of yours stops it
+        sent();
+        clock += 31000, c.plug_tick(), assert(has(all(c.take(s)), "ISON me_ me\r\n"));
+        size_t n = s->status->lines.size();
+        feed(":x 303 me_ :me_\r\n"), assert(has(sent(), "NICK me\r\n") && s->status->lines.size() == n);
+        feed(":x 433 me_ me :in use\r\n"), assert(s->status->lines.size() == n);
+        clock += 31000, c.plug_tick(), sent(), feed(":x 303 me_ :me_ me\r\n"), assert(!has(sent(), "NICK me\r\n"));  // still held
+        clock += 31000, c.plug_tick(), sent(), feed(":me!u@h QUIT :bye\r\n"), assert(has(sent(), "NICK me\r\n"));  // the holder left
+        c.exec(b, "/nick zork"), sent(), clock += 31000, c.plug_tick(), assert(!has(all(c.take(s)), "ISON"));
+        feed(":me_!u@h NICK me\r\n"), assert(has(s->status->lines[s->status->lines.size() - 2].text, "You have your nick back: me") && s->nick == "me");
+        c.exec(b, "/nick me_"), feed(":me!u@h NICK me_\r\n"), sent();
+        // seen
+        feed(":kim!u@h JOIN #auto\r\n"), c.exec(b, "/seen kim"), assert(has(last(b), "kim is here now, in #auto"));
+        feed(":kim!u@h PART #auto :bye\r\n"), c.exec(b, "/seen kim"), assert(has(last(b), "kim was last seen ") && has(last(b), "leaving #auto (bye)"));
+        c.exec(b, "/seen nobody"), assert(last(b) == "I haven't seen nobody");
+        c.exec(c.home, "/set seen.reply on"), sent();
+        feed(":zed!u@h PRIVMSG #auto :!seen kim\r\n"), assert(has(all(c.take(s)), "PRIVMSG #auto :kim was last seen "));
+        feed(":zed!u@h PRIVMSG #auto :!seen kim\r\n"), assert(!has(all(c.take(s)), "PRIVMSG #auto"));  // once every 10 s
+        clock += 11000, feed(":zed!u@h PRIVMSG #auto :!seen kim\r\n"), assert(has(all(c.take(s)), "PRIVMSG #auto :kim was last seen "));
+        c.exec(b, "/seen zed"), assert(has(last(b), "zed was last seen ") && has(last(b), "saying: !seen kim in #auto"));
+        // remind
+        c.exec(b, "/remind 1h30m call home"), assert(has(last(b), "I'll remind you in 1h30m") && c.cfg["store.remind"]["next"] == "2");
+        c.exec(b, "/remind"), assert(has(last(b), "1. in 1h29m") || has(last(b), "1. in 1h30m"));
+        c.exec(b, "/remind 25:00 x"), assert(b->lines.back().kind == LK::ERROR);
+        c.exec(b, "/remind soon x"), assert(b->lines.back().kind == LK::ERROR);
+        c.exec(b, "/remind 18:30 tea"), assert(has(last(b), "I'll remind you in "));
+        c.exec(b, "/remind del 2"), assert(has(last(b), "Removed: ") && c.cfg["store.remind"].size() == 2);
+        c.cfg["store.remind"]["r9"] = std::to_string((long long)time(nullptr) - 5) + "\tex\t#auto\tcheck the oven", c.plug_tick();
+        assert(last(b) == "Reminder: check the oven" && !c.cfg["store.remind"].count("r9"));
+        c.exec(b, "/remind del 1"), assert(c.cfg["store.remind"].size() == 1);
+        // pasteguard: several lines become a link; a failed upload sends nothing
+        std::vector<std::string> posted;
+        int answer = 201;
+        c.http_post = [&](const std::string&, const std::string& text, std::function<void(int, const std::string&)> done) { posted.push_back(text), done(answer, answer == 201 ? "https://paste.rs/abc\n" : ""); };
+        sent();
+        c.exec(b, "one\ntwo\nthree"), assert(posted.size() == 1 && posted[0] == "one\ntwo\nthree\n" && has(sent(), "PRIVMSG #auto :https://paste.rs/abc (3 lines)"));
+        c.exec(b, "one\ntwo"), assert(posted.size() == 1 && has(sent(), "PRIVMSG #auto :one\r\nPRIVMSG #auto :two\r\n"));
+        c.exec(b, "/me x\ny\nz\nw"), assert(posted.size() == 1);  // a command in it: not a paste of chat
+        answer = 500, sent();
+        c.exec(b, "a\nb\nc"), assert(!has(sent(), "PRIVMSG") && has(last(b), "The paste didn't upload (HTTP 500), nothing was sent"));
+        answer = 201, c.exec(b, "/pasteguard retry"), assert(has(sent(), "https://paste.rs/abc (3 lines)"));
+        answer = 500, c.exec(b, "a\nb\nc"), sent(), c.exec(b, "/pasteguard send"), assert(has(sent(), "PRIVMSG #auto :a\r\nPRIVMSG #auto :b\r\nPRIVMSG #auto :c\r\n"));
+        c.exec(b, "/pasteguard send"), assert(b->lines.back().kind == LK::ERROR);
+        assert(c.plug_paste_on(b) && has(c.web_buf(b, true), "\"pc\":0"));
+        c.http_post = nullptr;
+        // a disabled plugin has no command; the panel and the window list them
+        c.exec(c.home, "/plugin disable seen"), c.exec(b, "/seen kim"), assert(b->lines.back().kind == LK::ERROR && has(last(b), "/plugin enable seen"));
+        std::string pj = c.plugins_json(nullptr);
+        for (const char* p : {"autosort", "awaylog", "keepnick", "seen", "remind", "pmguard", "pasteguard", "push"}) assert(has(pj, std::string("\"name\":\"") + p + "\""));
+        assert(has(pj, "\"key\":\"topic\"") && has(pj, "\"cmds\":[\"remind\"]"));
+        for (const char* p : {"autosort", "awaylog", "keepnick", "seen", "remind", "pmguard", "pasteguard", "push"}) c.exec(c.home, std::string("/plugin disable ") + p);
+        c.cfg["server.ex"].erase("pm_allowed"), c.cfg.erase("store.remind");
+        for (auto& x : std::vector<std::string>{"zed", "al", "other", "stranger", "Serv"}) if (Buffer* q = c.find(s, x)) c.close(q);
+        s->nick = "me_", sent();
+    }
+
+    // labeled-response, draft/multiline, draft/event-playback
+    {
+        auto sent = [&] { return clock += 60000, all(c.take(s)); };
+        sent();
+        for (const char* k : {"labeled-response", "draft/multiline"}) s->caps.insert(k);
+        s->cap_vals["draft/multiline"] = "max-bytes=4096,max-lines=10";
+        c.exec(b, "/whois bob"), assert(has(sent(), "@label=i1 WHOIS ") && s->labels["i1"] == b->id);
+        s->typed_in = c.home->id, s->typed_at = 0;
+        long long hn = c.home->added, bn = b->added;
+        feed("@label=i1 :x 311 me_ bob u h * :Real Name\r\n");
+        assert(b->added > bn && c.home->added == hn && !s->labels.count("i1"));
+        size_t sn = s->status->lines.size();
+        feed("@label=i9 :x ACK\r\n"), assert(s->status->lines.size() == sn);
+        c.exec(b, "hello"), assert(!has(sent(), "@label"));  // only a typed command is labeled
+        // sending a paste as one message; too many lines go one by one
+        c.exec(b, "a\nb\nc");
+        std::string o = sent();
+        assert(has(o, " draft/multiline #auto\r\n@batch=m") && has(o, " PRIVMSG #auto :b\r\n") && has(o, "BATCH -m") && b->lines[b->lines.size() - 3].text == "a" && b->lines.back().text == "c");
+        c.exec(b, std::string(800, 'x') + "\nsecond"), o = sent(), assert(has(o, ";draft/multiline-concat PRIVMSG #auto :xxx")), sent();
+        c.exec(b, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11"), o = sent(), assert(!has(o, "BATCH") && has(o, "PRIVMSG #auto :1\r\n")), sent(), sent(), sent();  // the flood limit lets five out at a time
+        c.exec(b, "/me x\ny"), o = sent(), assert(!has(o, "BATCH"));
+        // receiving one: each line shown, the concat part joined
+        feed("@time=2020-01-01T00:00:00.000Z;msgid=abc :bob!u@h BATCH +x1 draft/multiline #auto\r\n@batch=x1 :bob!u@h PRIVMSG #auto :first\r\n@batch=x1;draft/multiline-concat :bob!u@h PRIVMSG #auto : more\r\n@batch=x1 :bob!u@h PRIVMSG #auto :second\r\n:bob!u@h BATCH -x1\r\n");
+        assert(b->lines[b->lines.size() - 2].text == "first more" && b->lines.back().text == "second" && b->lines[b->lines.size() - 2].msgid == "abc" && b->lines.back().msgid.empty() && s->multi.empty());
+        // event-playback: the replay's joins and quits are lines, the nick list stays as it is
+        feed(":bob!u@h JOIN #auto\r\n"), assert(b->nicks.count("bob") && !b->nicks.count("newbie"));
+        feed(":x BATCH +h1 chathistory #auto\r\n@batch=h1;time=2020-01-01T00:00:01.000Z :newbie!n@host JOIN #auto\r\n@batch=h1;time=2020-01-01T00:00:02.000Z :bob!u@h QUIT :gone\r\n:x BATCH -h1\r\n");
+        assert(b->nicks.count("bob") && !b->nicks.count("newbie"));
+        bool j = false, q = false;
+        for (auto& l : b->lines) j |= l.kind == LK::JOIN && l.text == "newbie (n@host) has joined #auto" && l.ts == 1577836801, q |= l.kind == LK::QUIT && l.text == "bob (u@h) has quit (gone)";
+        assert(j && q);
+        for (const char* k : {"labeled-response", "draft/multiline"}) s->caps.erase(k);
+        s->labels.clear(), sent();
+    }
+
     // a drop: back with the same channels; gone for good when removed
     c.disconnected(s, "test");
     assert(!b->joined && b->want && s->retry_at > clock);
     c.connected(s), feed(":x 001 me :hi\r\n");
     assert(has(all(c.take(s)), "JOIN #auto key\r\n"));
+    // a refused MARKREAD (no account) stops them until a login
+    {
+        s->caps.insert("draft/read-marker");
+        c.take(s), clock += 60000;
+        feed(":x FAIL MARKREAD ACCOUNT_REQUIRED #auto :You must be logged in\r\n"), assert(s->markread_off);
+        b->read_sent = 0, c.select(c.home), c.select(b), assert(!has(all(c.take(s)), "MARKREAD"));
+        feed(":x 900 me me!u@h acct :You are now logged in as acct\r\n"), assert(!s->markread_off);
+        s->caps.erase("draft/read-marker");
+    }
+    // znc.in/playback and no-implicit-names
+    {
+        auto sent = [&] { return clock += 60000, all(c.take(s)); };
+        c.disconnected(s, "t"), c.connected(s), sent();
+        feed(":x CAP * LS :znc.in/playback znc.in/server-time-iso znc.in/batch no-implicit-names multi-prefix\r\n");
+        assert(has(sent(), "CAP REQ :multi-prefix znc.in/batch znc.in/playback znc.in/server-time-iso\r\n"));  // the empty names ask only when the network's no_implicit_names is on
+        c.exec(c.home, "/set server.ex.no_implicit_names on"), c.disconnected(s, "t"), c.connected(s), sent();
+        feed(":x CAP * LS :znc.in/playback no-implicit-names draft/no-implicit-names\r\n"), assert(has(sent(), "CAP REQ :draft/no-implicit-names no-implicit-names znc.in/playback\r\n"));
+        feed(":x CAP * ACK :no-implicit-names znc.in/playback\r\n:x 001 me :hi\r\n");
+        assert(s->names_off() && has(sent(), "PRIVMSG *playback :PLAY * "));
+        // a join brings no list: only us, until the tab is on screen
+        c.select(b);
+        feed(":me!u@h JOIN #auto\r\n"), assert(b->joined && b->nicks.size() == 1 && b->nicks.count("me") && !b->names_got);
+        feed(":bob!u@h JOIN #auto\r\n"), assert(b->nicks.size() == 2);
+        clock += 2000, c.tick(), assert(b->names_got && has(sent(), "NAMES #auto\r\n"));
+        feed(":x 353 me = #auto :@op me bob\r\n:x 366 me #auto :End\r\n"), assert(b->nicks.size() == 3 && b->nicks["op"].prefix == "@");
+        sent();
+        c.exec(b, "/names"), assert(!has(sent(), "NAMES"));  // the list is in: shown from here
+        feed(":me!u@h JOIN #auto\r\n"), assert(!b->names_got), c.exec(b, "/names"), assert(has(sent(), "NAMES #auto\r\n") && b->names_show);
+        feed(":x 353 me = #auto :me bob\r\n:x 366 me #auto :End\r\n"), assert(!b->names_show && b->names_got && b->lines.back().text.find("bob") != std::string::npos);
+        // what ZNC plays back is a batch of history: merged by time, nothing doubled
+        long long n0 = b->added;
+        feed(":x BATCH +z1 znc.in/playback #auto\r\n@batch=z1;time=2020-01-01T00:00:05.000Z :zed!u@h PRIVMSG #auto :old text\r\n@batch=z1;time=2020-01-01T00:00:05.000Z :zed!u@h PRIVMSG #auto :old text\r\n:x BATCH -z1\r\n");
+        int old = 0;
+        for (auto& l : b->lines) old += l.text == "old text" && l.ts == 1577836805;
+        assert(old == 1 && b->added == n0 + 1 && s->hist.empty());
+        c.exec(c.home, "/set server.ex.no_implicit_names off"), s->caps.erase("no-implicit-names"), s->caps.erase("draft/no-implicit-names"), s->caps.erase("znc.in/playback");
+        c.disconnected(s, "t"), c.connected(s), feed(":x 001 me :hi\r\n"), sent();
+    }
     c.exec(c.home, "/server rename ex two");
     assert(c.opt("server.two", "host") == "irc.example.org" && !c.cfg.count("server.ex"));
     c.exec(b, "/server del two");

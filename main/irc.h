@@ -64,11 +64,16 @@ time_t parse_server_time(const std::string& iso);
 std::string iso_time(time_t t, const char* frac = ".000Z");  // 2026-12-15T07:30:09.000Z
 std::string unb64(const std::string& s);
 std::string escape_tag(const std::string& v);
+std::string fmt_dur(long up);                      // 28s, 1h2m5s, 3d4h5m
+std::string mirc_strip(const std::string& s);      // without colors and bold
+long long parse_span(const std::string& w);        // "2h", "1d12h", "30": seconds (a bare number: minutes); 0 if not
+std::string ign_mask(const std::string& entry, time_t* until = nullptr, std::string* types = nullptr);  // /ignore's "mask,types=epoch"
+std::string ign_addr(const std::string& nick, const std::string& userhost, int type);                    // mIRC's address types 0-9
 
 // ---- core.cpp --------------------------------------------------------------
 // one setting as the Settings windows show it (the webchat's and the console's): where it is kept, its value, default, and the group it sits in
 struct SetRow { std::string sec, key, val, def, cat, head, help; bool secret = false; std::vector<std::string> choices; };
-enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
+enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR, HOST };  // HOST (last: the numbers are kept in files): someone's host (CHGHOST) or real name (SETNAME)
 struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; };  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
 // e2e_effect, as iSekur's: a line (de)crypts in E2E_FX_MS. Incoming: noise settles into the text, left to right with a little scatter;
 // your own: a band of noise sweeps over it. Text char i of n at now: the glyph to draw instead, or 0 to draw it as is
@@ -87,7 +92,7 @@ inline uint32_t e2e_glyph(const Line& l, size_t i, size_t n, long long now) {
 }
 enum class BT { STATUS, CHANNEL, QUERY };
 enum class SS { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED };
-struct Nick { std::string nick, prefix; bool away = false; time_t spoke = 0; };  // spoke: /quiet smart
+struct Nick { std::string nick, prefix; bool away = false; time_t spoke = 0; std::string host, account, realname; bool bot = false; Nick() = default; Nick(std::string n, std::string p) : nick(std::move(n)), prefix(std::move(p)) {} };  // spoke: /quiet smart; host user@host, account, realname: when known (userhost-in-names, extended-join, WHOX, CHGHOST...)
 struct Server;
 struct Buffer {
     int id;
@@ -101,6 +106,7 @@ struct Buffer {
     int activity = 0, unread = 0;       // 0 none, 1 data, 2 msg, 3 hilight
     bool joined = false, want = false;  // want: ours to rejoin after a reconnect
     bool naming = false;                // a NAMES list is coming in
+    bool names_got = false, names_show = false;  // no_implicit_names: this join's member list was asked for; show it when it's in
     bool web_dirty = false, web_nicks = false;
     bool muted = false;  // /mute: nothing lights up
     std::map<std::string, long long> typing;  // +typing: irc_lower(nick) -> until when (ms)
@@ -109,6 +115,7 @@ struct Buffer {
     char quiet = 0;      // /quiet: 0 shows joins and the rest, 'a' hides them, 's' but for who spoke lately
     bool quiet_typing = false;  // made quiet by /typing, not by you
     bool collapsed = false;     // /fold, on a network's tab: its channels are out of the tab list
+    bool placed = false;        // /move put it there: autosort leaves it be
 };
 struct Server {
     std::string name;  // [server.<name>]
@@ -153,6 +160,13 @@ struct Server {
     // ircv3.cpp
     struct Hist { std::string target; std::vector<Line> lines; };
     std::map<std::string, Hist> hist;        // open chathistory batches, by id
+    struct Multi { Msg open; std::string cmd = "PRIVMSG"; std::vector<std::string> lines; };
+    std::map<std::string, Multi> multi;      // draft/multiline batches being received, by id
+    int label_buf = 0, label_next = 1;       // labeled-response: a typed command is running for that tab: its lines get labels
+    bool names_off() const { return caps.count("no-implicit-names") || caps.count("draft/no-implicit-names"); }  // no NAMES after a JOIN
+    bool markread_off = false;               // draft/read-marker refused (not logged in): quiet until a login
+    int label_tab = 0;                       // while a labeled reply is handled: the tab its command was typed in
+    std::map<std::string, int> labels, batch_labels;  // label -> the tab it was typed in; batch id -> the label's tab
     time_t hist_since = 0;                   // the newest line we had when it dropped: CHATHISTORY TARGETS asks from there
     int hist_max = 0;                        // 005 CHATHISTORY=n
     std::string tagdeny;                     // 005 CLIENTTAGDENY
@@ -162,6 +176,8 @@ struct Server {
     std::string sasl_mech, scram_bare, scram_server_sig, scram_nonce;  // the SASL exchange under way
     std::string reg_pass;                    // /register: the password, kept for sasl_pass once it succeeds
     bool pre_away = false;                   // pre_away: the AWAY * we sent while nobody was attached
+    bool whox = false;                       // 005 WHOX: WHO takes %fields
+    std::string botflag;                     // 005 BOT=B: the WHO flag of a bot
 };
 struct TempBan { std::string net, chan, mask; time_t at; };
 struct Rotate { std::string net, chan; std::vector<std::string> topics; int every; size_t i; long long next; };
@@ -184,7 +200,7 @@ private:
     std::vector<uint32_t> glyphs;
     P meteor{};
 };
-struct Fetch { int buf = 0; long long id = 0; std::string url, show; int status = 0; std::string type, body; };  // a page for a line's preview; show: the link as posted
+struct Fetch { int buf = 0; long long id = 0; std::string url, show; int status = 0; std::string type, body, post; };  // post: not empty, a POST of it  // a page for a line's preview; show: the link as posted
 bool public_ip(uint32_t host_order);
 std::string url_host(const std::string& u);
 std::string url_join(const std::string& base, const std::string& u);
@@ -197,7 +213,7 @@ extern const std::vector<Plugin> PLUGINS;
 // nick completion's order, as iSekur's: irc_lower(nick) -> rank, smaller first. Those you named in your messages, newest first,
 // then those who highlighted you, then the others who spoke; a nick not in it goes after them, by name. The webchat's nickRank is the same
 std::map<std::string, long long> nick_rank(const Buffer& b);
-int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 4 mode set, 5 kicked, 6 topic changed; -1 none
+int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 3 host or name changed, 4 mode set, 5 kicked, 6 topic changed; -1 none
 inline constexpr size_t MAX_BUFS = 40;  // private messages can't open tabs (memory) without end
 struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket, all of it under Core::mu
     int id = 0;
@@ -230,6 +246,7 @@ std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint
 struct LogFile { std::string net, name, day, path; long long size = 0; };
 struct LogHit { std::string name, day; size_t at; Line line; };  // a search hit: the chat and day it is in, its row there
 std::vector<Line> log_read(const std::string& path, bool* cut);
+struct Pl;
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
 
 struct Core {
@@ -366,6 +383,17 @@ struct Core {
     void preview(Buffer* b, Line& l);
     void fetched(const Fetch& f);
     void extras();
+    // plugins.cpp: autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push
+    std::shared_ptr<struct Pl> pl;
+    std::function<void(const std::string& url, const std::string& text, std::function<void(int status, const std::string& body)> done)> http_post;  // done under mu
+    void plug_tick(), plug_connect(Server* s), plug_panel(const std::string& n, Panel& p), sort_tabs();
+    bool plug_line(Server* s, const Msg& m);  // true: a plugin took it (keepnick's ISON answer)
+    bool plug_hold(Server* s, const std::string& nick, const std::string& text, bool action);  // pmguard: true, held
+    void plug_msg(Server* s, Buffer* b, const Msg& m, const std::string& text, LK k, bool chan, bool hil);
+    bool plug_paste(Buffer* b, const std::vector<std::string>& lines);  // pasteguard: true, taken
+    bool plug_paste_on(Buffer* b) const;
+    bool multi_paste(Buffer* b, const std::vector<std::string>& lines);  // draft/multiline: a paste of chat as one message; true: sent
+    bool plug_command(Buffer* b, const std::string& cmd, std::string args);  // true: done
     // cmds.cpp: the smaller commands
     std::vector<TempBan> tempbans;
     std::vector<Rotate> rotates;
@@ -380,6 +408,7 @@ struct Core {
     bool alias_run(Buffer* b, const std::string& name, const std::string& args);
     int typing_quiet(bool on);  // /typing: quiet channels while it is on; how many changed
     bool ignored(Server* s, const std::string& prefix);
+    std::string ignore_types(Server* s, const std::string& prefix);  // [server.X] and -w's [general] ignore: the types that match
     bool hilight_word(Server* s, const std::string& text);
     void notify_seen(Server* s, const std::string& nicks, bool on, bool all);
     void chan_timers();
@@ -498,6 +527,8 @@ struct Core {
     std::string web_theme();
     std::string web_stat();
     void web_flush();
+    void say(Buffer* b, const std::string& text, LK k);
+    Server* by_name(const std::string& name);
 
 private:
     int next_id = 1;
@@ -509,11 +540,9 @@ private:
     void mode(Server* s, Buffer* b, const Msg& m);
     void message(Server* s, const Msg& m);
     void command(Buffer* b, const std::string& cmd, std::string args);
-    void say(Buffer* b, const std::string& text, LK k);
     void set(Buffer* b, std::string args);
     void server_cmd(Buffer* b, std::string args);
     Server* add_server(const std::string& name);
-    Server* by_name(const std::string& name);
     void drop_server(Server* s);
     bool autojoin_edit(Server* s, const std::string& chan, const std::string& key, bool add);
     void changed(Buffer* b, bool nicks = false) { b->web_dirty = true, b->web_nicks |= nicks, ver++; }

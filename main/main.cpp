@@ -448,15 +448,6 @@ static std::string human_bytes(unsigned long long n) {
     if (s.size() > 3 && s.compare(s.size() - 3, 2, ".0") == 0) s.erase(s.size() - 3, 2);
     return s;
 }
-// 28s, 1h2m5s, 3d4h5m: iSekur's fmt_dur
-static std::string fmt_dur(long up) {
-    std::string u;
-    const std::pair<long, const char*> units[] = {{2592000, "mo"}, {86400, "d"}, {3600, "h"}, {60, "m"}, {1, "s"}};
-    bool days = up >= 86400;
-    for (auto& [n, name] : units)
-        if ((!u.empty() || up >= n || n == 1) && !(n == 1 && days)) u += std::to_string(up / n) + name, up %= n;
-    return u;
-}
 static std::string bar_part(const std::string& p) {
     static std::map<std::string, std::pair<int64_t, std::string>> last;
     int64_t t = esp_timer_get_time();
@@ -589,6 +580,24 @@ extern "C" void app_main() {
                 finish();
             }, "get", 8192, j)) {
             j->done(false, "");
+            delete j;
+        }
+    };
+    core.http_post = [](const std::string& url, const std::string& text, std::function<void(int, const std::string&)> done) {  // pasteguard: in a task of its own
+        struct Job { std::string url, text; std::function<void(int, const std::string&)> done; };
+        auto* j = new Job{url, text, std::move(done)};
+        if (!spawn([](void* a) {
+                Job* j = (Job*)a;
+                std::string body;
+                int status = fetch_post(j->url, j->text, body);
+                {
+                    std::lock_guard<std::recursive_mutex> l(core.mu);
+                    j->done(status, body);
+                }
+                delete j;
+                finish();
+            }, "post", 8192, j)) {
+            j->done(0, "");
             delete j;
         }
     };

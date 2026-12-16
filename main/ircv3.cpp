@@ -113,14 +113,63 @@ bool Core::v3_line(Server* s, const Msg& m) {
         const std::string& ref = m.p(0);
         if (ref.size() < 2) return true;
         std::string id = ref.substr(1);
-        if (ref[0] == '+' && m.p(1).find("chathistory") != std::string::npos && m.p(1) != "draft/chathistory-targets" && m.p(1) != "chathistory-targets") {
+        if (ref[0] == '+' && ((m.p(1).find("chathistory") != std::string::npos && m.p(1) != "draft/chathistory-targets" && m.p(1) != "chathistory-targets") || m.p(1) == "znc.in/playback")) {
             if (s->hist.size() < 8) s->hist[id] = {m.p(2), {}};
+        } else if (ref[0] == '+' && m.p(1) == "draft/multiline" && m.params.size() > 2) {
+            if (s->multi.size() < 4) s->multi[id] = Server::Multi{m, "PRIVMSG", {}};
         } else if (ref[0] == '-') {
             if (auto h = s->hist.find(id); h != s->hist.end()) {
                 Server::Hist x = std::move(h->second);
                 s->hist.erase(h);
                 hist_merge(*this, s, std::move(x));
             }
+            if (auto mu = s->multi.find(id); mu != s->multi.end()) {  // draft/multiline: one message of many lines, each shown as a line of its own (the batch's time, and its msgid on the first)
+                Server::Multi done = std::move(mu->second);
+                s->multi.erase(mu);
+                for (size_t i = 0; i < done.lines.size(); i++) {
+                    Msg x;
+                    x.tags = done.open.tags, x.prefix = done.open.prefix, x.nick = done.open.nick, x.cmd = done.cmd, x.params = {done.open.p(2), done.lines[i]};
+                    line_ts = x.tags.count("time") ? parse_server_time(x.tags["time"]) : 0;
+                    cur_msgid = i || !x.tags.count("msgid") ? "" : x.tags["msgid"];
+                    hist_into = nullptr;
+                    if (auto bt = x.tags.find("batch"); bt != x.tags.end())
+                        if (auto h = s->hist.find(bt->second); h != s->hist.end() && h->second.lines.size() < 500) hist_into = &h->second.lines;
+                    line(s, x);
+                }
+            }
+        }
+        return true;
+    }
+    if (c == "ACK") return true;  // labeled-response: a labeled command with nothing to say
+    if ((c == "PRIVMSG" || c == "NOTICE") && m.tags.count("batch")) {  // a draft/multiline line: kept for its batch's end
+        auto mu = s->multi.find(m.tags.at("batch"));
+        if (mu != s->multi.end()) {
+            auto& ls = mu->second.lines;
+            if (ls.size() < 200) {
+                if (m.tags.count("draft/multiline-concat") && !ls.empty()) ls.back() += m.p(1);
+                else ls.push_back(m.p(1));
+            }
+            mu->second.cmd = c;
+            return true;
+        }
+    }
+    if (hist_into && (c == "JOIN" || c == "PART" || c == "KICK" || c == "QUIT" || c == "NICK" || c == "MODE" || c == "TOPIC")) {  // draft/event-playback: what happened before, as a line of the replay and nothing else
+        std::string host = m.prefix.find('!') == std::string::npos ? "" : " (" + m.prefix.substr(m.prefix.find('!') + 1) + ")";
+        auto because = [&](size_t i) { return m.p(i).empty() ? "" : " (" + m.p(i) + ")"; };
+        if (c == "JOIN" && !self) {
+            std::string acct = m.params.size() > 2 && m.p(1) != "*" ? " [" + m.p(1) + "]" : "";
+            Line l{line_ts ? line_ts : time(nullptr), LK::JOIN, m.nick, m.nick + host + acct + " has joined " + m.p(0)};
+            l.msgid = cur_msgid, hist_into->push_back(std::move(l));
+        } else if (c == "PART" || c == "KICK") {
+            std::string who = c == "KICK" ? m.p(1) : m.nick;
+            Line l{line_ts ? line_ts : time(nullptr), LK::PART, who, c == "KICK" ? who + " was kicked by " + m.nick + because(2) : who + host + " has left " + m.p(0) + because(1)};
+            l.msgid = cur_msgid, hist_into->push_back(std::move(l));
+        } else if (c == "QUIT") {
+            Line l{line_ts ? line_ts : time(nullptr), LK::QUIT, m.nick, m.nick + host + " has quit" + because(0)};
+            l.msgid = cur_msgid, hist_into->push_back(std::move(l));
+        } else if (c == "NICK") {
+            Line l{line_ts ? line_ts : time(nullptr), LK::NICK, m.nick, m.nick + " is now known as " + m.p(0)};
+            l.msgid = cur_msgid, hist_into->push_back(std::move(l));
         }
         return true;
     }
@@ -216,7 +265,7 @@ void Core::v3_registered(Server* s) {  // after 001
 // ---- what goes out -----------------------------------------------------------------------------
 void Core::mark_read(Buffer* b) {
     Server* s = b ? b->srv : nullptr;
-    if (!s || s->state != SS::CONNECTED || !s->caps.count("draft/read-marker") || b->type == BT::STATUS || b->name[0] == '*') return;
+    if (!s || s->state != SS::CONNECTED || !s->caps.count("draft/read-marker") || s->markread_off || b->type == BT::STATUS || b->name[0] == '*') return;
     time_t t = newest_talk(b);
     if (t > b->read_sent) b->read_sent = t, send(s, "MARKREAD " + b->name + " timestamp=" + iso_time(t, ".999Z"));
 }
@@ -326,5 +375,38 @@ bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
     say_tags = "+draft/reply=" + escape_tag(id), say_prefix = quote_of(b, id);
     say(b, args, LK::MSG);
     say_tags.clear(), say_prefix.clear();
+    return true;
+}
+
+// ---- draft/multiline: a paste of chat as one message in a BATCH (a line over 350 bytes goes on in multiline-concat parts) -------------
+bool Core::multi_paste(Buffer* b, const std::vector<std::string>& ls) {
+    Server* s = b->srv;
+    if (!s || ls.size() < 2 || s->state != SS::CONNECTED || !s->caps.count("draft/multiline") || (b->type != BT::CHANNEL && b->type != BT::QUERY) || b->name[0] == '*' ||
+        (b->type == BT::CHANNEL && !b->joined) || e2e_on(b))
+        return false;
+    size_t bytes = 0, max_bytes = 0, max_lines = 0;
+    for (auto& l : ls) {
+        if (l[0] == '/' && l.rfind("//", 0) != 0) return false;  // commands in it: not a paste of chat
+        bytes += l.size() + 1;
+    }
+    for (auto& kv : split(s->cap_vals["draft/multiline"], ',')) {
+        if (kv.rfind("max-bytes=", 0) == 0) max_bytes = (size_t)atol(kv.c_str() + 10);
+        if (kv.rfind("max-lines=", 0) == 0) max_lines = (size_t)atol(kv.c_str() + 10);
+    }
+    if ((max_bytes && bytes > max_bytes) || (max_lines && ls.size() > max_lines)) return false;
+    std::string ref = "m" + std::to_string(now_ms());
+    send(s, "BATCH +" + ref + " draft/multiline " + b->name);
+    for (auto l : ls) {
+        if (l[0] == '/') l.erase(0, 1);
+        for (size_t i = 0; i < l.size();) {
+            size_t e = std::min(l.size(), i + 350);
+            while (e < l.size() && e > i + 1 && ((unsigned char)l[e] & 0xc0) == 0x80) e--;
+            send(s, "@batch=" + ref + (i ? ";draft/multiline-concat" : "") + " PRIVMSG " + b->name + " :" + l.substr(i, e - i));
+            i = e;
+        }
+        if (!s->caps.count("echo-message")) print(b, LK::MSG, l, s->nick, true);  // ponytail: not passed on to bouncer clients
+    }
+    send(s, "BATCH -" + ref);
+    s->typing_at = 0;
     return true;
 }
