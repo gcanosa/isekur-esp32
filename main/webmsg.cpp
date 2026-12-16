@@ -16,7 +16,7 @@ std::string Core::web_line(const Line& l) {
     std::string f = opt("general", "timestamp");
     return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
            ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + "}";
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : "") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
@@ -317,13 +317,13 @@ std::vector<std::pair<std::string, Style>> Core::bar_items(Server* s) {
     std::vector<std::pair<std::string, Style>> v;
     for (auto& it : split(opt("general", "statusbar"), ' ')) {
         std::string x;
-        if (it == "lag") { if (s) x = "lag " + (s->lag_ms < 1000 ? std::to_string(s->lag_ms) + "ms" : std::to_string(s->lag_ms / 1000) + "s"); }
+        if (it == "lag") { if (s) x = "lag:" + (s->lag_ms < 1000 ? std::to_string(s->lag_ms) + "ms" : std::to_string(s->lag_ms / 1000) + "s"); }
         else if (!it.empty() && bar_part) x = bar_part(it);  // cpu and mem end in \t and their percent
         if (x.empty()) continue;
         Style st;
         if (size_t tab = x.find('\t'); tab != std::string::npos) {
             int l[3], pct = atoi(x.c_str() + tab + 1);
-            bool mem = x.rfind("mem", 0) == 0;
+            bool mem = x.rfind("free:", 0) == 0;
             if (sscanf(opt("general", mem ? "mem_levels" : "cpu_levels").c_str(), "%d %d %d", &l[0], &l[1], &l[2]) != 3) l[0] = mem ? 70 : 50, l[1] = mem ? 85 : 75, l[2] = mem ? 95 : 90;
             int lv = pct >= l[2] ? 3 : pct >= l[1] ? 2 : pct >= l[0] ? 1 : 0;
             static const char* K[] = {"", "status_warn", "status_high", "status_crit"};

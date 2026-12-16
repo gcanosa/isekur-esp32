@@ -16,6 +16,11 @@ static std::string clean(const std::string& s) {  // one line without control ch
 static Style over(Style a, const Style& under) { if (a.fg < 0) a.fg = under.fg; if (a.bg < 0) a.bg = under.bg; return a; }
 
 // alternate screen, bracketed paste; and all of it undone
+// a tab's name as iSekur shows it: the home tab is CMD, a network's tab is the network's own name
+static std::string buf_label(const Buffer* b) {
+    if (b->type == BT::STATUS && !b->srv) return "CMD";
+    return b->type == BT::STATUS && b->srv && !b->srv->network.empty() ? b->srv->network : b->name;
+}
 std::string Tui::enter() { return "\x1b[?1049h\x1b[?2004h\x1b[2J"; }
 std::string Tui::leave() { return "\x1b[0m\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0 q\x1b[?25h\x1b[?1049l"; }
 std::string Tui::lay(const char* k, const char* def) const {
@@ -114,6 +119,14 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
             cells.push_back({cp, a});
             if (cw == 2) cells.push_back({0, a});
         });
+        if (l.badge_kind == 'i') {  // iSekur's notices: INFO in its own colors, then the text
+            std::vector<Cell> bd;
+            Style bs = note_style(T);
+            for (char ch : std::string(" INFO ")) bd.push_back({(uint32_t)ch, bs});
+            bd.push_back({' ', st});
+            cells.insert(cells.begin(), bd.begin(), bd.end());
+            fx0 += bd.size();
+        }
         if (l.fx_at && now - l.fx_at < E2E_FX_MS) {  // noise over the text's one-column glyphs; spaces and widths stay, so the wrap holds still
             Style es = over(T.get("e2e", "timestamp"), def);
             size_t n = cells.size() > fx0 ? cells.size() - fx0 : 0;
@@ -279,7 +292,18 @@ std::string Tui::render() {
     int nl0 = nl_left ? lo : hi - right;  // the nick list's first column: its names after the │ (right), before it (left)
 
     fill(0, 0, w, top);
-    put(1, 0, w, b->srv ? b->name + (b->topic.empty() || !topicbar ? "" : "  " + b->topic) : "iSekur " ISEKUR_VERSION, top);
+    {  // the topic bar's text, as iSekur's: the topic; a network's tab says where it is and how it is; the home tab what this is
+        std::string topic;
+        if (b->type == BT::CHANNEL) topic = b->topic;
+        else if (b->name == "*guide" && !b->srv) topic = "First steps guide: \u2190 \u2192 turn the pages \u00b7 /guide N jumps \u00b7 q, Esc or Ctrl+W closes";
+        else if (b->type == BT::QUERY) topic = "Query with " + b->name;
+        else if (s) {
+            static const char* ST[] = {"disconnected", "connecting", "registering", "connected"};
+            std::string sec = "server." + s->name;
+            topic = c.opt(sec, "host") + ":" + c.opt(sec, "port") + (c.on(sec, "tls") ? " (TLS)" : "") + " - " + ST[(int)s->state];
+        } else topic = "iSekur - multi-server IRC with a built-in webchat";
+        if (topicbar) put(1, 0, w, topic, top);
+    }
 
     tabs_w = 0, top_tabs.clear();
     tab_rows.clear();  // the tabs shown: a /fold'ed network's channels aren't
@@ -311,7 +335,7 @@ std::string Tui::render() {
             Buffer* t = c.bufs[i].get();
             std::string un;
             tab_look(t, un);
-            lab.push_back(" " + std::to_string(i + 1) + ":" + (t->srv ? t->name : "iSekur") + un + " ");
+            lab.push_back(" " + std::to_string(i + 1) + ":" + buf_label(t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : "") + un + " ");
             wid.push_back(cols(lab.back()));
         }
         int from = 0, sum = 0;
@@ -337,8 +361,21 @@ std::string Tui::render() {
             Style st = tab_look(t, un);
             int y = 1 + r - from;
             fill(tx, y, tx + side, st);
-            put(tx, y, tx + side - (int)un.size(), std::to_string(i + 1) + (t->srv && t->type != BT::STATUS ? "   " : " ") + (t->srv ? t->name : "iSekur"), st);
-            put(tx + side - (int)un.size(), y, tx + side, un, st);
+            // as iSekur's tree: the number, then ├ or └ joining a network's channels and queries to it
+            bool kid = t->srv && t->type != BT::STATUS;
+            bool last = kid && (r + 1 >= (int)tab_rows.size() || c.bufs[tab_rows[r + 1]]->srv != t->srv);
+            int nw = (int)std::to_string(c.bufs.size()).size(), ex = tx + side - (int)un.size();
+            std::string num = std::to_string(i + 1);
+            int x2 = put(tx + nw - (int)num.size(), y, ex, num + " ", st);
+            if (kid) {
+                Style ln = over(T.get("tree_lines", "separator"), st);
+                ln.bg = st.bg;
+                x2 = put(x2, y, ex, last ? "\u2514 " : "\u251c ", ln);
+            }
+            Style ns = st;
+            if (t->type == BT::STATUS && t->srv) ns.attr |= A_BOLD;
+            put(x2, y, ex, buf_label(t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : ""), ns);
+            put(ex, y, tx + side, un, st);
         }
     }
     if (right) {
@@ -385,35 +422,66 @@ std::string Tui::render() {
     } else chat(x0, yt, x1, h - 2, b, true);
 
     fill(0, h - 2, w, stat);
-    static const char* STATE[] = {" disconnected", " connecting", " registering", ""};
-    std::string l = now + "  " + (s ? s->nick + (s->umodes.empty() ? "" : " (+" + s->umodes + ")") + " on " + net_label(s) + STATE[(int)s->state] + (s->away ? "  [away]" : "") : "/help");
-    if (b->type == BT::CHANNEL) l += "  " + b->name + (b->modes.empty() ? "" : " (+" + b->modes + ")");
-    auto bar = c.bar_items(s);  // /statusbar's items, at the right, each with its level's color
+    // as iSekur's: [10:32] [nick(+modes)] [3:net/#chan(+modes)] [Lag 1.2s] [away: net] [Act: 2,4], the items at the right
+    Style sh = over(T.get("status_hi", "status"), stat);
+    int sx = 1;
+    auto seg = [&](const std::string& in_, Style is) {
+        sx = put(sx, h - 2, w, "[", stat), sx = put(sx, h - 2, w, in_, is), sx = put(sx, h - 2, w, "] ", stat);
+    };
+    seg(now, sh);
+    if (s) seg(s->nick + (s->umodes.empty() ? "" : "(+" + s->umodes + ")"), sh);
+    {
+        int ai = 0;
+        while (c.bufs[ai].get() != b) ai++;
+        seg(std::to_string(ai + 1) + ":" + (s && b->type != BT::STATUS ? net_label(s) + "/" : "") + buf_label(b) + (b->modes.empty() ? "" : "(+" + b->modes + ")"), sh);
+    }
     bool lag_item = false;
     for (auto& it : split(c.opt("general", "statusbar"), ' ')) lag_item |= it == "lag";
-    if (s && s->lag_ms > 1000 && !lag_item) l += "  lag " + std::to_string(s->lag_ms / 1000) + "s";
+    if (s && s->state == SS::CONNECTED && (s->lag_ms >= 1000 || lag_item)) { char lg[32]; snprintf(lg, sizeof lg, "Lag %.1fs", s->lag_ms / 1000.0); seg(lg, sh); }
+    else if (s && s->state != SS::CONNECTED) seg(s->state == SS::DISCONNECTED ? "disconnected" : "connecting", T.get("error"));
     if (!b->typing.empty()) {  // +typing
         std::string who;
         for (auto& [k, until] : b->typing) { auto it = b->nicks.find(k); who += (who.empty() ? "" : ", ") + (it != b->nicks.end() ? it->second.nick : b->type == BT::QUERY ? b->name : k); }
-        l += "  " + who + (b->typing.size() > 1 ? " are typing\u2026" : " is typing\u2026");
+        seg(who + (b->typing.size() > 1 ? " are typing\u2026" : " is typing\u2026"), stat);
     }
-    int sx = put(1, h - 2, w, l, stat);
-    for (size_t i = 0; i < c.bufs.size(); i++)
-        if (c.bufs[i]->activity > 1) sx = put(sx + 2, h - 2, w, std::to_string(i + 1) + ":" + c.bufs[i]->name, over(T.get(c.bufs[i]->activity == 3 ? "tab_hilight" : "status_hi"), stat));
-    std::string br;
-    for (auto& x : bar) br += (br.empty() ? "" : " \u00b7 ") + x.first;
-    int bw = 0;
-    for (size_t i = 0; i < br.size();) bw += cp_width(utf8_next(br, i));
-    if (!br.empty() && bottom < 0 && w - bw - 1 > sx + 2) {
-        int bx = w - bw - 1;
-        for (size_t k = 0; k < bar.size(); k++) {
-            Style st = stat;
-            if (bar[k].second.fg >= 0) st.fg = bar[k].second.fg, st.attr |= bar[k].second.attr;
-            bx = put(put(bx, h - 2, w, k ? " \u00b7 " : "", stat), h - 2, w, bar[k].first, st);
+    {
+        std::string away;  // [away: net, net]: every network you're away on
+        for (auto& x : c.servers) if (x->away && x->state == SS::CONNECTED) away += (away.empty() ? "" : ", ") + net_label(x.get());
+        if (!away.empty()) sx = put(sx, h - 2, w, "[away: ", stat), sx = put(sx, h - 2, w, away, sh), sx = put(sx, h - 2, w, "] ", stat);
+    }
+    if (!c.update_ver.empty()) { Style us = sh; us.attr |= A_BOLD; seg("\u2191v" + c.update_ver, us); }
+    {
+        bool any = false;
+        for (size_t i = 0; i < c.bufs.size(); i++) {
+            int a = c.bufs[i]->activity;
+            if (!a) continue;
+            if (!any) sx = put(sx, h - 2, w, "[Act: ", stat), any = true; else sx = put(sx, h - 2, w, ",", over(T.get("tab_data"), stat));
+            sx = put(sx, h - 2, w, std::to_string(i + 1), over(T.get(a == 3 ? "tab_hilight" : a == 2 ? "tab_msg" : "tab_data"), stat));
+        }
+        if (any) sx = put(sx, h - 2, w, "] ", stat);
+    }
+    if (bottom >= 0) { Style ms = sh; ms.attr |= A_BOLD; seg("-- MORE --", ms); }
+    if (!flash.empty()) seg(flash, sh);
+    sx -= 1;
+    {  // /statusbar's items at the right edge, each in its level's color; the last ones drop when it won't fit
+        auto bar = c.bar_items(s);
+        std::vector<std::pair<std::string, Style>> items;
+        for (auto& it : bar) if (it.first.rfind("lag:", 0) != 0) items.push_back(it);  // the lag item is the [Lag] above
+        Style is = over(T.get("status_info", "status_hi"), stat);
+        for (; !items.empty(); items.pop_back()) {
+            int bw = -1;
+            for (auto& it : items) { bw++; for (size_t i = 0; i < it.first.size();) bw += cp_width(utf8_next(it.first, i)); }
+            if (w - bw - 1 > sx) {
+                int bx = w - bw - 1;
+                for (size_t k = 0; k < items.size(); k++) {
+                    Style st = is;
+                    if (items[k].second.fg >= 0) st.fg = items[k].second.fg, st.attr |= items[k].second.attr;
+                    bx = put(put(bx, h - 2, w, k ? " " : "", stat), h - 2, w, items[k].first, st);
+                }
+                break;
+            }
         }
     }
-    if (bottom >= 0) put(std::max(sx + 2, w - 24), h - 2, w, "scrolled back · PgDn", over(T.get("status_hi"), stat));
-    if (!flash.empty()) put(std::max(sx + 2, w - 2 - (int)flash.size()), h - 2, w, flash, over(T.get("status_hi"), stat));
 
     // the input line, scrolled sideways so the cursor shows
     Style in = T.get("input");
@@ -423,7 +491,7 @@ std::string Tui::render() {
         put(0, h - 1, w, "Send " + std::to_string(pasted.size()) + " lines to " + (b->srv ? b->name : "the console") + "? y sends them, any other key goes back to edit", over(T.get("input_prompt"), in));
         return pre + "\x1b[?25l" + flush(full);
     }
-    int px = put(0, h - 1, w, asked ? "[" + c.ask_label + "] " : "> ", over(T.get("input_prompt"), in));
+    int px = put(0, h - 1, w, asked ? "[" + c.ask_label + "] " : "[" + buf_label(b) + "] ", over(T.get("input_prompt"), in));
     auto width = [&](size_t a, size_t z) { int n = 0; while (a < z) n += cp_width(utf8_next(line, a)); return n; };
     size_t from = 0;
     while (!asked && from < cur && width(from, cur) >= w - px - 1) utf8_next(line, from);
@@ -510,6 +578,7 @@ void Tui::input(const char* d, size_t n) {
     // ponytail: a lone Esc at the end of what came is the key, not the start of a sequence
     if (dlg && esc == "\x1b") esc.clear(), dialog("\x1b");
     else if (esc == "\x1b" && pal_on()) esc.clear(), pal_key(0x1b);  // the same for Ctrl+C's palette
+    else if (esc == "\x1b") esc.clear(), sugg_sel = -1;  // else it would wait to turn the next key into Alt+that (a "/" typed after it lost)
     if (line != was && c.active == at) c.typed(at, line);  // +typing
     seen = ~c.ver;  // draw the input line again
 }

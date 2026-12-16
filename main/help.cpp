@@ -8,6 +8,7 @@
 #define R "\x0f"
 #define C_GROUP "\x02\x03" "08"
 #define C_CMD "\x03" "11"
+#define C_ARGS "\x03" "15"
 #define C_EX "\x03" "09"
 #define C_DIM "\x03" "14"
 
@@ -201,18 +202,23 @@ bool help_has(const std::string& n) { return help_of(n) != nullptr; }
 void Core::help_cmd(Buffer* b, const std::string& args) {
     std::string n = irc_lower(trim(args));
     if (!n.empty() && n[0] == '/') n = n.substr(1);
-    if (n.empty()) {
+    auto usage = [](const CmdInfo& c) { return std::string(C_CMD B "/") + c.name + R + (*c.usage ? std::string(" " C_ARGS) + c.usage + R : ""); };
+    if (n.empty()) {  // as iSekur's: a title, the first steps, then each group with the usage in a column and what it does
+        print(b, LK::INFO, B "iSekur commands" R C_DIM "  -  /help <command> for details and examples, Tab completes" R);
+        print(b, LK::INFO, "\x03" "01,09" B " NEW HERE? " R " " C_CMD B "/guide" R " walks you through the first steps, page by page");
         std::vector<std::string> groups;
         for (auto& h : HELP) if (std::find(groups.begin(), groups.end(), h.group) == groups.end()) groups.push_back(h.group);
         for (auto& g : groups) {
-            print(b, LK::INFO, C_GROUP + g + R);
+            print(b, LK::INFO, C_GROUP + g + R + (g == "Server" ? C_DIM " (sent to the server as typed)" R : ""));
             for (auto& h : HELP)
                 if (g == h.group)
                     for (auto& c : COMMANDS)
-                        if (!strcmp(c.name, h.name)) print(b, LK::INFO, "  " C_CMD "/" + std::string(c.name) + R " " + c.usage + (*c.usage ? "  " : "") + C_DIM "· " + c.summary + R);
+                        if (!strcmp(c.name, h.name)) {
+                            std::string plain = "/" + std::string(c.name) + (*c.usage ? " " + std::string(c.usage) : "");
+                            print(b, LK::INFO, "  " + usage(c) + std::string(plain.size() < 34 ? 34 - plain.size() : 2, ' ') + c.summary);
+                        }
         }
-        print(b, LK::INFO, "/help <command> says more, with examples. Any other /command goes to the server as typed (/oper, /kill...); // sends a line that starts with /. "
-                           "New here? " C_CMD B "/guide" R);
+        print(b, LK::INFO, C_DIM "Anything else starting with / goes to the server unchanged. Type // to send a line that starts with /." R);
         return;
     }
     const CmdInfo* ci = nullptr;
@@ -222,16 +228,19 @@ void Core::help_cmd(Buffer* b, const std::string& args) {
     }
     if (!ci) {
         std::string near;
-        for (auto& c : COMMANDS) if (std::string(c.name).rfind(n.substr(0, 2), 0) == 0) near += " /" + std::string(c.name);
-        return print(b, LK::ERROR, "No /" + n + " here" + (near.empty() ? ": /help lists the commands" : ". Maybe:" + near) + ". Else it goes to the server as typed");
+        for (auto& c : COMMANDS) if (std::string(c.name).find(n) != std::string::npos) near += " /" + std::string(c.name);
+        return print(b, LK::ERROR, "No such command: /" + n + (near.empty() ? " - /help lists them all. Unknown commands go to the server as typed." : ". Did you mean:" + near + "?"));
     }
-    print(b, LK::INFO, C_CMD B "/" + std::string(ci->name) + R " " + ci->usage);
-    print(b, LK::INFO, "  " + std::string(ci->summary));
-    if (const HelpInfo* h = help_of(ci->name)) {
-        print(b, LK::INFO, "  " + std::string(h->details));
-        for (auto& e : split(h->examples, '\n')) if (!e.empty()) print(b, LK::INFO, "    " C_EX + e + R);
+    print(b, LK::INFO, usage(*ci) + C_DIM "  -  " R + ci->summary);
+    if (*ci->aliases) {
+        std::string al;
+        for (auto& a : split(ci->aliases, ' ')) al += (al.empty() ? "/" : ", /") + a;
+        print(b, LK::INFO, "  " C_DIM "Also: " R C_CMD + al + R);
     }
-    if (*ci->aliases) print(b, LK::INFO, C_DIM "  Also: /" + std::string(ci->aliases) + R);
+    const HelpInfo* h = help_of(ci->name);
+    if (h) print(b, LK::INFO, "  " + std::string(h->details));
+    print(b, LK::INFO, "  " C_GROUP "Examples" R);
+    if (h) for (auto& e : split(h->examples, '\n')) if (!e.empty()) print(b, LK::INFO, "    " C_EX + e + R);
 }
 
 // ---- /guide ----------------------------------------------------------------------------

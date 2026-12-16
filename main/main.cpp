@@ -437,6 +437,26 @@ static std::string sys_part(const std::string& p) {
 }
 
 // /statusbar's items, short; the console asks at every redraw, so each is worked out at most every 5 s (temp 30 s)
+// as iSekur's: 512M, 3.2G, 16G
+static std::string human_bytes(unsigned long long n) {
+    const char* u = "BKMGTP";
+    double v = (double)n;
+    while (v >= 1024 && u[1]) v /= 1024, u++;
+    char b[32];
+    snprintf(b, sizeof b, v < 10 && *u != 'B' ? "%.1f%c" : "%.0f%c", v, *u);
+    std::string s = b;
+    if (s.size() > 3 && s.compare(s.size() - 3, 2, ".0") == 0) s.erase(s.size() - 3, 2);
+    return s;
+}
+// 28s, 1h2m5s, 3d4h5m: iSekur's fmt_dur
+static std::string fmt_dur(long up) {
+    std::string u;
+    const std::pair<long, const char*> units[] = {{2592000, "mo"}, {86400, "d"}, {3600, "h"}, {60, "m"}, {1, "s"}};
+    bool days = up >= 86400;
+    for (auto& [n, name] : units)
+        if ((!u.empty() || up >= n || n == 1) && !(n == 1 && days)) u += std::to_string(up / n) + name, up %= n;
+    return u;
+}
 static std::string bar_part(const std::string& p) {
     static std::map<std::string, std::pair<int64_t, std::string>> last;
     int64_t t = esp_timer_get_time();
@@ -444,20 +464,18 @@ static std::string bar_part(const std::string& p) {
     if (at && t - at < (p == "temp" ? 30000000 : 5000000)) return v;
     char b[48] = "";
     if (p == "up") {
-        long s = (long)(t / 1000000);
-        if (s >= 86400) snprintf(b, sizeof b, "up %ldd%ldh", s / 86400, s / 3600 % 24);
-        else snprintf(b, sizeof b, "up %ldh%02ldm", s / 3600, s / 60 % 60);
+        snprintf(b, sizeof b, "u:%s", fmt_dur((long)(t / 1000000)).c_str());
     } else if (p == "cpu") {  // both cores, since the last time (the first: since boot)
         static uint64_t was, idle;
         uint64_t id = ulTaskGetIdleRunTimeCounterForCore(0) + ulTaskGetIdleRunTimeCounterForCore(1), span = 2 * (t - was);
-        if (span) { int pct = 100 - (int)std::min<uint64_t>(100, (id - idle) * 100 / span); snprintf(b, sizeof b, "cpu %d%%\t%d", pct, pct); }  // \t: the percent, for cpu_levels
+        if (span) { int pct = 100 - (int)std::min<uint64_t>(100, (id - idle) * 100 / span); snprintf(b, sizeof b, "cpu:%d%%\t%d", pct, pct); }  // \t: the percent, for cpu_levels
         was = t, idle = id;
     } else if (p == "mem") {
-        size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), all = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
-        snprintf(b, sizeof b, "mem %uK·%.1fM\t%d", (unsigned)(fr / 1024), heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, all ? (int)((all - fr) * 100 / all) : 0);  // \t: internal RAM in use, for mem_levels
+        size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) + heap_caps_get_free_size(MALLOC_CAP_SPIRAM), all = heap_caps_get_total_size(MALLOC_CAP_INTERNAL) + heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+        snprintf(b, sizeof b, "free:%s/%s\t%d", human_bytes(fr).c_str(), human_bytes(all).c_str(), all ? (int)((all - fr) * 100 / all) : 0);  // \t: RAM in use, for mem_levels
     } else if (p == "temp") {
         std::string s = sys_part("temp");  // "Temp: 41 °C"
-        if (s.size() > 6) snprintf(b, sizeof b, "%s", ("temp " + s.substr(6)).c_str());
+        if (s.size() > 6) snprintf(b, sizeof b, "%s", ("temp:" + s.substr(6)).c_str());
     }
     at = t, v = b;
     return v;

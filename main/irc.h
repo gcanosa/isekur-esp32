@@ -30,6 +30,7 @@ struct Theme {
     Style get(const std::string& k, const char* other = "default") const;
     std::string lay(const std::string& k, const std::string& def) const;
 };
+Style note_style(const Theme& t);  // the INFO badge: [colors] note, else made from hilight
 struct Msg {
     std::map<std::string, std::string> tags;
     std::string prefix, nick, cmd;
@@ -66,7 +67,7 @@ std::string escape_tag(const std::string& v);
 
 // ---- core.cpp --------------------------------------------------------------
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; };  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; };  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
 // e2e_effect, as iSekur's: a line (de)crypts in E2E_FX_MS. Incoming: noise settles into the text, left to right with a little scatter;
 // your own: a band of noise sweeps over it. Text char i of n at now: the glyph to draw instead, or 0 to draw it as is
 constexpr long long E2E_FX_MS = 450;
@@ -458,6 +459,8 @@ struct Core {
     void close(Buffer* b);
     void select(Buffer* b);
     void print(Buffer* b, LK k, const std::string& text, const std::string& nick = "", bool self = false);
+    void info_note(Buffer* b, const std::string& text);  // an iSekur notice: its text behind an INFO badge
+    char next_badge = 0;
     void exec(Buffer* b, const std::string& text);  // what was typed in tab b: a command or a message
     void tick();                                    // ~10 times a second: timers, updates to the browsers
     // the network task

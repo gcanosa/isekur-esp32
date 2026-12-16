@@ -113,6 +113,7 @@ static void listener(void*) {
             if (ls >= 0) {
                 close(ls), ls = -1;
                 ESP_LOGI(TAG, "stopped");
+                if (!w) { std::lock_guard<std::recursive_mutex> l(core.mu); core.info_note(core.home, "BNC off: /bnc start, or /set bnc.enabled on"); }  // stopped, not restarted
             }
             port = w;
             if (port) {
@@ -133,7 +134,11 @@ static void listener(void*) {
                 if (ls < 0 || listen(ls, 2)) {
                     ESP_LOGE(TAG, "can't listen on %d", port);
                     if (ls >= 0) close(ls), ls = -1;
-                } else ESP_LOGI(TAG, "bouncer on port %d (TLS)", port);
+                } else {
+                    ESP_LOGI(TAG, "bouncer on port %d (TLS)", port);
+                    std::lock_guard<std::recursive_mutex> l(core.mu);
+                    core.info_note(core.home, "BNC on port " + std::to_string(port) + " (TLS)");
+                }
             }
             listening = ls >= 0 ? port : 0;
         }

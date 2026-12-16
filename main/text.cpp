@@ -1,5 +1,6 @@
 // Text helpers, lifted from iSekur (src/config.cpp, src/irc.cpp, src/web.cpp).
 #include "irc.h"
+#include <cmath>
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -435,4 +436,16 @@ time_t parse_server_time(const std::string& s) {  // 2026-12-14T20:38:22.000Z
     y -= mo <= 2;  // days from civil: newlib has no timegm
     int era = y / 400, yoe = y - era * 400, doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return (time_t)(era * 146097LL + doe - 719468) * 86400 + h * 3600 + mi * 60 + se;
+}
+
+// the badge of iSekur's own notices: the theme's [colors] note, else made from hilight (white or black text, whichever reads)
+Style note_style(const Theme& t) {
+    if (t.el.count("note")) return t.get("note");
+    Style h = t.get("hilight"), d = t.get("default");
+    bool plain = h.fg < 0 && h.bg < 0;
+    if (plain) return {-1, -1, A_REV | A_BOLD};
+    RGB bg = h.bg >= 0 && h.bg != d.bg ? h.bg : h.fg >= 0 ? h.fg : 0xc2185b;
+    auto lin = [](int v) { double c = v / 255.0; return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+    double l = 0.2126 * lin(bg >> 16 & 255) + 0.7152 * lin(bg >> 8 & 255) + 0.0722 * lin(bg & 255);
+    return {(1.05 / (l + .05) >= (l + .05) / .05) ? 0xffffff : 0x000000, bg, A_BOLD};
 }

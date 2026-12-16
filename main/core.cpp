@@ -164,7 +164,7 @@ const std::vector<Key> KEYS = {
     {"general", "show_guide", "on", ONOFF, false, "Console", "the first steps (/guide) open at the first start, while no network is set"},
     {"general", "statusbar", "", nullptr, false, "Console", "what the status bar shows at its right: up cpu mem temp lag (/statusbar)"},
     {"general", "mouse", "on", ONOFF, false, "Console", "the mouse in the SSH console: a click opens a tab, the wheel scrolls (Shift+drag still selects text)"},
-    {"general", "tab_bar_position", "left", "left right top", false, "Console", "the console's tabs: a list down the left or right, or a row at the top"},
+    {"general", "tab_bar_position", "top", "left right top", false, "Console", "the console's tabs: a list down the left or right, or a row at the top"},
     {"general", "tab_bar_width", "", nullptr, false, "Console", "the console's side tab list width, 10 to 60 columns (empty: the theme's, 20)"},
     {"general", "nicklist_width", "", nullptr, false, "Console", "the console's user list width, 8 to 40 columns (empty: the theme's, 18)"},
     {"general", "nick_width", "", nullptr, false, "Console", "the console's nick column, 0 to 20; longer nicks are cut (empty: the theme's, 12; 0: no column, mIRC style)"},
@@ -303,7 +303,9 @@ void Core::init(const Ini& c) {
                                 "██║███████╗█████╗  █████╔╝ ██║   ██║██████╔╝", "██║╚════██║██╔══╝  ██╔═██╗ ██║   ██║██╔══██╗",
                                 "██║███████║███████╗██║  ██╗╚██████╔╝██║  ██║", "╚═╝╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝"};
     static const int ends[] = {3, 11, 19, 27, 36, 44};          // the column after each letter: I S E K U R
-    static const char* pal[] = {"\x04" "ff5555", "\x04" "fc7f00", "\x04" "00fc00", "\x04" "00fcfc", "\x04" "5f87ff", "\x04" "ff55ff"};  // iSekur's, for a dark terminal
+    auto hex = [](RGB c) { char b[8]; snprintf(b, sizeof b, "\x04%06x", (unsigned)c & 0xffffff); return std::string(b); };
+    std::vector<RGB> pals = theme.nicks.size() > 1 ? theme.nicks : std::vector<RGB>{0xff5555, 0xfc7f00, 0x00fc00, 0x00fcfc, 0x5f87ff, 0xff55ff};  // the theme's nick colors, else iSekur's, for a dark terminal
+    RGB shade = theme.get("timestamp").fg;
     bool mono = on("general", "banner_mono");
     for (const char* row : art) {
         std::string s = row, line, cur;
@@ -312,13 +314,14 @@ void Core::init(const Ini& c) {
             while (letter < 5 && col >= ends[letter]) letter++;
             size_t at = i;
             uint32_t cp = utf8_next(s, i);
-            std::string want = cp == ' ' ? cur : cp == 0x2588 ? mono ? "\x03" "00" : pal[letter] : "\x03" "14";  // the full blocks in the letter's color, their shadow gray
+            std::string want = cp == ' ' ? cur : cp == 0x2588 ? mono ? "\x03" "00" : hex(pals[(size_t)letter * pals.size() / 6]) : shade >= 0 ? hex(shade) : "\x0f";  // the full blocks in the letter's color, their shadow the timestamp's
             if (want != cur) line += want, cur = want;
             line += s.substr(at, i - at);
         }
         print(home, LK::INFO, line);
     }
-    print(home, LK::INFO, "iSekur v" ISEKUR_VERSION " on an ESP32-S3. /help lists the commands. New here? /guide");
+    print(home, LK::INFO, "Welcome to iSekur v" ISEKUR_VERSION " on an ESP32-S3. /help lists commands.");
+    print(home, LK::INFO, "\x03" "01,09" "\x02" " NEW HERE? " "\x0f" " Type " "\x03" "11" "\x02" "/guide" "\x0f" " for a quick tour of the first steps and features");
     bool none = std::none_of(cfg.begin(), cfg.end(), [](auto& x) { return x.first.rfind("server.", 0) == 0; });
     if (none && on("general", "show_guide")) guide_cmd(home, "1");  // the first start: the first steps are what you see
     for (auto& [sec, kv] : cfg)
@@ -378,6 +381,7 @@ void Core::select(Buffer* b) {
 void Core::print(Buffer* b, LK k, const std::string& text, const std::string& nick, bool self) {
     Line l{line_ts ? line_ts : time(nullptr), k, nick, text, self};
     l.e2e = next_e2e, next_e2e = false;
+    l.badge_kind = next_badge, next_badge = 0;
     bool talk = k == LK::MSG || k == LK::ACTION || k == LK::NOTICE;
     if (talk && !self && b->srv && !b->srv->nick.empty()) {  // our nick, as a word of its own
         std::string t = irc_lower(text), n = irc_lower(b->srv->nick);
@@ -852,8 +856,7 @@ void Core::numeric(Server* s, const Msg& m) {
             b->naming = false;
             return;
         }
-        if (n == 366) break;
-        return;
+        break;  // 376: "End of /MOTD command.", as iSekur prints it
     case 331: if (b) { print(b, LK::TOPIC, "No topic is set"); return; } break;
     case 332: if (b) { b->topic = m.p(2), print(b, LK::TOPIC, "Topic: " + b->topic), changed(b); return; } break;
     case 353:
@@ -1552,3 +1555,5 @@ std::string Core::ssh_key_add(const std::string& line) {
     cfg["login"]["ssh_keys"] = o, save = true;
     return "";
 }
+
+void Core::info_note(Buffer* b, const std::string& text) { next_badge = 'i', print(b ? b : home, LK::INFO, text), next_badge = 0; }

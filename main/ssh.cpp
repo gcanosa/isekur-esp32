@@ -18,7 +18,7 @@ struct Term {
     std::string ip, in;  // in: keys not handled yet
     int cols = 80, rows = 24, tries = 0;
     bool authed = false, shell = false, resized = false, exec = false;
-    std::string cmd;  // an exec's command: ssh-copy-id's, or its "exit" probe
+    std::string cmd, user;  // an exec's command (ssh-copy-id's, or its "exit" probe); who logged in
     ssh_channel ch = nullptr;
     ssh_channel_callbacks_struct ccb = {};
 };
@@ -27,6 +27,7 @@ static int on_password(ssh_session, const char* user, const char* pass, void* u)
     Term* t = (Term*)u;
     if (++t->tries > 3) return SSH_AUTH_DENIED;
     t->authed = login_ok(user, pass, t->ip);
+    if (t->authed) t->user = user;
     ESP_LOGI(TAG, "login %s from %s", t->authed ? "accepted" : "refused", t->ip.c_str());
     return t->authed ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;
 }
@@ -44,7 +45,7 @@ static int on_pubkey(ssh_session, const char* user, ssh_key k, char state, void*
     }
     if (!ok || state == SSH_PUBLICKEY_STATE_NONE) return ok ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;  // NONE: "would this key do?"
     if (state != SSH_PUBLICKEY_STATE_VALID) return SSH_AUTH_DENIED;
-    t->authed = true;
+    t->authed = true, t->user = user;
     ESP_LOGI(TAG, "login accepted from %s (key)", t->ip.c_str());
     return SSH_AUTH_SUCCESS;
 }
@@ -146,6 +147,9 @@ static void serve(ssh_session s) {
         Tui tui(core);
         {
             std::lock_guard<std::recursive_mutex> l(core.mu);
+            static bool hinted = false;  // as iSekur's: who attached, and once, how to leave it running
+            core.print(core.home, LK::INFO, "\u25b6 Attached: " + t.user + ", ssh from " + t.ip);
+            if (!hinted) core.print(core.home, LK::INFO, "Alt+D (Option+D on a Mac) or /detach leaves iSekur running in the background"), hinted = true;
             if (core.lock_on() && !core.locked) core.set_lock(true);  // /lock: on every attach
         }
         ok = put(t.ch, Tui::enter());

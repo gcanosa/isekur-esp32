@@ -646,4 +646,5 @@ void web_start(bool on) {
     add("/isekur-ca.crt", HTTP_GET, get_ca), add("/scan", HTTP_GET, get_scan), add("/setup", HTTP_GET, get_setup), add("/setup", HTTP_POST, post_setup);
     plain_start(web_port != 80);
     ESP_LOGI(TAG, "webchat on port %d", port);
+    if (!web_ip.empty()) { std::lock_guard<std::recursive_mutex> l(core.mu); core.info_note(core.home, "Webchat on https://" + web_ip + (port == 443 ? "" : ":" + std::to_string(port))); }
 }

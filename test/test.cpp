@@ -95,7 +95,7 @@ int main(int, char** argv) {
     }
     for (int i = 0; i < 200; i++) feed(":x!u@h PRIVMSG #auto :" + std::string(i * 3 % 450, "a 中"[i % 5 ? 0 : 1]) + "中文 line\r\n");
     c.select(b), t.resize(100, 30), t.render();
-    t.input("\x1b[5~", 4), assert(has(t.render(), "scrolled back"));
+    t.input("\x1b[5~", 4), assert(has(t.render(), "-- MORE --"));
     t.input("\x1b[6~", 4), t.render();
     t.input("ro\thi \xc3", 7), t.input("\xa9\x7f", 2);
     clock += 60000, c.take(s);
@@ -103,7 +103,7 @@ int main(int, char** argv) {
     assert(all(c.take(s)) == "PRIVMSG #auto :rob: hi \r\n");
     {  // the mouse: on by default; a click on a tab opens it, the wheel scrolls; suggestions while typing a command
         std::string o = t.render();
-        t.input("\x1b[<64;50;10M", 12), assert(has(t.render(), "scrolled back"));
+        t.input("\x1b[<64;50;10M", 12), assert(has(t.render(), "-- MORE --"));
         t.input("\x1b[<65;50;10M", 12), t.render();
         Buffer* first = c.bufs[0].get();
         t.input("\x1b[<0;3;2M", 9), assert(c.active == first);
@@ -730,8 +730,9 @@ int main(int, char** argv) {
         for (auto& k : COMMANDS) if (!help_has(k.name)) fprintf(stderr, "no help for /%s\n", k.name), assert(false);
         c.exec(c.home, "/help kb");
         size_t n = c.home->lines.size();
-        assert(has(c.home->lines[n - 1].text, "Also: /kb") && has(c.home->lines[n - 2].text, "/kb troll bye"));
-        c.exec(c.home, "/help"), assert(has(c.home->lines.back().text, "/guide"));
+        assert(has(c.home->lines[n - 1].text, "/kb troll bye") && has(c.home->lines[n - 3].text, "Examples"));
+        { std::string all_; for (size_t i = n - 8; i < n; i++) all_ += c.home->lines[i].text + "\n"; assert(has(all_, "Also: ") && has(all_, "/kb")); }
+        c.exec(c.home, "/help"), assert(has(c.home->lines.back().text, "Type // to send a line that starts with /"));
         c.exec(c.home, "/help nosuch"), assert(c.home->lines.back().kind == LK::ERROR);
         for (size_t p = 0; p < guide_pages(); p++) {
             assert(guide_page(p).size() <= 24 - 6);  // title, lines, a blank, the footer, under the topic, status and input rows
@@ -770,7 +771,7 @@ int main(int, char** argv) {
         Tui sb(c);
         c.select(ch), sb.resize(120, 30);
         std::string o = sb.render();
-        assert(has(o, "up 1h02m") && has(o, "lag "));
+        assert(has(o, "up 1h02m") && has(o, "Lag ") && has(o, "[auto") == false);
         c.exec(ch, "/statusbar off"), assert(c.opt("general", "statusbar").empty());
         c.bar_part = nullptr;
     }
@@ -936,15 +937,16 @@ int main(int, char** argv) {
         // /fold: the network's tabs out of the list
         c.exec(b, "/fold"), assert(s->status->collapsed && c.active == b && has(c.web_buf(s->status, false), "\"fold\":1"));  // as iSekur: you stay where you are
         {
+            c.exec(b, "/set general.tab_bar_position left");
             Tui fo(c);
             fo.resize(100, 30);
             std::string o = fo.render();
             int hid = 0;
             for (auto& x : c.bufs) hid += x->srv == s && x.get() != s->status;
-            assert(has(o, " +" + std::to_string(hid)) && !has(o, "   #auto"));  // a tab's row: "3   #auto"
+            assert(has(o, " +" + std::to_string(hid)) && !has(o, "\u251c") && !has(o, "\u2514"));  // a tab's row: "3 ├ #auto"
             c.exec(s->status, "/set general.nicklist_side left"), c.exec(s->status, "/set general.timestamp_align right"), c.exec(s->status, "/fold"), c.select(b);
-            o = fo.render(), assert(has(o, "   #auto"));
-            c.exec(b, "/set general.nicklist_side right"), c.exec(b, "/set general.timestamp_align left");
+            o = fo.render(), assert(has(o, "\u251c") || has(o, "\u2514"));
+            c.exec(b, "/set general.nicklist_side right"), c.exec(b, "/set general.timestamp_align left"), c.exec(b, "/set general.tab_bar_position top");
         }
         // the webchat's fold arrow, and the network's menu
         std::string sid = std::to_string(s->status->id);
