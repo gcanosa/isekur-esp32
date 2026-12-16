@@ -1,7 +1,9 @@
 // make -C test: the core, the terminal and the webchat messages on a PC, no board.
 #undef NDEBUG
 #include "../main/irc.h"
+#include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
