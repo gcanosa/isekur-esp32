@@ -301,7 +301,7 @@ bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
     if (cmd == "redact") {
         if (!s->caps.count("draft/message-redaction")) return err(s->name + " doesn't let messages be deleted");
         Line* l = pick("", true);
-        if (!l) return err("No message of yours here to delete");
+        if (!l) return err("No message of yours to delete here (it needs a msgid: echo-message)");
         send(s, "REDACT " + b->name + " " + l->msgid + (trim(args).empty() ? "" : " :" + trim(args)));
         return true;
     }
@@ -310,9 +310,9 @@ bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
     if (cmd == "reply") {
         if (!first.empty() && b->nicks.count(irc_lower(first)) && !trim(args).empty()) nick = first;
         else args = trim(first + " " + args);
-        if (trim(args).empty()) return err("Usage: /reply [nick] text");
+        if (trim(args).empty()) return err("Usage: /reply nick text (in a channel or query tab)");
     } else {
-        if (first.empty()) return err("Usage: /react emoji [nick]");
+        if (first.empty()) return err("Usage: /react emoji [nick] (in a channel or query tab)");
         nick = word(args);
     }
     Line* l = pick(nick, false);

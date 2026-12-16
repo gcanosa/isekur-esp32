@@ -110,6 +110,8 @@ struct Buffer {
 };
 struct Server {
     std::string name;  // [server.<name>]
+    int typed_in = 0;       // the tab a command was last typed in, and when: where the server's answers to it go
+    time_t typed_at = 0;
     SS state = SS::DISCONNECTED;
     std::string nick, network, umodes, prefix_modes = "ov", prefix_chars = "@+", chantypes = "#&", chanmodes = "b,k,l,imnpst";
     std::set<std::string> caps_ls, caps;
@@ -502,6 +504,7 @@ private:
 struct Key { const char *sec, *key, *def, *choices; bool secret; const char* group; const char* help = ""; };
 extern const std::vector<Key> KEYS;  // every setting; sec "server": each [server.<name>]
 std::string net_label(const Server* s);
+std::string ctcp_version();  // as iSekur's: client, version, where it runs, a tagline and a link (CTCP VERSION and /sv)
 std::string key_label(const std::string& spec);  // "M-Right" -> "Alt+→"
 std::pair<std::string, std::string> chord_split(const std::string& spec);
 

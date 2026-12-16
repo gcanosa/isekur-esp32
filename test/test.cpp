@@ -532,8 +532,8 @@ int main(int, char** argv) {
         c.exec(b, "/rawlog");
         Buffer* raw = c.find(s, "*raw");
         assert(raw && s->raw_id == raw->id && c.active == raw);
-        clock += 60000, c.send(s, "PASS secret"), c.take(s), assert(last(raw) == ">> PASS ***");
-        feed(":x NOTICE me_ :hi\r\n"), assert(last(raw) == "<< :x NOTICE me_ :hi");
+        clock += 60000, c.send(s, "PASS secret"), c.take(s), assert(last(raw) == "\xe2\x86\x92 PASS ***");
+        feed(":x NOTICE me_ :hi\r\n"), assert(last(raw) == "\xe2\x86\x90 :x NOTICE me_ :hi");
         c.exec(raw, "/close"), feed(":x NOTICE me_ :hi\r\n"), assert(s->raw_id == 0);
         c.exec(b, "/win 1"), assert(c.active == c.home);
         c.exec(c.home, "/servers"), assert(last(c.home) == "ex: irc.example.org:6697 tls, connected as me_");

@@ -22,10 +22,10 @@ const std::vector<CmdInfo> COMMANDS = {
     {"kick", "nick [reason]", "Kick someone", "k"},
     {"ban", "mask", "Ban a mask", ""},
     {"unban", "mask", "Lift a ban", ""},
-    {"op", "nick", "Give operator status", ""},
-    {"deop", "nick", "Take operator status", ""},
-    {"voice", "nick", "Give voice", ""},
-    {"devoice", "nick", "Take voice", ""},
+    {"op", "nick ...", "Give operator status", ""},
+    {"deop", "nick ...", "Take operator status", ""},
+    {"voice", "nick ...", "Give voice", ""},
+    {"devoice", "nick ...", "Take voice", ""},
     {"mode", "[target] modes", "Show or change modes", ""},
     {"invite", "nick [#channel]", "Invite someone", ""},
     {"whois", "nick", "Who someone is", "w"},
@@ -89,8 +89,8 @@ const std::vector<CmdInfo> COMMANDS = {
     {"win", "N", "Go to tab N", ""},
     {"move", "N", "Move this tab to place N", ""},
     {"rawlog", "", "Every line to and from the server in a tab", ""},
-    {"halfop", "nick", "Give halfop", ""},
-    {"dehalfop", "nick", "Take halfop", ""},
+    {"halfop", "nick ...", "Give halfop", ""},
+    {"dehalfop", "nick ...", "Take halfop", ""},
     {"kickban", "nick [reason]", "Ban and kick", "kb"},
     {"tempban", "nick minutes [reason]", "Ban and kick, unbanned after some minutes", ""},
     {"bans", "", "The channel's ban list", ""},
@@ -485,7 +485,7 @@ std::vector<std::string> Core::take(Server* s) {
         bool pong = s->sendq.front().rfind("PONG", 0) == 0;
         if (s->state == SS::CONNECTED && s->tokens < 1 && !pong) break;
         if (s->state == SS::CONNECTED && !pong) s->tokens -= 1;
-        if (s->raw_id) raw_show(s, ">> ", s->sendq.front().substr(0, s->sendq.front().size() - 2));
+        if (s->raw_id) raw_show(s, "\xe2\x86\x92 ", s->sendq.front().substr(0, s->sendq.front().size() - 2));
         out.push_back(std::move(s->sendq.front())), s->sendq.pop_front();
     }
     return out;
@@ -530,7 +530,7 @@ void Core::feed(Server* s, const char* d, size_t n) {
         std::string l = s->inbuf.substr(at, nl - at);
         at = nl + 1;
         while (!l.empty() && l.back() == '\r') l.pop_back();
-        if (s->raw_id) raw_show(s, "<< ", l);
+        if (s->raw_id) raw_show(s, "\xe2\x86\x90 ", l);
         Msg m;
         if (!irc_parse(l, m)) continue;
         line_ts = m.tags.count("time") ? parse_server_time(m.tags["time"]) : 0;
@@ -739,7 +739,7 @@ void Core::message(Server* s, const Msg& m) {
             if (self) s->self_ctcp = m.cmd + text, s->self_ctcp_at = now_ms();
             std::string r, note;
             if (!notice) {
-                r = cmd == "VERSION" && on("general", "ctcp_version") ? "iSekur " ISEKUR_VERSION " :: ESP32-S3"
+                r = cmd == "VERSION" && on("general", "ctcp_version") ? ctcp_version()
                     : cmd == "PING" && on("general", "ctcp_ping") ? arg.substr(0, 64)
                     : cmd == "TIME" && on("general", "ctcp_time") ? fmt_time(time(nullptr), "%a %d %b %Y %H:%M:%S") : "";
                 if (!r.empty() && now_ms() - s->ctcp_at < 2000) r.clear(), note = " (ignored: flood)";  // one reply per 2 s: a flood must not get us killed
@@ -911,8 +911,11 @@ void Core::numeric(Server* s, const Msg& m) {
         rest.clear();
         for (size_t i = 2; i < m.params.size(); i++) rest += (i > 2 ? " " : "") + m.params[i];
     }
+    if ((n == 265 || n == 266) && m.params.size() > 1) rest = m.params.back();  // the text says the numbers again
     bool here = n >= 400 || (n >= 301 && n <= 319) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
-    print(b ? b : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
+    Buffer* typed = s->typed_in && time(nullptr) - s->typed_at <= 30 ? by_id(s->typed_in) : nullptr;  // as iSekur's: the answer goes where the command was typed
+    bool status_only = n == 372 || n == 375 || n == 376 || n == 422 || n == 396 || (s->state != SS::CONNECTED || !s->up_at ? false : n < 300 && now_ms() - s->up_at < 15000);  // the MOTD and the connect burst stay in the server tab
+    print(b ? b : status_only ? s->status : typed && typed->srv == s ? typed : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
 }
 
 // ---- commands ------------------------------------------------------------------
@@ -972,6 +975,7 @@ void Core::exec(Buffer* b, const std::string& text) {
         size_t sp = args.find(' ');
         cmd = args.substr(0, sp), args = sp == std::string::npos ? "" : args.substr(sp + 1);
         for (auto& ch : cmd) ch = (char)tolower((unsigned char)ch);
+        if (b->srv) b->srv->typed_in = b->id, b->srv->typed_at = time(nullptr);
         command(b, cmd, args);
     }
 }
@@ -1069,7 +1073,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             if (!s->caps.count("echo-message")) print(b, cmd == "notice" ? LK::NOTICE : LK::MSG, "-> " + to + ": " + (low == "nickserv" || low == "chanserv" ? word(args) + " \u2026" : args), s->nick, true);
         }
     } else if (cmd == "me") { if (args.empty()) usage(); else say(b, args, LK::ACTION); }
-    else if (cmd == "nick") { if (args.empty()) usage(); else send(s, "NICK " + word(args)); }
+    else if (cmd == "nick") { if (args.empty()) print(b, LK::INFO, "Your nickname is " + s->nick); else send(s, "NICK " + word(args)); }
     else if (cmd == "raw") { if (args.empty()) usage(); else send(s, args); }
     else if (cmd == "whois") { std::string n = word(args); if (n.empty()) n = b->name; send(s, "WHOIS " + n + " " + n); }
     else if (is({"away", "back"})) s->auto_away = false, send(s, cmd == "back" || args.empty() ? "AWAY" : "AWAY :" + args);
@@ -1082,10 +1086,20 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             names_table(b, b);
         } else {
             std::string n = word(args);
-            if (n.empty()) return usage();
+            if (n.empty()) return cmd == "kick" || cmd == "topic" ? usage() : err("Usage: /" + cmd + (is({"ban", "unban"}) ? " nick|mask ..." : " nick ..."));
             if (cmd == "kick") return send(s, "KICK " + b->name + " " + n + (args.empty() ? "" : " :" + args));
-            if (is({"ban", "unban"}) && n.find_first_of("!@*") == std::string::npos) n += "!*@*";
-            send(s, "MODE " + b->name + (cmd[0] == 'd' || cmd[0] == 'u' ? " -" : " +") + (is({"ban", "unban"}) ? "b " : is({"op", "deop"}) ? "o " : "v ") + n);
+            std::vector<std::string> who{n};
+            for (auto& x : split(args, ' ')) if (!x.empty()) who.push_back(x);
+            char m = is({"ban", "unban"}) ? 'b' : is({"op", "deop"}) ? 'o' : 'v';
+            for (size_t i = 0; i < who.size(); i += 4) {  // as many as the server takes per MODE
+                std::string modes, list;
+                for (size_t k = i; k < who.size() && k < i + 4; k++) {
+                    std::string w = who[k];
+                    if (m == 'b' && w.find_first_of("!@*") == std::string::npos) w += "!*@*";
+                    modes += m, list += " " + w;
+                }
+                send(s, "MODE " + b->name + (cmd[0] == 'd' || cmd[0] == 'u' ? " -" : " +") + modes + list);
+            }
         }
     } else if (cmd == "mode") {
         if (args.empty() || args[0] == '+' || args[0] == '-') args = (b->type == BT::CHANNEL ? b->name : s->nick) + (args.empty() ? "" : " " + args);
@@ -1098,10 +1112,10 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     // ---- networks and settings
     else if (cmd == "server") server_cmd(b, args);
     else if (is({"connect", "disconnect", "reconnect"})) {
-        if (std::string n = word(args); !n.empty()) s = by_name(n);
-        if (!s) return err("Which network? /" + cmd + " name");
+        if (Server* named = by_name(args.substr(0, args.find(' '))); named && !args.empty()) s = named, word(args);  // a network's name; else this one, and what follows is the quit message
+        if (!s) return err("Not a server's tab: /" + cmd + " name");
         if (cmd != "connect" || s->state == SS::DISCONNECTED) s->gen++;
-        if (cmd != "connect" && s->state >= SS::REGISTERING) send(s, "QUIT :" + opt("general", "quit_message"));
+        if (cmd != "connect" && s->state >= SS::REGISTERING) send(s, "QUIT :" + (args.empty() ? opt("general", "quit_message") : args));
         s->want = cmd != "disconnect", s->fails = 0, s->retry_at = 0;
         if (cmd == "disconnect") for (auto& x : bufs) if (x->srv == s) x->want = false;
     } else if (cmd == "quit") {
@@ -1287,7 +1301,7 @@ bool Core::autojoin_edit(Server* s, const std::string& chan, const std::string& 
 // what is wrong with that value for that setting, "" nothing: /set refuses it, /checkconf lists it
 std::string Core::value_err(const std::string& sec, const std::string& k, const std::string& v) const {
     Theme t;
-    if (k == "theme" && !load_theme(v.empty() ? "default" : v, t)) return "No theme " + v + ": /theme lists them";
+    if (k == "theme" && !load_theme(v.empty() ? "default" : v, t)) return "theme '" + v + "' not found (/theme lists them)";
     const Key* i = key_info(sec, k);
     if (!i) return "not a setting here";
     if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return k + " is one of: " + i->choices;
@@ -1557,3 +1571,7 @@ std::string Core::ssh_key_add(const std::string& line) {
 }
 
 void Core::info_note(Buffer* b, const std::string& text) { next_badge = 'i', print(b ? b : home, LK::INFO, text), next_badge = 0; }
+
+std::string ctcp_version() {
+    return "iSekur " ISEKUR_VERSION " :: ESP32-S3 (ESP-IDF) :: modern, secure, lightweight & powerful IRCv3 client :: https://gcanosa.github.io/isekur-site/";
+}
