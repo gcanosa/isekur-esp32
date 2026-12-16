@@ -23,7 +23,7 @@ std::pair<std::string, std::string> chord_split(const std::string& spec) {
 }
 
 // a lone letter, Enter, Tab, arrows... typed on their own would stop typing: only as the second of two keys
-static std::string key_problem(const std::string& spec) {
+std::string key_problem(const std::string& spec) {
     if (spec.empty() || spec.find(' ') != std::string::npos) return "that key can't be bound";
     auto [a, b] = chord_split(spec);
     bool mod = a.size() > 2 && a[1] == '-' && (a[0] == 'M' || a[0] == 'C' || a[0] == 'D');
@@ -99,41 +99,53 @@ std::string Core::web_keys() const {
 
 // /keys: the list. /keys set <action> <key> replaces the action's keys, add keeps them too, default goes back to the
 // built-in ones. The key is taken from the other actions that name it; a key and a two-key combo starting with it can't both stay
+// the rows of the list, as iSekur's: groups, then each action with its keys
+std::vector<KeyRow> key_rows(const std::map<std::string, std::string>& keymap) {
+    static const std::pair<const char*, std::vector<std::pair<const char*, const char*>>> G[] = {
+        {"Tabs", {{"next_tab", "next tab"}, {"prev_tab", "previous tab"}, {"next_active", "the busiest tab"}, {"mark_all_read", "mark every tab read"},
+                  {"next_server", "next server or console tab"}, {"prev_server", "previous server or console tab"}, {"other_pane", "the other /split pane"}, {"close_tab", "close the tab"}}},
+        {"View", {{"scroll_up", "scroll up half a page"}, {"scroll_down", "scroll down half a page"}, {"toggle_nicklist", "show or hide the nick list"},
+                  {"toggle_topic", "show or hide the topic"}, {"toggle_tabs", "show or hide the tab list"}, {"toggle_mouse", "mouse on / off"},
+                  {"toggle_events", "every join and part on its own line"}, {"keys", "this list"}}},
+        {"Session", {{"lock", "lock the console and the webchat now (/lock)"}, {"detach", "leave; iSekur stays connected (/detach)"}}}};
+    std::map<std::string, std::string> by;  // action -> its keys
+    for (auto& [sp, act] : keymap) by[act] += (by[act].empty() ? "" : " ") + sp;
+    std::vector<KeyRow> out;
+    for (auto& [g, acts] : G) {
+        out.push_back({g, "", "", ""});
+        if (!strcmp(g, "Tabs")) {  // Alt+1..0 in one row; a tab_N bound elsewhere gets its own
+            out.push_back({"", "M-1" "\xe2\x80\xa6" "0", "go to tab 1 to 10", ""});
+            for (int i = 1; i <= 10; i++) {
+                std::string t = "tab_" + std::to_string(i), own;
+                for (auto& sp : split(by[t], ' ')) if (sp != "M-" + std::to_string(i % 10)) own += (own.empty() ? "" : " ") + sp;
+                if (!own.empty()) out.push_back({"", own, "go to tab " + std::to_string(i), t});
+            }
+        }
+        for (auto& [a, d] : acts) out.push_back({"", by[a], d, a});  // one left without keys stays, to give it one
+    }
+    out.push_back({"Mouse", "", "", ""});  // not actions: fixed
+    out.push_back({"", "Click", "a tab, a nick, a link; the wheel scrolls", ""});
+    out.push_back({"Typing", "", "", ""});
+    for (auto& r : std::vector<KeyRow>{
+             {"", "Enter", "send the line", ""}, {"", "Tab", "complete nick or command", ""}, {"", "Up Down", "earlier lines you typed", ""},
+             {"", "Home End", "start / end of the line", ""}, {"", "C-u C-k", "delete to start / end", ""}, {"", "M-Backspace", "delete the previous word", ""},
+             {"", by["copy_input"], "copy the line", "copy_input"},
+             {"", by["color_palette"].empty() ? "C-c" : "C-c " + by["color_palette"], "colors, bold, underline (palette)", "color_palette"},
+             {"", "C-b C-o", "bold, reset", ""}, {"", "C-v C-] C-_", "reverse, italic, underline", ""}})
+        out.push_back(r);
+    return out;
+}
+
 void Core::keys_cmd(Buffer* b, std::string args) {
     std::vector<std::string> a;
     for (std::string w; !(w = word(args)).empty();) a.push_back(w);
     if (a.empty()) {
-        static const std::pair<const char*, std::vector<std::pair<const char*, const char*>>> G[] = {
-            {"Tabs", {{"next_tab", "next tab"}, {"prev_tab", "previous tab"}, {"next_active", "the busiest tab"}, {"mark_all_read", "mark every tab read"},
-                      {"next_server", "next server or console tab"}, {"prev_server", "previous server or console tab"}, {"other_pane", "the other /split pane"}, {"close_tab", "close the tab"}}},
-            {"View", {{"scroll_up", "scroll up half a page"}, {"scroll_down", "scroll down half a page"}, {"toggle_nicklist", "show or hide the nick list"},
-                      {"toggle_topic", "show or hide the topic"}, {"toggle_tabs", "show or hide the tab list"}, {"toggle_mouse", "mouse on / off"},
-                      {"toggle_events", "every join and part on its own line"}, {"copy_input", "copy the line"}, {"color_palette", "colors, bold, underline (a palette)"}, {"keys", "this list"}}},
-            {"Session", {{"lock", "lock the console and the webchat now (/lock)"}, {"detach", "leave; iSekur stays connected (/detach)"}}}};
-        std::map<std::string, std::string> by;  // action -> its keys
-        for (auto& [sp, act] : keymap()) by[act] += (by[act].empty() ? "" : " / ") + key_label(sp);
-        by["color_palette"] = "Ctrl+C" + (by["color_palette"].empty() ? "" : " / " + by["color_palette"]);  // Ctrl+C is the line's own, not in the keymap
-        auto row = [&](const std::string& keys, const std::string& what, const std::string& act) {
-            print(b, LK::INFO, "  " + (keys.empty() ? "(no key)" : keys) + "  " + what + (act.empty() ? "" : "  [" + act + "]"));
-        };
-        for (auto& [g, acts] : G) {
-            print(b, LK::INFO, g);
-            if (!strcmp(g, "Tabs")) {
-                row("Alt+1…0", "go to tab 1 to 10", "");
-                for (int i = 1; i <= 10; i++) {
-                    std::string t = "tab_" + std::to_string(i), own;
-                    for (auto& [sp, act] : keymap()) if (act == t && sp != "M-" + std::to_string(i % 10)) own += (own.empty() ? "" : " / ") + key_label(sp);
-                    if (!own.empty()) row(own, "go to tab " + std::to_string(i), t);
-                }
-            }
-            for (auto& [act, d] : acts) row(by[act], d, act);
+        for (auto& r : key_rows(keymap())) {
+            if (!r.head.empty()) { print(b, LK::INFO, r.head); continue; }
+            std::string keys;
+            for (auto& sp : split(r.specs, ' ')) keys += (keys.empty() ? "" : " / ") + key_label(sp);
+            print(b, LK::INFO, "  " + (keys.empty() ? "(no key)" : keys) + "  " + r.desc + (r.act.empty() ? "" : "  [" + r.act + "]"));
         }
-        print(b, LK::INFO, "Typing");
-        for (auto* l : {"Enter: send · Tab: complete · Up / Down: what you typed before · Home / End, Ctrl+E: start, end of the line",
-                        "Ctrl+U / Ctrl+K: delete to the start, the end · Alt+Backspace: the word before",
-                        "Ctrl+C: colors, bold, underline (a palette; Esc closes it) · Ctrl+B Ctrl+O: bold, reset · Ctrl+V Ctrl+] Ctrl+_: reverse, italic, underline",
-                        "The mouse: a click on a tab, the wheel scrolls; /set general.mouse off gives it back to the terminal"})
-            print(b, LK::INFO, std::string("  ") + l);
         return print(b, LK::INFO, "Change one: /keys set|add <action> <key> (C-b, M-Right, F5; C-b>d for two keys) · /keys default <action>");
     }
     const std::string usage = "Usage: /keys set|add <action> <key> · /keys default <action>";

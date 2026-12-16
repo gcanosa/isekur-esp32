@@ -1,6 +1,7 @@
 // The terminal screen over SSH: topic, tabs, chat, nick list, status and input line, in the theme's colors.
 // It draws into a grid of cells and sends only what changed.
 #include "irc.h"
+#include <cmath>
 #include <algorithm>
 #include <climits>
 #include <cstdio>
@@ -235,22 +236,70 @@ std::string Tui::flush(bool full) {  // the cells that changed
 
 std::string Tui::render() {
     if (c.exits != exits_seen) { quit = true; return ""; }  // /exit
-    if (c.locked && c.saver.empty()) {  // /lock: only the box. ponytail: drawn whole each time, flush() sends what changed
+    c.about_anim();
+    if (c.locked && c.saver.empty()) {  // /lock: only the box, with a padlock over it, as iSekur's. ponytail: drawn whole each time, flush() sends what changed
         bool full = stale || shown.size() != (size_t)w * h;
         stale = false, clock.clear(), seen = ~0u;
         const Theme& T = c.theme;
-        Style def = T.get("default"), box = over(T.get("status"), def), hi = over(T.get("status_hi"), box), er = over(T.get("error"), box);
+        Style def = T.get("default"), bs = over(T.get("menu", "nicklist"), def), ls = over(T.get("menu_border", "separator"), bs), hs = bs, ns = over(T.get("timestamp", "menu"), bs),
+              fs = over(T.get("input"), bs), es = over(T.get("error"), bs);
+        for (Style* st : {&ls, &ns, &es}) st->bg = bs.bg;
+        hs.attr |= A_BOLD;
         g.assign((size_t)w * h, {' ', def});
-        int bw = std::min(w, 48), x0 = (w - bw) / 2, y0 = std::max(0, h / 2 - 3), x1 = x0 + bw;
-        for (int y = y0; y < y0 + 6 && y < h; y++) fill(x0, y, x1, box);
-        put(x0 + 2, y0 + 1, x1, "iSekur is locked", hi);
-        int px = put(x0 + 2, y0 + 2, x1, "Password: ", box);
-        int dots = 0;
-        for (unsigned char ch : lockp) dots += (ch & 0xc0) != 0x80;
-        int cx = put(px, y0 + 2, x1 - 1, std::string(std::min(dots, std::max(0, x1 - 1 - px)), '*'), hi);
-        if (y0 + 3 < h) put(x0 + 2, y0 + 3, x1, c.lock_msg, er);
-        if (y0 + 4 < h) put(x0 + 2, y0 + 4, x1, "Enter: unlock · Esc: screensaver · Alt+D: detach", box);
-        return "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(std::min(h, y0 + 3)) + ";" + std::to_string(std::min(w, cx + 1)) + "H\x1b[?25h";
+        long long ms = c.lock_anim && c.now_ms ? c.now_ms() - c.lock_anim_at : 1 << 30;
+        std::vector<std::string> info;
+        if (!c.lock_msg.empty()) info.push_back(c.lock_msg);
+        int bw = std::min(w - 2, 48), inner = bw - 4, bh = 5 + (int)info.size(), by = std::max(0, (h - bh) / 2 - 1);
+        int dx = 0, dy = 0, lift = 0;
+        bool red = false;
+        if (c.lock_anim == 'l' && ms < 650) {  // drops in from the top, a little past its spot, then back; the shackle closes as it lands
+            double t = ms / 650.0, u = t - 1, e = 1 + 2.70158 * u * u * u + 1.70158 * u * u;
+            dy = (int)std::lround((e - 1) * (by + bh + 6));
+            lift = t < 0.75 ? 2 : t < 0.9 ? 1 : 0;
+        } else if (c.lock_anim == 'f' && ms < 450) {  // a wrong password: it shakes, red
+            double t = ms / 450.0;
+            dx = (int)std::lround(3 * std::sin(t * 6 * M_PI) * (1 - t)), red = true;
+        }
+        auto row = [&](int y) { return y >= 0 && y < h; };
+        int x0 = std::clamp((w - bw) / 2 + dx, 0, w - bw), y0 = by + dy, x1 = x0 + bw;
+        std::string bar;
+        for (int i = 0; i < bw - 2; i++) bar += "\xe2\x94\x80";
+        for (int y = y0; y < y0 + bh; y++) {
+            if (!row(y)) continue;
+            fill(x0, y, x1, bs);
+            put(x0, y, x1, "\xe2\x94\x82", ls), put(x1 - 1, y, x1, "\xe2\x94\x82", ls);
+        }
+        if (row(y0)) put(x0, y0, x1, "\xe2\x94\x8c" + bar + "\xe2\x94\x90", ls), put(x0 + 2, y0, x1 - 1, " iSekur is locked ", hs);
+        if (row(y0 + bh - 1)) put(x0, y0 + bh - 1, x1, "\xe2\x94\x94" + bar + "\xe2\x94\x98", ls);
+        int yy = y0 + 1;
+        for (auto& l : info) { if (row(yy)) put(x0 + 2, yy, x0 + 2 + inner, l, es); yy++; }
+        int fx = x0 + 2, cx = fx, cy = yy;
+        if (row(yy)) {
+            fx = put(x0 + 2, yy, x0 + 2 + inner, "password: ", hs);
+            int avail = std::max(1, x0 + 2 + inner - fx);
+            fill(fx, yy, fx + avail, fs);
+            size_t n = 0;
+            for (unsigned char ch : lockp) n += (ch & 0xc0) != 0x80;
+            while (pass_dots.size() < n) pass_dots.push_back((uint8_t)(1 + rand() % 3));  // 1-3 dots a key: you see each land, a watcher can't count the length
+            pass_dots.resize(n);
+            std::string shown;
+            for (uint8_t d : pass_dots) shown.append(d, '*');
+            int off = std::max(0, (int)shown.size() - avail + 1);
+            cx = put(fx, yy, fx + avail, shown.substr(off), fs);
+        }
+        if (row(yy + 2)) put(x0 + 2, yy + 2, x0 + 2 + inner, "Enter: unlock \xc2\xb7 Esc: saver \xc2\xb7 Alt+D: detach", ns);
+        if (by >= 7) {  // the padlock, if there is room
+            Style ps = red ? over(T.get("error"), def) : ls;
+            ps.bg = def.bg, ps.attr |= A_BOLD;
+            int px = std::clamp((w - 9) / 2 + dx, 0, w - 9), py = by + dy - 6;
+            auto at = [&](int x, int y, const std::string& t) { if (row(y)) put(x, y, w, t, ps); };
+            at(px + 2, py - lift, "\xe2\x95\xad\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x95\xae");  // ╭───╮: the shackle, its legs down to the body
+            for (int y = py - lift + 1; y <= py + 1; y++) at(px + 2, y, "\xe2\x94\x82   \xe2\x94\x82");
+            at(px, py + 2, "\xe2\x95\xad\xe2\x94\x80\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xb4\xe2\x94\x80\xe2\x95\xae");  // ╭─┴───┴─╮
+            at(px, py + 3, red ? "\xe2\x94\x82   \xe2\x9c\x95   \xe2\x94\x82" : "\xe2\x94\x82   \xe2\x97\x8f   \xe2\x94\x82");  // │   ●   │ (✕ when it shakes)
+            at(px, py + 4, "\xe2\x95\xb0\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x95\xaf");
+        }
+        return "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(std::min(h, std::max(1, cy + 1))) + ";" + std::to_string(std::min(w, cx + 1)) + "H\x1b[?25h";
     }
     if (!c.saver.empty()) {
         long long ms = c.now_ms();
@@ -548,8 +597,10 @@ std::string Tui::render() {
     }
     if (!dlg && !asked && pal_on()) draw_pal(h - 1);  // Ctrl+C's palette
     if (dlg == 3) draw_settings(cx, cy);
+    else if (dlg == 4) draw_keys(cx, cy);
+    else if (dlg == 5) draw_logs(cx, cy);
     else if (dlg) draw_dialog(cx, cy);
-    if (dlg && !(editing || (dlg == 3 && ssearch))) return pre + "\x1b[?25l" + flush(full);
+    if (dlg && !(editing || (dlg == 3 && ssearch) || (dlg == 5 && lfocus == 2))) return pre + "\x1b[?25l" + flush(full);
 
     return pre + "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(cy + 1) + ";" + std::to_string(cx + 1) + "H" + (cursor_was == "off" ? "" : "\x1b[?25h");
 }
@@ -646,6 +697,8 @@ void Tui::sequence(const std::string& s) {
         int bt = 0, x = 0, y = 0;
         if (paste || sscanf(s.c_str() + 2, "%d;%d;%d", &bt, &x, &y) != 3 || s.back() != 'M') return;
         if (dlg == 3) return settings_mouse(bt, x - 1, y - 1);
+        if (dlg == 4) return keys_mouse(bt, x - 1, y - 1);
+        if (dlg == 5) return logs_mouse(bt, x - 1, y - 1);
         if (dlg) return;
         if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + (pal_more ? 42 : 38) && y - 1 >= pal.y0 && y - 1 < pal.y0 + (pal_more ? 15 : 8)) return pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
         if (bt == 0 && pal_on()) pal_put();  // a click outside it: the pick goes in, then the click does what it does
@@ -765,7 +818,7 @@ bool Tui::action(const std::string& a) {
         mouse_off = !mouse_off;
         flash = mouse_off ? "Mouse off" : "Mouse on";
     } else if (a == "other_pane") swap_panes();
-    else if (a == "keys") c.exec(c.active, "/keys");
+    else if (a == "keys") open_keys();
     else if (a == "lock") { if (c.lock_on()) c.set_lock(true); else flash = "No lock password yet: /lock sets one"; }
     else if (a == "detach") quit = true;
     else return false;  // the webchat's own (font_*, find_tab)
@@ -856,6 +909,8 @@ void Tui::enter_key() {
         for (auto& one : v) c.exec(c.active, one);
         return;
     }
+    if (irc_lower(trim(t)) == "/keys") { open_keys(); return; }
+    if (irc_lower(trim(t)) == "/logs" && !c.log_dir.empty()) { open_logs(); return; }
     if (std::string lt = irc_lower(trim(t)); lt == "/set" || lt == "/servers") {  // alone: the settings window (/servers: at the first network)
         dlg = 3, scat.clear(), sq.clear(), ssearch = editing = false, sfocus = 1, sel = stop = sctop = 0, said.clear();
         if (lt == "/servers" && !c.servers.empty()) scat = "server." + c.servers[0]->name;
@@ -943,6 +998,8 @@ void Tui::run(const std::string& cmd) {  // as typed in the console tab; its ans
 }
 void Tui::dialog(const std::string& k) {  // a key: a character, or "\x1b" and its sequence
     if (dlg == 3) return settings_key(k);
+    if (dlg == 4) return keys_key(k);
+    if (dlg == 5) return logs_key(k);
     auto ks = keys();
     size_t n = dlg == 1 ? PLUGINS.size() : ks.size();
     bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", enter = k == "\r" || k == "\n";
@@ -1284,6 +1341,451 @@ void Tui::settings_mouse(int bt, int x, int y) {
     bool again = sfocus == 1 && sel == at && now - sclick < 500;
     sel = at, sfocus = 1, sclick = now;
     if (again) settings_key("\r");
+}
+
+// ---- /keys: the window ---------------------------------------------------------------------------------------------
+//   ┌─ Keys ─────────────────────────────────────────┐
+//   │ Tabs ──────────────────────────────────────────│
+//   │▶ Ctrl + N / Alt + ↓   next tab                 │   Enter or a click: "press the new key for: next tab"
+//   │ ↑↓ pick · Enter or click: change · Esc close   │   with Replace, Add, Default, Cancel
+//   └────────────────────────────────────────────────┘
+// "M-Right" -> {"Alt", "→"}: the keycaps of one key
+static std::vector<std::string> key_caps(const std::string& sp) {
+    static const std::map<std::string, std::string> NAMES = {{"Right", "\xe2\x86\x92"}, {"Left", "\xe2\x86\x90"}, {"Up", "\xe2\x86\x91"}, {"Down", "\xe2\x86\x93"}, {"BS", "\xe2\x8c\xab"}, {"Backspace", "\xe2\x8c\xab"}, {"Esc", "Esc"}, {" ", "Space"}};
+    std::vector<std::string> caps;
+    size_t i = 0;
+    for (; i + 1 < sp.size() && sp[i + 1] == '-' && sp.size() > i + 2; i += 2)
+        caps.push_back(sp[i] == 'M' ? "Alt" : sp[i] == 'C' ? "Ctrl" : sp[i] == 'S' ? "Shift" : sp[i] == 'D' ? "Cmd" : std::string(1, sp[i]));
+    std::string k = sp.substr(i);
+    auto n = NAMES.find(k);
+    if (caps.empty() && k.size() == 1 && isupper((unsigned char)k[0])) caps.push_back("Shift");  // a second key typed as D
+    caps.push_back(n != NAMES.end() ? n->second : k.size() == 1 ? std::string(1, (char)toupper((unsigned char)k[0])) : k);
+    return caps;
+}
+static int ucols(const std::string& x) { int n = 0; for (size_t i = 0; i < x.size();) n += cp_width(utf8_next(x, i)); return n; }
+static std::vector<std::string> kwrap(const std::string& s, int w) {  // whole words, w columns
+    std::vector<std::string> out;
+    std::string line;
+    for (auto& word : split(s, ' ')) {
+        if (!line.empty() && ucols(line) + 1 + ucols(word) > w) out.push_back(line), line.clear();
+        line += (line.empty() ? "" : " ") + word;
+    }
+    if (!line.empty()) out.push_back(line);
+    return out;
+}
+// the spec of a key as it came: a control letter, Alt and a key, or an escape sequence ("" for one that has no name)
+static std::string learn_spec(const std::string& k) {
+    if (k.size() > 1 && k[0] == 0x1b) return spec_of(k.substr(1));
+    if (k.size() != 1) return "";
+    unsigned char ch = k[0];
+    if (ch == 0x1d) return "C-]";
+    if (ch == 0x1f) return "C-_";
+    if (ch >= 1 && ch <= 26 && ch != 9 && ch != 10 && ch != 13) return std::string("C-") + (char)('a' + ch - 1);
+    return ch >= 0x20 && ch < 0x7f ? k : "";
+}
+
+void Tui::open_keys() {
+    dlg = 4, ksel = ktop = kbtn = 0, kact.clear(), kmsg.clear(), kgot.clear();
+    kr = key_rows(c.keymap());
+    while (ksel + 1 < (int)kr.size() && kr[ksel].act.empty()) ksel++;
+}
+
+void Tui::draw_keys(int& cx, int& cy) {
+    (void)cx, (void)cy;
+    const Theme& T = c.theme;
+    Style def = T.get("default"), bs = over(T.get("menu", "nicklist"), def), ls = over(T.get("menu_border", "separator"), bs), hs = bs, dim = over(T.get("timestamp", "menu"), bs),
+          cap = over(T.get("menu_sel", "tab_active"), bs), grp = over(T.get("hilight", "menu"), bs), ss = cap, er = over(T.get("error"), bs);
+    for (Style* st : {&ls, &dim, &grp, &er}) st->bg = bs.bg;
+    hs.attr |= A_BOLD, grp.attr |= A_BOLD, cap.attr |= A_BOLD;
+    kr = key_rows(c.keymap());
+    int n = (int)kr.size(), ytop = c.opt("general", "tab_bar_position") == "top" ? 1 + top_rows : 1;
+    int rows = std::max(1, std::min(n, h - 5 - ytop));  // the box is rows + 3 tall, between the bars
+    if (ksel < 0 || ksel >= n || kr[ksel].act.empty()) for (ksel = 0; ksel + 1 < n && kr[ksel].act.empty(); ksel++) {}
+    auto caps_w = [&](const std::string& sp) {  // one key's caps: " Ctrl "+" B " then " D "
+        auto [a, b] = chord_split(sp);
+        int wd = b.empty() ? -1 : 4;
+        for (auto& half : {a, b})
+            if (!half.empty()) for (auto& k : key_caps(half)) wd += ucols(k) + 3;
+        return wd;
+    };
+    int need = 0, dw = 0;  // the widest keycaps and description, for the box's width
+    for (auto& r : kr) {
+        int wd = 0;
+        bool first = true;
+        for (auto& sp : split(r.specs, ' ')) wd += caps_w(sp) + (first ? 0 : 3), first = false;
+        need = std::max(need, wd), dw = std::max(dw, ucols(r.desc));
+    }
+    int bw = std::min(w - 2, std::max(need + dw + 7, 52)), x0 = (w - bw) / 2, x1 = x0 + bw;
+    ktop = std::max(0, std::min(ktop, n - rows));
+    int bh = rows + 3, y0 = std::max(ytop, ytop + (h - 2 - ytop - bh) / 2), capx = x0 + 3, descx = capx + std::min(need, std::max(12, bw - 5 - dw)) + 2, ly = y0 + 1;
+    kgeo[0] = x0, kgeo[1] = bw, kgeo[2] = ly, kgeo[3] = rows, kgeo[5] = 1;
+    for (int y = ytop; y < h - 2; y++) fill(0, y, w, def);
+    std::string bar;
+    for (int i = 0; i < bw - 2; i++) bar += "\xe2\x94\x80";
+    for (int y = y0; y < y0 + bh; y++) fill(x0, y, x1, bs), put(x0, y, x1, "\xe2\x94\x82", ls), put(x1 - 1, y, x1, "\xe2\x94\x82", ls);
+    put(x0, y0, x1, "\xe2\x94\x8c" + bar + "\xe2\x94\x90", ls), put(x0, y0 + bh - 1, x1, "\xe2\x94\x94" + bar + "\xe2\x94\x98", ls);
+    put(x0 + 2, y0, x1 - 1, " Keys ", hs);
+    for (int i = 0; i < rows && ktop + i < n; i++) {
+        auto& r = kr[ktop + i];
+        int y = ly + i;
+        if (!r.head.empty()) {  // a group: its name and a rule to the edge
+            int ex = put(x0 + 2, y, x1 - 2, r.head, grp);
+            for (int x = ex + 1; x < x1 - 2; x++) put(x, y, x + 1, "\xe2\x94\x80", ls);
+            continue;
+        }
+        int x = capx;  // the keycaps: " Alt "+" → ", alternatives apart; what doesn't fit before the description is left out
+        bool first = true;
+        if (r.specs.empty()) put(x, y, descx - 1, "no key", dim);
+        for (auto& sp : split(r.specs, ' ')) {
+            if (x + caps_w(sp) + (first ? 0 : 3) > descx - 1) break;
+            if (!first) x = put(x, y, descx, " / ", dim);
+            auto [a, b] = chord_split(sp);
+            for (int hh = 0; hh < (b.empty() ? 1 : 2); hh++) {
+                if (hh) x = put(x, y, descx, " then ", dim);
+                auto caps = key_caps(hh ? b : a);
+                for (size_t j = 0; j < caps.size(); j++) {
+                    if (j) x = put(x, y, descx, "+", dim);
+                    x = put(x, y, descx, " " + caps[j] + " ", cap);
+                }
+            }
+            first = false;
+        }
+        if (ktop + i == ksel) {  // the row Enter changes
+            put(x0 + 1, y, x0 + 2, "\xe2\x96\xb6", hs);
+            fill(descx - 1, y, x1 - 1, ss);
+            put(descx, y, x1 - 2, r.desc, ss);
+        } else put(descx, y, x1 - 2, r.desc, bs);
+    }
+    put(x0 + 2, y0 + bh - 2, x1 - 2, !kmsg.empty() && kact.empty() ? kmsg : "\xe2\x86\x91\xe2\x86\x93 pick \xc2\xb7 Enter or click: change \xc2\xb7 Esc close", dim);
+    if (kact.empty()) return;
+    // the box that learns a key: what was pressed, what it takes the key from, and four buttons
+    static const char* const BTN[4] = {"Replace", "Add", "Default", "Cancel"};
+    std::vector<std::string> info;
+    auto say = [&](const std::string& t) { for (auto& l : kwrap(t, 44)) info.push_back(l); };
+    say("Press the new key for: " + kdesc);
+    info.push_back("");
+    std::string spec = kgot.empty() ? "" : kgot[0] + (kgot.size() > 1 ? ">" + kgot[1] : "");
+    info.push_back(spec.empty() ? "waiting for a key..." : "New:  " + key_label(spec));
+    if (kgot.size() == 1) say("Press a second key for a two-key combo, or Enter to save this one.");
+    if (!spec.empty()) {
+        std::string first = kgot[0];
+        for (auto& r : kr)
+            for (auto& sp : split(r.specs, ' ')) {
+                auto [a, b] = chord_split(sp);
+                if (!r.act.empty() && r.act != kact && (sp == spec || (a == first && b.empty() != (kgot.size() < 2)))) say(key_label(sp) + " is \"" + r.desc + "\" now: it moves here.");
+            }
+        static const std::set<std::string> TYPING = {"C-b", "C-c", "C-o", "C-v", "C-]", "C-_", "C-u", "C-k", "C-e"};
+        if (TYPING.count(first)) say(key_label(first) + (kgot.size() > 1 ? " edits the line now: press it twice for that." : " edits the line now: it won't any more."));
+    }
+    if (!kmsg.empty()) info.push_back("!" + kmsg);
+    info.push_back("");
+    say("Enter: save \xc2\xb7 Tab: button \xc2\xb7 Backspace: again \xc2\xb7 Esc: cancel");
+    int dwid = std::min(w - 2, 48), dx0 = (w - dwid) / 2, dx1 = dx0 + dwid, dh = 4 + (int)info.size(), dy0 = std::max(ytop, ytop + (h - 2 - ytop - dh) / 2 - 1);
+    std::string dbar;
+    for (int i = 0; i < dwid - 2; i++) dbar += "\xe2\x94\x80";
+    for (int y = dy0; y < dy0 + dh && y < h - 2; y++) fill(dx0, y, dx1, bs), put(dx0, y, dx1, "\xe2\x94\x82", ls), put(dx1 - 1, y, dx1, "\xe2\x94\x82", ls);
+    put(dx0, dy0, dx1, "\xe2\x94\x8c" + dbar + "\xe2\x94\x90", ls), put(dx0 + 2, dy0, dx1 - 1, " New key ", hs);
+    if (dy0 + dh - 1 < h - 2) put(dx0, dy0 + dh - 1, dx1, "\xe2\x94\x94" + dbar + "\xe2\x94\x98", ls);
+    int yy = dy0 + 1;
+    for (auto& l : info) { if (yy < h - 2) put(dx0 + 2, yy, dx1 - 2, !l.empty() && l[0] == '!' ? l.substr(1) : l, !l.empty() && l[0] == '!' ? er : bs); yy++; }
+    int by = dy0 + 2 + (int)info.size(), bx = dx0 + 2;
+    kgeo[4] = by, kbx.clear();
+    for (int i = 0; i < 4 && by < h - 2; i++) {
+        int from = bx;
+        Style on = cap;
+        bx = put(bx, by, dx1 - 1, std::string("[ ") + BTN[i] + " ]", i == kbtn ? on : bs);
+        kbx.push_back({from, bx - 1});
+        bx++;
+    }
+}
+
+void Tui::keys_key(const std::string& k) {
+    auto act = [&](int btn) {  // 0 Replace, 1 Add, 2 Default, 3 Cancel
+        if (btn == 3) { kact.clear(), kmsg.clear(); return; }
+        if (btn != 2 && kgot.empty()) { kmsg = "Press a key first"; return; }
+        std::string cmd = btn == 2 ? "/keys default " + kact : std::string(btn == 1 ? "/keys add " : "/keys set ") + kact + " " + kgot[0] + (kgot.size() > 1 ? ">" + kgot[1] : "");
+        kact.clear();
+        Buffer* h = c.home;
+        long long from = h->added;
+        c.exec(h, cmd);
+        kmsg = h->added > from ? clean(h->lines.back().text) : "";  // "saved", or why not
+    };
+    bool enter = k == "\r" || k == "\n", esc = k == "\x1b", back = k == "\x7f" || k == "\b";
+    if (!kact.empty()) {  // learning: every key is the answer, but these four
+        kmsg.clear();
+        if (esc) act(3);
+        else if (enter) act(kbtn);
+        else if (k == "\t") kbtn = (kbtn + 1) % 4;
+        else if (back) kgot.clear();
+        else {
+            std::string sp = learn_spec(k);
+            if (kgot.size() == 1 && sp == kgot[0]) return;  // the first twice types what it did before: not a combo
+            std::string why = kgot.size() == 1 ? key_problem(kgot[0] + ">" + sp) : key_problem(sp);
+            if (sp.empty()) why = "that key can't be bound";
+            if (kgot.size() != 1) kgot.clear();
+            if (!why.empty()) kmsg = why;
+            else kgot.push_back(sp), kbtn = 0;
+        }
+        return;
+    }
+    kmsg.clear();
+    int n = (int)kr.size(), last = std::max(0, n - kgeo[3]), d = 0, steps = 1;
+    bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB";
+    if (down) d = 1;
+    else if (up) d = -1;
+    else if (k == "\x1b[6~" || k == " ") d = 1, steps = kgeo[3];
+    else if (k == "\x1b[5~") d = -1, steps = kgeo[3];
+    else if (k == "\x1b[H" || k == "\x1b[1~") d = -1, steps = n;
+    else if (k == "\x1b[F" || k == "\x1b[4~") d = 1, steps = n;
+    if (d) {  // to the next row that can change; past the last one the list still scrolls to its end
+        int at = ksel;
+        for (int i = at + d; i >= 0 && i < n && steps > 0; i += d)
+            if (!kr[i].act.empty()) ksel = i, steps--;
+        if (ksel == at) ktop = d > 0 ? last : 0;
+        else if (ksel < ktop + 1) ktop = std::max(0, ksel - 1);
+        else if (ksel >= ktop + kgeo[3]) ktop = std::min(last, ksel - kgeo[3] + 1);
+    } else if (enter && ksel >= 0 && ksel < n && !kr[ksel].act.empty()) kact = kr[ksel].act, kdesc = kr[ksel].desc, kgot.clear(), kbtn = 0;
+    else dlg = 0;  // Esc, q, Ctrl+C: anything else closes
+}
+
+// the wheel scrolls, a click picks a row (or a button of the learning box), a click outside closes
+void Tui::keys_mouse(int bt, int x, int y) {
+    if (!kgeo[5]) return;
+    if (!kact.empty()) {
+        for (int i = 0; bt == 0 && y == kgeo[4] && i < (int)kbx.size(); i++)
+            if (x >= kbx[i][0] && x <= kbx[i][1]) {
+                kmsg.clear(), kbtn = i;
+                return keys_key("\r");  // as Enter on that button
+            }
+        return;
+    }
+    int n = (int)kr.size();
+    if (bt == 64 || bt == 65) { ktop = std::max(0, std::min(n - kgeo[3], ktop + (bt == 64 ? -1 : 1))); return; }
+    if (bt != 0) return;
+    if (x < kgeo[0] || x >= kgeo[0] + kgeo[1] || y < kgeo[2] - 1 || y > kgeo[2] + kgeo[3] + 1) { dlg = 0; return; }
+    int i = ktop + y - kgeo[2];
+    if (y >= kgeo[2] && y < kgeo[2] + kgeo[3] && i < n && !kr[i].act.empty()) ksel = i, kmsg.clear(), keys_key("\r");
+}
+
+// ---- /logs: the log browser ---------------------------------------------------------------------------------------
+//   ┌─ Logs ──────────────────────────────────────────────────┐
+//   │ Find / to type: words, "nick:alice"      e events shown │
+//   ├────────────────────────┬────────────────────────────────┤
+//   │ ▾ libera           212 │ 12:01:05 <alice> hello         │
+//   │   ▾ #linux    3 days   │                                │
+//   │       2026-12-16       │                                │
+//   └────────────────────────┴────────────────────────────────┘
+void Tui::logs_tree() {  // the nodes shown: networks, their chats if unfolded, a chat's days (newest first) if unfolded
+    lnodes.clear();
+    std::vector<size_t> idx(lfiles.size());
+    for (size_t i = 0; i < idx.size(); i++) idx[i] = i;
+    std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t z) {
+        auto &x = lfiles[a], &y = lfiles[z];
+        return x.net != y.net ? x.net < y.net : x.name != y.name ? x.name < y.name : x.day > y.day;
+    });
+    for (size_t p = 0; p < idx.size();) {
+        const std::string net = lfiles[idx[p]].net;
+        size_t q = p;
+        while (q < idx.size() && lfiles[idx[q]].net == net) q++;
+        lnodes.push_back({0, net, "", "", (int)(q - p), 0});
+        for (size_t r = p; r < q && lopen.count(net);) {
+            const std::string name = lfiles[idx[r]].name;
+            size_t e = r;
+            while (e < q && lfiles[idx[e]].name == name) e++;
+            lnodes.push_back({1, net, name, "", (int)(e - r), 0});
+            for (size_t d = r; d < e && lopen.count(net + "\t" + name); d++) lnodes.push_back({2, net, name, lfiles[idx[d]].day, 1, idx[d]});
+            r = e;
+        }
+        p = q;
+    }
+    lsel = std::max(0, std::min(lsel, (int)lnodes.size() - 1));
+}
+
+void Tui::open_logs() {
+    dlg = 5, lfocus = 0, lq.clear(), lsearch = false, lttop = 0, ltop = 0, lnote.clear(), ltext.clear(), lwrap.clear(), lwid = 0, lsel = 0;
+    lfiles = c.log_files();
+    lopen.clear();
+    auto [net, name] = c.log_of(c.active);  // this tab's chat, unfolded
+    if (!net.empty()) lopen.insert(net), lopen.insert(net + "\t" + name);
+    logs_tree();
+    for (size_t i = 0; i < lnodes.size(); i++) if (lnodes[i].net == net && lnodes[i].lvl == 2) { lsel = (int)i; break; }
+    logs_load();
+}
+
+void Tui::logs_load() {  // what the right side shows: the day's text, or the search's hits under the chosen network or chat
+    ltext.clear(), lwrap.clear(), lwid = 0, lnote.clear();
+    if (lnodes.empty()) return;
+    const LNode& n = lnodes[lsel];
+    if (lsearch && !lq.empty()) {
+        bool more = false;
+        auto hits = c.log_find(n.net, n.name, lq, levents, &more);
+        for (auto& h : hits) ltext.push_back(h.name + " " + h.day + " " + Core::log_show(h.line));
+        lnote = std::to_string(hits.size()) + (more ? "+" : "") + (hits.size() == 1 ? " hit" : " hits") + " in " + n.net + (n.name.empty() ? "" : " " + n.name);
+        ltop = 0;
+        return;
+    }
+    if (n.lvl == 2) {
+        bool cut = false;
+        for (auto& l : log_read(lfiles[n.file].path, &cut)) {
+            if (!levents && l.kind >= LK::JOIN && l.kind <= LK::MODE) continue;
+            ltext.push_back(Core::log_show(l));
+        }
+        if (cut) lnote = "only the last 256 KB of the day";
+        ltop = 1 << 30;  // the end: clamped when drawn
+    } else {
+        ltext = {n.lvl == 0 ? std::to_string(n.n) + " files in " + n.net : std::to_string(n.n) + " days of " + n.name, "", "Enter unfolds it, / searches it, Esc closes."};
+        ltop = 0;
+    }
+}
+
+void Tui::draw_logs(int& cx, int& cy) {
+    const Theme& T = c.theme;
+    Style def = T.get("default"), bs = over(T.get("menu", "nicklist"), def), ls = over(T.get("menu_border", "separator"), bs), hs = bs, dim = over(T.get("timestamp", "menu"), bs),
+          sel = over(T.get("menu_sel", "tab_active"), bs), fs = over(T.get("input"), bs), keyst = over(T.get("set_key", "info"), bs);
+    for (Style* st : {&ls, &dim, &keyst}) st->bg = bs.bg;
+    hs.attr |= A_BOLD, keyst.attr |= A_BOLD;
+    g.assign((size_t)w * h, {' ', def});
+    if (w < 50 || h < 14) { put(0, 0, w, "terminal too small for /logs", def); return; }
+    int bw = std::min(w - 2, 170), x0 = (w - bw) / 2, x1 = x0 + bw, tw = std::min(30, bw / 3), xd = x0 + 1 + tw, rows = h - 6, by = 3, sep2 = h - 3;
+    lgeo[0] = x0, lgeo[1] = tw, lgeo[2] = by, lgeo[3] = rows, lgeo[4] = xd + 1, lgeo[5] = 1;
+    for (int y = 0; y < h; y++) fill(x0, y, x1, bs), put(x0, y, x1, "\xe2\x94\x82", ls), put(x1 - 1, y, x1, "\xe2\x94\x82", ls);
+    std::string bar;
+    for (int i = 0; i < bw - 2; i++) bar += "\xe2\x94\x80";
+    put(x0, 0, x1, "\xe2\x94\x8c" + bar + "\xe2\x94\x90", ls), put(x0, h - 1, x1, "\xe2\x94\x94" + bar + "\xe2\x94\x98", ls);
+    put(x0, 2, x1, "\xe2\x94\x9c" + bar + "\xe2\x94\xa4", ls), put(x0, sep2, x1, "\xe2\x94\x9c" + bar + "\xe2\x94\xa4", ls);
+    for (int y = by; y < sep2; y++) put(xd, y, xd + 1, "\xe2\x94\x82", ls);
+    put(xd, 2, xd + 1, "\xe2\x94\xac", ls), put(xd, sep2, xd + 1, "\xe2\x94\xb4", ls);
+    put(x0 + 2, 0, x1 - 1, " Logs ", hs);
+    int fx = put(x0 + 2, 1, x1 - 2, "Find ", hs), fw = std::min(44, bw - 50);
+    fill(fx, 1, fx + fw, fs);
+    if (lq.empty() && lfocus != 2) put(fx + 1, 1, fx + fw, "/ to type: words, nick:alice", dim);
+    else put(fx + 1, 1, fx + fw - 1, lq, fs);
+    if (lfocus == 2) cx = std::min(fx + 1 + ucols(lq), fx + fw - 1), cy = 1;
+    int sx = put(fx + fw + 2, 1, x1 - 2, "e", keyst);
+    put(sx, 1, x1 - 2, levents ? " events shown" : " events hidden", dim);
+    long long used = 0;
+    for (auto& f : lfiles) used += f.size;
+    char tot[64];
+    snprintf(tot, sizeof tot, " %lld KB on disk \xc2\xb7 %zu %s ", (used + 1023) / 1024, lfiles.size(), lfiles.size() == 1 ? "file" : "files");
+    int tx = x1 - 2 - ucols(tot);
+    if (tx > xd + 1) put(tx, 2, x1 - 2, tot, hs);
+    // the tree
+    if (lnodes.empty()) {
+        put(x0 + 2, by, xd, "No logs yet", hs);
+        if (!c.on("general", "log")) put(x0 + 2, by + 2, xd, "Logging is off:", dim), put(x0 + 2, by + 3, xd, "/log on", keyst);
+    }
+    if (lsel < lttop) lttop = lsel;
+    if (lsel >= lttop + rows) lttop = lsel - rows + 1;
+    for (int i = 0; i < rows && lttop + i < (int)lnodes.size(); i++) {
+        const LNode& n = lnodes[lttop + i];
+        int y = by + i;
+        bool on = lttop + i == lsel, focus = on && lfocus == 0;
+        Style st = focus ? sel : bs, d = dim;
+        if (focus) d = sel;
+        else if (on) st.attr |= A_BOLD | A_UNDER;
+        fill(x0 + 1, y, xd, st);
+        std::string label, right;
+        if (n.lvl == 0) label = std::string(lopen.count(n.net) ? "\xe2\x96\xbe " : "\xe2\x96\xb8 ") + n.net, right = std::to_string(n.n);
+        else if (n.lvl == 1) label = std::string(lopen.count(n.net + "\t" + n.name) ? "  \xe2\x96\xbe " : "  \xe2\x96\xb8 ") + n.name, right = std::to_string(n.n) + (n.n == 1 ? " day" : " days");
+        else label = "      " + n.day, right = lfiles[n.file].size < 1024 ? std::to_string(lfiles[n.file].size) + " B" : std::to_string(lfiles[n.file].size / 1024) + " KB";
+        int rx = std::max(x0 + 2, xd - 1 - ucols(right));
+        put(x0 + 2, y, rx - 1, label, st);
+        put(rx, y, xd, right, d);
+    }
+    // the text, wrapped to its width; the end of it first
+    int vx = xd + 2, vw = x1 - 2 - vx, vrows = rows - (lnote.empty() ? 0 : 1);
+    if (lwid != vw) {
+        lwrap.clear(), lwid = vw;
+        for (auto& line : ltext) {
+            std::string cur;
+            int cw = 0;
+            for (size_t i = 0; i < line.size();) {
+                size_t at = i;
+                int wd = cp_width(utf8_next(line, i));
+                if (cw + wd > vw && !cur.empty()) lwrap.push_back(cur), cur.clear(), cw = 0;
+                cur += line.substr(at, i - at), cw += wd;
+            }
+            lwrap.push_back(cur);
+        }
+    }
+    int last = std::max(0, (int)lwrap.size() - vrows);
+    ltop = std::max(0, std::min(ltop, last));
+    for (int i = 0; i < vrows && ltop + i < (int)lwrap.size(); i++) put(vx, by + i, x1 - 2, lwrap[ltop + i], bs);
+    if (!lnote.empty()) put(vx, by + rows - 1, x1 - 2, lnote, dim);
+    if (ltop < last) put(x1 - 3, by + vrows - 1, x1 - 2, "\xe2\x86\x93", dim);
+    put(x0 + 2, h - 2, x1 - 2, lfocus == 2 ? "type the words \xc2\xb7 Enter: search \xc2\xb7 Esc: back" : "\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 Enter: open \xc2\xb7 Tab: text \xc2\xb7 /: find \xc2\xb7 e: events \xc2\xb7 PgUp PgDn: scroll \xc2\xb7 q: close", dim);
+}
+
+void Tui::logs_key(const std::string& k) {
+    bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", left = k == "\x1b[D" || k == "\x1bOD", right = k == "\x1b[C" || k == "\x1bOC";
+    bool enter = k == "\r" || k == "\n", back = k == "\x7f" || k == "\b", esc = k == "\x1b";
+    int page = std::max(1, lgeo[3] - 1);
+    if (lfocus == 2) {  // the find line
+        if (enter) { lfocus = 0, lsearch = !lq.empty(), logs_load(); }
+        else if (esc || k == "\x03") lfocus = 0;
+        else if (back) { while (!lq.empty() && ((unsigned char)lq.back() & 0xc0) == 0x80) lq.pop_back(); if (!lq.empty()) lq.pop_back(); }
+        else if (k == "\x15") lq.clear();
+        else if (!k.empty() && (unsigned char)k[0] >= 0x20 && k[0] != 0x7f && k[0] != 0x1b && lq.size() < 120) lq += k;
+        return;
+    }
+    if (k == "\x03" || k == "q" || esc) {
+        if (esc && lsearch) lsearch = false, lq.clear(), logs_load();  // the search first, then the window
+        else dlg = 0;
+        return;
+    }
+    if (k == "/") { lfocus = 2; return; }
+    if (k == "e") { levents = !levents, logs_load(); return; }
+    if (k == "\t") { lfocus = lfocus ? 0 : 1; return; }
+    if (k == "\x1b[5~") { ltop -= page; return; }
+    if (k == "\x1b[6~" || k == " ") { if (lfocus == 1 || k != " ") { ltop += page; return; } }
+    if (k == "\x1b[H" || k == "\x1b[1~") { if (lfocus == 1) { ltop = 0; return; } lsel = 0, logs_load(); return; }
+    if (k == "\x1b[F" || k == "\x1b[4~") { if (lfocus == 1) { ltop = 1 << 30; return; } lsel = (int)lnodes.size() - 1, logs_load(); return; }
+    if (lfocus == 1) {
+        if (up) ltop--;
+        else if (down) ltop++;
+        else if (left) lfocus = 0;
+        return;
+    }
+    if (lnodes.empty()) return;
+    const LNode n = lnodes[lsel];
+    std::string key = n.lvl == 0 ? n.net : n.net + "\t" + n.name;
+    auto fold = [&](bool open) {
+        if (n.lvl == 2) return;
+        if (open) lopen.insert(key); else lopen.erase(key);
+        logs_tree();
+    };
+    if (up && lsel) lsel--, logs_load();
+    else if (down && lsel + 1 < (int)lnodes.size()) lsel++, logs_load();
+    else if (right) { if (n.lvl < 2 && !lopen.count(key)) fold(true); else lfocus = 1; }
+    else if (left) {
+        if (n.lvl < 2 && lopen.count(key)) fold(false);
+        else if (n.lvl > 0) {  // up to the parent
+            while (lsel > 0 && lnodes[lsel].lvl >= n.lvl) lsel--;
+            logs_load();
+        }
+    } else if (enter || k == " ") {
+        if (n.lvl == 2) lfocus = 1;
+        else fold(!lopen.count(key)), logs_load();
+    }
+}
+
+void Tui::logs_mouse(int bt, int x, int y) {
+    if (!lgeo[5]) return;
+    bool in_tree = x < lgeo[0] + 1 + lgeo[1];
+    if (bt == 64 || bt == 65) {
+        if (in_tree) { if (bt == 64 ? lsel > 0 : lsel + 1 < (int)lnodes.size()) lsel += bt == 64 ? -1 : 1, logs_load(); }
+        else ltop += bt == 64 ? -3 : 3;
+        return;
+    }
+    if (bt != 0) return;
+    if (y == 1) { lfocus = 2; return; }
+    int i = y - lgeo[2];
+    if (i < 0 || i >= lgeo[3]) return;
+    if (!in_tree) { lfocus = 1; return; }
+    if (lttop + i >= (int)lnodes.size()) return;
+    bool again = lsel == lttop + i;
+    lsel = lttop + i, lfocus = 0, logs_load();
+    if (again) logs_key("\r");
 }
 
 // ---- Ctrl+C: the color palette over the input line, as iSekur's ----------------------------

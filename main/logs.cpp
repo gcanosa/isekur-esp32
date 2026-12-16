@@ -132,6 +132,48 @@ std::vector<Line> log_read(const std::string& path, bool* cut) {  // its last 25
     return out;
 }
 
+std::vector<LogHit> Core::log_find(const std::string& net, const std::string& name, const std::string& q, bool events, bool* more) {
+    auto files = log_files();
+    std::vector<std::string> words;
+    std::string nick;
+    for (auto& w : split(q, ' ')) {
+        std::string lw = irc_lower(w);
+        if (lw.rfind("nick:", 0) == 0 || lw.rfind("from:", 0) == 0) nick = lw.substr(5);
+        else if (!lw.empty()) words.push_back(lw);
+    }
+    std::vector<size_t> which;
+    for (size_t i = 0; i < files.size(); i++) if (files[i].net == net && (name.empty() || files[i].name == name)) which.push_back(i);
+    std::stable_sort(which.begin(), which.end(), [&](size_t a, size_t z) { return files[a].day > files[z].day; });
+    std::vector<LogHit> out;
+    bool over = false;
+    size_t read = 0;
+    for (size_t fi : which) {
+        if (++read > 60 || over) { over = true; break; }  // ponytail: the newest 60 files; SD reads hold the lock
+        auto v = log_read(files[fi].path, nullptr);
+        for (size_t i = 0; i < v.size(); i++) {
+            Line& l = v[i];
+            if (!events && l.kind >= LK::JOIN && l.kind <= LK::MODE) continue;
+            if (!nick.empty() && irc_lower(l.nick) != nick) continue;
+            std::string hay = irc_lower(l.nick + " " + mirc_strip(l.text));
+            if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return hay.find(w) != std::string::npos; })) continue;
+            if (out.size() >= 500) { over = true; break; }
+            out.push_back({files[fi].name, files[fi].day, i, l});
+        }
+    }
+    if (more) *more = over;
+    return out;
+}
+std::pair<std::string, std::string> Core::log_of(Buffer* b) {
+    if (!b->srv) return {};
+    return {safe_name(b->srv->name), b->type == BT::STATUS ? "" : safe_name(b->name)};
+}
+std::string Core::log_show(const Line& l) {
+    std::string who = l.kind == LK::MSG ? "<" + l.nick + "> " : l.kind == LK::ACTION ? "* " + l.nick + " " : l.kind == LK::NOTICE ? "-" + l.nick + "- " : "-!- ";
+    std::string t = mirc_strip(l.text);
+    for (auto& c : t) if (c == '\n' || c == '\r') c = ' ';
+    return fmt_time(l.ts, "%H:%M:%S") + " " + who + (l.e2e ? "\xf0\x9f\x94\x92 " : "") + t;
+}
+
 std::vector<std::string> Core::web_logs(const std::string& t, std::map<std::string, std::string>& m, Buffer* b) {
     auto files = log_files();
     auto arr = [&](const std::vector<Line>& v, size_t from) { std::string o = "["; for (size_t i = from; i < v.size(); i++) o += (i > from ? "," : "") + web_line(v[i]); return o + "]"; };
@@ -159,32 +201,9 @@ std::vector<std::string> Core::web_logs(const std::string& t, std::map<std::stri
             if (m["net"].empty() || (f.net == m["net"] && (m["name"].empty() || (f.name == m["name"] && (m["day"].empty() || f.day == m["day"]))))) n += !remove(f.path.c_str());
         return {"{\"t\":\"logrm\",\"n\":" + std::to_string(n) + "}"};
     }
-    // logfind: words anywhere (any case), nick:someone for only theirs; newest day first
-    std::vector<std::string> words;
-    std::string nick, q = m["q"];
-    for (auto& w : split(q, ' ')) {
-        std::string lw = irc_lower(w);
-        if (lw.rfind("nick:", 0) == 0 || lw.rfind("from:", 0) == 0) nick = lw.substr(5);
-        else if (!lw.empty()) words.push_back(lw);
-    }
-    std::vector<size_t> which;
-    for (size_t i = 0; i < files.size(); i++) if (files[i].net == m["net"] && (m["name"].empty() || files[i].name == m["name"])) which.push_back(i);
-    std::stable_sort(which.begin(), which.end(), [&](size_t a, size_t z) { return files[a].day > files[z].day; });
-    std::string o;
     bool more = false;
-    size_t hits = 0, read = 0;
-    for (size_t fi : which) {
-        if (++read > 60 || more) { more = true; break; }  // ponytail: the newest 60 files; SD reads hold the lock
-        auto v = log_read(files[fi].path, nullptr);
-        for (size_t i = 0; i < v.size(); i++) {
-            Line& l = v[i];
-            if (m["ev"] == "0" && l.kind >= LK::JOIN && l.kind <= LK::MODE) continue;
-            if (!nick.empty() && irc_lower(l.nick) != nick) continue;
-            std::string hay = irc_lower(l.nick + " " + mirc_strip(l.text));
-            if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return hay.find(w) != std::string::npos; })) continue;
-            if (++hits > 500) { more = true; break; }
-            o += std::string(o.empty() ? "" : ",") + "[" + json_str(files[fi].name) + "," + json_str(files[fi].day) + ",0," + std::to_string(i) + "," + web_line(l) + "]";
-        }
-    }
-    return {"{\"t\":\"logfind\",\"q\":" + json_str(q) + ",\"more\":" + (more ? "1" : "0") + ",\"hits\":[" + o + "]}"};
+    std::string o;
+    for (auto& h : log_find(m["net"], m["name"], m["q"], m["ev"] != "0", &more))
+        o += std::string(o.empty() ? "" : ",") + "[" + json_str(h.name) + "," + json_str(h.day) + ",0," + std::to_string(h.at) + "," + web_line(h.line) + "]";
+    return {"{\"t\":\"logfind\",\"q\":" + json_str(m["q"]) + ",\"more\":" + (more ? "1" : "0") + ",\"hits\":[" + o + "]}"};
 }

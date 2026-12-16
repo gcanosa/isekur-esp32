@@ -228,6 +228,7 @@ std::string ota_check(const std::string& img, const std::string& sha, std::strin
 bool backup_open(const std::string& in, const std::string& key, std::vector<std::pair<std::string, std::string>>& out, std::string& err);
 std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter);
 struct LogFile { std::string net, name, day, path; long long size = 0; };
+struct LogHit { std::string name, day; size_t at; Line line; };  // a search hit: the chat and day it is in, its row there
 std::vector<Line> log_read(const std::string& path, bool* cut);
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
 
@@ -251,6 +252,8 @@ struct Core {
     // ponytail: it hides the session (the webchat gets none of it while locked); the settings in flash aren't encrypted by it
     std::atomic<bool> locked{false};
     std::string lock_msg;  // the box's error line
+    char lock_anim = 0;    // the console's lock screen: 'l' the box drops in, 'f' it shakes (a wrong password)
+    long long lock_anim_at = 0;
     int lock_fails = 0;
     long long lock_wait = 0;
     std::function<bool(const std::string& pass, const std::string& hash)> check_pw;  // the board's; unset: pbkdf2_sha256 here
@@ -423,6 +426,9 @@ struct Core {
     void card_in(const std::string& dir);
     void card_gone(const std::string& why);
     std::vector<LogFile> log_files() const;
+    std::vector<LogHit> log_find(const std::string& net, const std::string& name, const std::string& q, bool events, bool* more);  // words anywhere, nick:someone for only theirs; newest day first
+    std::pair<std::string, std::string> log_of(Buffer* b);  // where this tab's logs are: the network's and the chat's folder names
+    static std::string log_show(const Line& l);             // "HH:MM:SS <nick> text", for the console's window
     std::vector<std::string> web_logs(const std::string& t, std::map<std::string, std::string>& m, Buffer* b);
     long long clock_base = 0;   // before that: time() - uptime
 
@@ -441,7 +447,13 @@ struct Core {
     void wifi_pick(Buffer* b, const std::string& v);
     std::string web_settings();
     std::vector<SetRow> setting_rows();
-    std::vector<std::string> banner_lines();
+    std::vector<std::string> banner_lines(double shine = -99);  // shine: the column a diagonal band of light crosses at the top row (far off: none)
+    std::vector<std::string> about_lines(bool web, std::vector<int>* typed = nullptr);  // /about: the banner, then who and where; typed: the lines that type themselves out
+    std::vector<std::string> about_full;  // the *about tab's lines in full; about_typed get typed out in turn
+    std::vector<int> about_typed;
+    long long about_t0 = 0;
+    bool about_lit = false;
+    void about_anim();  // the typing and the light across the logo, while the tab is shown
     void about(Buffer* from);  // the *about tab, as iSekur's
     std::string ask_infos() const;  // the Settings window's list  // scans, then wifi_seen; show: prints it in b
     long long typing_until = 0;  // typing_effect: a line is still typing itself out (the console draws more often)
@@ -511,6 +523,9 @@ extern const std::vector<Key> KEYS;  // every setting; sec "server": each [serve
 std::string net_label(const Server* s);
 std::string ctcp_version();  // as iSekur's: client, version, where it runs, a tagline and a link (CTCP VERSION and /sv)
 std::string key_label(const std::string& spec);  // "M-Right" -> "Alt+→"
+std::string key_problem(const std::string& spec);  // why a key can't be bound, or ""
+struct KeyRow { std::string head, specs, desc, act; };  // a group's heading, or keys (space apart) with what they do; act: what /keys set takes ("" for a fixed one)
+std::vector<KeyRow> key_rows(const std::map<std::string, std::string>& keymap);
 std::pair<std::string, std::string> chord_split(const std::string& spec);
 
 // ---- tui.cpp: one SSH terminal ---------------------------------------------
@@ -554,6 +569,7 @@ private:
     int top_rows = 1;  // the tab bar's rows (up to 3: the tabs wrap, whole labels)
     unsigned bells_seen;                       // bell_notifications: c.bells when the bell last rang
     unsigned exits_seen;                       // /exit: c.exits when it opened
+    std::vector<uint8_t> pass_dots;            // /lock: how many dots each typed key shows
     std::string lockp;                         // /lock: the password being typed in the box
     std::string cursor_was;                    // the cursor shape sent (cursor)
     bool c256 = false;                         // colors 256: as last drawn
@@ -591,6 +607,34 @@ private:
     int sgeo[6] = {};           // as drawn: the window's x0, y0, its categories' width, the first list row, the list's height, 1 once drawn
     std::vector<int> sline;     // each shown line of the keys: its row, or -1 for a group heading
     long long sclick = 0;       // when a key was last clicked: a second click within 500 ms edits it
+    // /keys alone (and Alt+K): every key in a window; Enter or a click learns a new one for the row (as iSekur's)
+    std::vector<KeyRow> kr;
+    int ksel = 0, ktop = 0, kbtn = 0;      // the row, the first shown, the learning box's button
+    int kgeo[6] = {};                      // as drawn: x0, width, first list row, rows shown, the buttons' row, 1 once drawn
+    std::vector<std::array<int, 2>> kbx;   // the buttons' columns
+    std::string kact, kdesc, kmsg;         // learning: the action, what it does, what went wrong
+    std::vector<std::string> kgot;         // the key (or two) pressed so far
+    // /logs: the log browser (dlg 5), as iSekur's: networks, chats and days at the left, the day (or the search's hits) at the right
+    struct LNode { int lvl; std::string net, name, day; int n; size_t file; };  // lvl 0 network, 1 chat, 2 day; n: what is under it
+    std::vector<LogFile> lfiles;
+    std::vector<LNode> lnodes;
+    std::set<std::string> lopen;           // the unfolded ones: "net", "net\tchat"
+    std::string lq;                        // the find line
+    bool lsearch = false, levents = true;  // lq was run (Enter); joins, parts and modes shown
+    int lfocus = 0, lsel = 0, lttop = 0;   // 0 the tree, 1 the text, 2 the find line
+    std::vector<std::string> ltext, lwrap; // the day's (or the hits') rows; as wrapped for the width lwid
+    int lwid = 0, ltop = 0, lgeo[6] = {};  // the first row shown; x0, tree width, body y, rows, text x, 1 once drawn
+    std::string lnote;                     // a line under the text: what was found, or why not
+    void open_logs();
+    void logs_tree();
+    void logs_load();
+    void logs_key(const std::string& k);
+    void logs_mouse(int bt, int x, int y);
+    void draw_logs(int& cx, int& cy);
+    void open_keys();
+    void keys_key(const std::string& k);
+    void keys_mouse(int bt, int x, int y);
+    void draw_keys(int& cx, int& cy);
     void settings_key(const std::string& k);
     void settings_mouse(int bt, int x, int y);
     void draw_settings(int& cx, int& cy);

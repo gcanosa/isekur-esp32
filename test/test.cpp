@@ -117,7 +117,7 @@ int main(int, char** argv) {
         c.exec(b, "/keys");
         std::string kl;
         for (size_t i = from; i < b->lines.size(); i++) kl += b->lines[i].text + "\n";
-        assert(has(kl, "general.mouse off") && has(kl, "Ctrl+N / Alt+↓  next tab  [next_tab]"));
+        assert(has(kl, "the wheel scrolls") && has(kl, "Ctrl+N / Alt+↓  next tab  [next_tab]"));
     }
     {  // keys: the full iSekur's keymap, /keys set|add|default, two-key combos, the webchat's copy
         c.select(b);
@@ -663,9 +663,9 @@ int main(int, char** argv) {
                 for (auto& l : d.take(ds)) if (l.rfind("PRIVMSG me_ ", 0) == 0) feed(":bob!u@h " + l);
             }
         };
-        c.exec(b, "/e2e bob"), assert(b->lines.back().kind == LK::ERROR);  // a password is needed
-        c.exec(b, "/e2e bob correct horse"), pump();
-        assert(has(ds->status->lines.back().text, "wants an encrypted chat"));  // no tab yet: the network's
+        c.exec(b, "/e2e bob"), assert(c.ask_buf && c.ask_buf->name == "bob");  // no password typed: it is asked for, hidden
+        c.exec(c.ask_buf, "correct horse"), pump();
+        assert(has(ds->status->lines.back().text, "wants an encrypted conversation"));  // no tab yet: the network's
         d.exec(ds->status, "/e2e me_ correct horse"), pump();
         Buffer* dq = d.find(ds, "me_");
         Buffer* cq = c.find(s, "bob");
@@ -714,6 +714,17 @@ int main(int, char** argv) {
         std::ifstream in(lf[0].path);
         std::string body((std::istreambuf_iterator<char>(in)), {});
         assert(has(body, "<r> logged line\n") && has(body, "-!- z ") && !has(body, "\x02"));
+    }
+    {  // /logs in the console: the tree, the day's text, a search
+        Tui lg(c);
+        c.select(c.find(s, "#auto")), lg.resize(110, 40), lg.input("/logs\r", 6);
+        std::string o = lg.render();
+        assert(has(o, " Logs ") && has(o, "ex") && has(o, "#auto") && has(o, lf[0].day) && has(o, "logged line"));  // this tab's day is open
+        lg.input("/", 1), lg.input("LOGGED nick:r\r", 14), lg.resize(110, 40), o = lg.render();
+        assert(has(o, "1 hit") && has(o, "<r> logged line"));
+        lg.input("\x1b", 1), lg.resize(110, 40), o = lg.render();  // Esc: the search first
+        assert(has(o, " Logs ") && !has(o, "1 hit"));
+        lg.input("q", 1), lg.resize(110, 40), assert(!has(lg.render(), " Logs "));
     }
     std::string lj = all(c.web_input("{\"t\":\"logread\",\"buf\":1,\"net\":\"ex\",\"name\":\"#auto\",\"day\":\"" + lf[0].day + "\"}"));
     assert(has(lj, "\"x\":\"logged line\"") && has(lj, "\"k\":\"join\""));
@@ -903,6 +914,36 @@ int main(int, char** argv) {
             assert(has(o, "▌") && !has(o, "line here"));  // a part of it, and the cursor
             clock += 3000, o = ty.render(), assert(!has(o, "▌"));
         }
+        {  // /about: the *about tab, its text typed out in turn while it is shown, a light crossing the logo; the webchat's dialog gets the whole page
+            Tui ab(c);
+            c.select(c.home), ab.resize(110, 40), c.exec(c.home, "/about");
+            Buffer* a = c.find(nullptr, "*about");
+            assert(a == c.active && a->lines.size() > 15 && a->lines[7].text.empty());  // the typed line starts empty
+            clock += 1000, ab.render(), clock += 4000, ab.render();
+            assert(a->lines[7].text.find("the lite iSekur, on") != std::string::npos || a->lines[7].text.size() > 3);  // typing has begun
+            clock += 20000, ab.render(), clock += 20000, ab.render();
+            ab.resize(110, 40);
+            std::string ao = ab.render();  // drawn whole
+            assert(has(ao, "the lite iSekur, on an ESP32-S3") && has(ao, "Gerardo Canosa"));
+            std::string j = all(c.web_input("{\"t\":\"about\",\"buf\":1}"));
+            assert(has(j, "\"t\":\"about\"") && has(j, "Gerardo Canosa") && has(j, "\"typed\":[7,"));
+            c.select(c.home), c.close(a);
+        }
+        {  // /keys alone: the window; Enter learns a key for the row (Replace saves it), Esc closes
+            Tui kt(c);
+            c.select(c.home), kt.resize(110, 40), kt.input("/keys\r", 6);
+            std::string o = kt.render();
+            assert(has(o, " Keys ") && has(o, "next tab") && has(o, " Ctrl "));
+            kt.input("\r", 1), kt.resize(110, 40), o = kt.render();  // (a diff only draws what changed: resize draws it whole) the first row that can change: next tab
+            assert(has(o, "Press the new key for: next tab") && has(o, "waiting for a key"));
+            kt.input("\x1b" "q", 2), kt.resize(110, 40), o = kt.render();  // Alt+Q
+            assert(has(o, "New:  Alt+Q") && has(o, "Replace"));
+            kt.input("\r", 1), assert(c.keymap()["M-q"] == "next_tab"), kt.resize(110, 40), assert(!has(kt.render(), "Press the new key"));
+            kt.input("\x1b[B\r", 4), kt.input("q", 1);  // another row, the bare letter: refused
+            kt.resize(110, 40), assert(has(kt.render(), "can't be bound on its own"));
+            kt.input("\x1b", 1), kt.input("\x1b", 1), kt.resize(110, 40), assert(!has(kt.render(), " Keys "));
+            c.exec(c.home, "/keys default next_tab");
+        }
         {  // many tabs wrap onto more rows (up to 3), then the last row scrolls with a count of the hidden ones
             Tui wr(c);
             c.cfg["general"]["tab_bar_position"] = "top";
@@ -1002,7 +1043,9 @@ int main(int, char** argv) {
         {
             Tui lt(c);
             lt.resize(80, 24), c.set_lock(true);
-            std::string o = lt.render();
+            std::string o = lt.render();  // the box is still dropping in: nothing of the session shows, whatever it is
+            assert(!has(o, "hi there"));
+            clock += 1000, o = lt.render();
             assert(has(o, "iSekur is locked") && !has(o, "hi there"));
             lt.input("hunter2", 7), o = lt.render(), assert(has(o, "*******")), lt.input("2\r", 2), assert(!c.locked);
             c.web_input("{\"t\":\"lock\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.locked);  // Alt+S in the webchat

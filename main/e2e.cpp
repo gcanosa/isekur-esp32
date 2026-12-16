@@ -230,8 +230,9 @@ void Core::e2e_cmd(Buffer* b, std::string args) {  // /e2e | nick password | #ch
     if (!s) return err("Go to a network's tab first");
     std::string w = word(args), pass = trim(args);
     if (w.empty()) {
-        if (s->e2e.empty() && s->chan_e2e.empty()) print(b, LK::INFO, "No encrypted chats. /e2e nick password, or /e2e #channel password");
-        for (auto& [k, e] : s->e2e) print(b, LK::INFO, e.nick + ": " + (e.ok ? "encrypted" : e.key.empty() ? "invited you (/e2e " + e.nick + " password)" : "waiting for the other side"));
+        if (s->e2e.empty() && s->chan_e2e.empty()) print(b, LK::INFO, "No encrypted chats. Start one with /e2e nick or /e2e #channel");
+        for (auto& [k, e] : s->e2e) print(b, LK::INFO, e.nick + ": " + (e.ok ? "encrypted" : e.key.empty() ? "invited you (/e2e " + e.nick + ")" : "waiting for the other side") +
+                                   (e.pend.empty() ? "" : "; a new invitation is waiting (/e2e " + e.nick + " takes it)"));
         for (auto& [k, key] : s->chan_e2e) print(b, LK::INFO, k + ": encrypted");
         return;
     }
@@ -242,66 +243,81 @@ void Core::e2e_cmd(Buffer* b, std::string args) {  // /e2e | nick password | #ch
             e2e_keep(s);
             Buffer* c = find(s, n);
             if (c) changed(c);
-            return print(c ? c : b, LK::INFO, "Encryption in " + n + " is off: you send plain text again");
+            return print(c ? c : b, LK::INFO, "Encryption in " + n + " turned off; you send plain text again");
         }
         auto e = n.empty() ? s->e2e.end() : s->e2e.find(irc_lower(n));
         if (e == s->e2e.end()) return err("No encrypted chat with " + (n.empty() ? "anyone here" : n));
         if (s->state == SS::CONNECTED) ctcp(*this, s, n, "ISEKUR-E2E-OFF" + (e->second.key.empty() ? "" : " " + e2e_seal(e->second.key, OFF_TOKEN, "")));
         s->e2e.erase(e);
         if (Buffer* q = find(s, n)) changed(q);
-        return e2e_note(s, n, LK::INFO, "Encryption with " + n + " is off");
+        return e2e_note(s, n, LK::INFO, "Encryption with " + n + " turned off");
     }
-    if (pass.empty()) return err("Usage: /e2e " + w + " password (the terminal keeps no /e2e line in its history)");
-    if (s->chantypes.find(w[0]) != std::string::npos) {
-        Buffer* c = find(s, w);
-        if (!c) return err("Join " + w + " first");
-        print(c, LK::INFO, "Making the key (a few seconds)...");
-        return make_key(s, pass, "isekur-chan:" + irc_lower(w), [this, w](Server* x, const std::string& key) {
+    bool chan = s->chantypes.find(w[0]) != std::string::npos;
+    Buffer* t = nullptr;
+    if (chan) {
+        t = find(s, w);
+        if (!t) return err("Join " + w + " first");
+    } else {
+        if (s->state != SS::CONNECTED) return err("Not connected");
+        if (irc_lower(w) == irc_lower(s->nick)) return err("/e2e takes a nick or a channel");
+        if (bufs.size() >= 40 && !find(s, w)) return err("Too many tabs: /close some");
+        t = find(s, w) ? find(s, w) : open(s, BT::QUERY, w);
+    }
+    select(t);
+    auto go = [this, chan, w, name = s->name](const std::string& pw) {  // the password is here: typed after the nick, or asked for (hidden)
+        Server* x = by_name(name);
+        if (!x) return;
+        if (chan) {
             Buffer* c = find(x, w);
-            if (key.empty() || !c) return;
-            x->chan_e2e[irc_lower(w)] = key;
-            e2e_keep(x);
-            changed(c);
-            print(c, LK::INFO, "\xf0\x9f\x94\x92 Encryption in " + c->name + " is on: only people with the same password read what you send. /e2e off turns it off");
+            if (!c) return;
+            print(c, LK::INFO, "Making the key (a few seconds)...");
+            return make_key(x, pw, "isekur-chan:" + irc_lower(w), [this, w](Server* x, const std::string& key) {
+                Buffer* c = find(x, w);
+                if (key.empty() || !c) return;
+                x->chan_e2e[irc_lower(w)] = key;
+                e2e_keep(x);
+                bool kept = ("," + opt("server." + x->name, "e2e_keys")).find("," + irc_lower(w) + ":") != std::string::npos;
+                changed(c);
+                print(c, LK::INFO, "\xf0\x9f\x94\x92 Encryption in " + c->name + " is on: only people with the same password can read what you send. " + (kept ? "Kept in the config for autojoin. " : "") + "/e2e off turns it off");
+            });
+        }
+        if (x->state != SS::CONNECTED) return print(find(x, w) ? find(x, w) : x->status, LK::ERROR, "Not connected");
+        Buffer* q = find(x, w) ? find(x, w) : open(x, BT::QUERY, w);
+        E2E& e = x->e2e[irc_lower(w)];
+        e.nick = w;
+        if (!e.pend.empty()) e = E2E{w, e.pend, "", false, false, ""};  // they asked again: answer that one
+        bool accept = !e.salt.empty() && e.key.empty() && !e.mine;
+        if (!accept) e = E2E{w, rnd(16), "", true, false, ""};
+        std::string salt = e.salt;
+        print(q, LK::INFO, "Making the key (a few seconds)...");
+        make_key(x, pw, salt, [this, w, accept, salt](Server* x, const std::string& key) {
+            auto it = x->e2e.find(irc_lower(w));
+            if (it == x->e2e.end() || it->second.salt != salt || key.empty()) return;  // ended or started again meanwhile
+            it->second.key = key;
+            Buffer* q = find(x, w);
+            if (accept) ctcp(*this, x, w, "ISEKUR-E2E-OK " + e2e_seal(key, OK_TOKEN, ""));
+            else ctcp(*this, x, w, "ISEKUR-E2E " + b64(salt));
+            if (q) print(q, LK::INFO, accept ? "Checking the password with " + w + "..." : "Asked " + w + " for an encrypted chat; waiting for them to type the password");
         });
-    }
-    if (s->state != SS::CONNECTED) return err("Not connected");
-    if (irc_lower(w) == irc_lower(s->nick)) return err("/e2e takes someone else's nick, or a channel");
-    if (bufs.size() >= 40 && !find(s, w)) return err("Too many tabs: /close some");
-    Buffer* q = find(s, w) ? find(s, w) : open(s, BT::QUERY, w);
-    select(q);
-    E2E& e = s->e2e[irc_lower(w)];
-    e.nick = w;
-    if (!e.pend.empty()) e = E2E{w, e.pend, "", false, false, ""};  // they asked again: answer that one
-    bool accept = !e.salt.empty() && e.key.empty() && !e.mine;
-    if (!accept) e = E2E{w, rnd(16), "", true, false, ""};
-    std::string salt = e.salt;
-    print(q, LK::INFO, "Making the key (a few seconds)...");
-    make_key(s, pass, salt, [this, w, accept, salt](Server* x, const std::string& key) {
-        auto it = x->e2e.find(irc_lower(w));
-        if (it == x->e2e.end() || it->second.salt != salt || key.empty()) return;  // ended or started again meanwhile
-        it->second.key = key;
-        Buffer* q = find(x, w);
-        if (accept) ctcp(*this, x, w, "ISEKUR-E2E-OK " + e2e_seal(key, OK_TOKEN, ""));
-        else ctcp(*this, x, w, "ISEKUR-E2E " + b64(salt));
-        if (q) print(q, LK::INFO, accept ? "Checking the password with " + w + "..." : "Asked " + w + " for an encrypted chat; waiting for them to type the password");
-    });
+    };
+    if (pass.empty()) ask(t, "password for " + w, go);
+    else go(pass);
 }
 
 void Core::e2e_ctcp(Server* s, const std::string& nick, const std::string& verb, const std::string& arg) {
     std::string k = irc_lower(nick), plain;
     auto it = s->e2e.find(k);
-    auto mismatch = [&] { s->e2e.erase(k), e2e_note(s, nick, LK::ERROR, "Password mismatch with " + nick + ": nothing is encrypted. Start again with /e2e " + nick + " password"); };
+    auto mismatch = [&] { s->e2e.erase(k), e2e_note(s, nick, LK::ERROR, "Password mismatch with " + nick + ": nothing is encrypted. Start again with /e2e " + nick); };
     if (verb == "ISEKUR-E2E") {
         std::string salt = unb64(arg);
         if (salt.size() != 16) return;
         if (it != s->e2e.end() && it->second.ok) {  // a chat that is on keeps its key: anyone could send this
             it->second.pend = salt;
-            return e2e_note(s, nick, LK::INFO, nick + " sent a new invitation (a restart?). Your chat goes on as it is; /e2e " + nick + " password takes the new one");
+            return e2e_note(s, nick, LK::INFO, nick + " sent a new invitation (a restart?). Your encrypted chat goes on as it is; /e2e " + nick + " takes the new one, /e2e off " + nick + " ends it");
         }
         if (s->e2e.size() >= 20 && it == s->e2e.end()) return;  // ponytail: a flood of invitations can't fill the memory
         s->e2e[k] = E2E{nick, salt, "", false, false, ""};
-        e2e_note(s, nick, LK::INFO, nick + " wants an encrypted chat. To accept: /e2e " + nick + " password (the one you agreed on)");
+        e2e_note(s, nick, LK::INFO, nick + " wants an encrypted conversation. To accept: /e2e " + nick);
     } else if (verb == "ISEKUR-E2E-OK") {
         if (it == s->e2e.end() || it->second.key.empty() || it->second.ok || !it->second.mine) return;
         if (!e2e_open(it->second.key, arg, plain, "") || plain != OK_TOKEN) return ctcp(*this, s, nick, "ISEKUR-E2E-BAD"), mismatch();
@@ -318,7 +334,7 @@ void Core::e2e_ctcp(Server* s, const std::string& nick, const std::string& verb,
     } else if (verb == "ISEKUR-E2E-OFF") {
         if (it == s->e2e.end()) return;
         if (it->second.ok && !(e2e_open(it->second.key, arg, plain, "") && plain == OFF_TOKEN))
-            return e2e_note(s, nick, LK::ERROR, nick + " asked to end encryption without the key, so it stays on. /e2e off " + nick + " ends it here");
+            return e2e_note(s, nick, LK::ERROR, nick + " asked to turn encryption off without proving they hold the key, so it stays on. /e2e off " + nick + " ends it here");
         s->e2e.erase(it);
         e2e_note(s, nick, LK::INFO, nick + " turned encryption off; messages are plain text again");
     }

@@ -168,7 +168,7 @@ static const std::vector<HelpInfo> HELP = {
     {"login", "Board", "The user and password for SSH and the webchat (kept as a hash). SSH keys log in without the password: "
                        "ssh-copy-id user@board from your computer adds yours (the password once); keys lists them.", "/login admin a-long-password\n/login keys\n/login keys del 1"},
     {"log", "Board", "Logs channels and private chats to the SD card, only while one is in (never the board's own flash).", "/log on\n/log off"},
-    {"logs", "Board", "The webchat's window to browse and search the SD card's logs.", "/logs"},
+    {"logs", "Board", "A window to browse and search the SD card's logs: networks, chats and days at the left, the day (or what a search found) at the right. / finds words, nick:alice only theirs, e hides or shows joins and parts. The webchat has its own.", "/logs"},
     {"backup", "Board", "Settings, networks, passwords and the board's certificate in one file locked with the passphrase: to the SD card's backups folder, "
                         "and https://<board>/backup.isebak until the board restarts. The same format as iSekur's.", "/backup a passphrase I won't forget"},
     {"restore", "Board", "Puts a backup back and restarts: the file sent to https://<board>/restore.isebak, else the SD card's newest (or the one named). "

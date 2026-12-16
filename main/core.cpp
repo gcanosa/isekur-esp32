@@ -1,5 +1,6 @@
 // The IRC client: networks, tabs and commands. Everything here runs under Core::mu.
 #include "irc.h"
+#include <cmath>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -56,7 +57,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"twilight", "[preview | off [minutes] | auto | 1000..6500]", "Warmer colors at night", ""},
     {"plugin", "[name [args]] | enable|disable name | set name key [value]", "Autoaway, previews, screensaver, twilight: on, off, their settings", "plugins"},
     {"log", "[on|off]", "Log channels and private chats to the SD card", ""},
-    {"logs", "", "Browse and search the logs (the webchat's window)", ""},
+    {"logs", "", "Browse and search the logs", ""},
     {"web", "[status|start|stop|restart|app]", "The webchat: how it is, start, stop, restart it; app: install it as an app", ""},
     {"bnc", "[status|start|stop|restart|password]", "The bouncer: who is on, start, stop, restart it, its own password", ""},
     {"login", "user password | keys [del N | clear]", "The login for SSH and the webchat; keys: SSH keys that need no password", "passwd"},
@@ -295,16 +296,22 @@ void Core::ask(Buffer* b, const std::string& label, std::function<void(const std
 }
 
 // iSekur's banner: the letters in the theme's nick colors, their shadow in the timestamp's
-std::vector<std::string> Core::banner_lines() {
+std::vector<std::string> Core::banner_lines(double shine) {
     std::vector<std::string> out;
     static const char* art[] = {"██╗███████╗███████╗██╗  ██╗██╗   ██╗██████╗ ", "██║██╔════╝██╔════╝██║ ██╔╝██║   ██║██╔══██╗",
                                 "██║███████╗█████╗  █████╔╝ ██║   ██║██████╔╝", "██║╚════██║██╔══╝  ██╔═██╗ ██║   ██║██╔══██╗",
                                 "██║███████║███████╗██║  ██╗╚██████╔╝██║  ██║", "╚═╝╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝"};
     static const int ends[] = {3, 11, 19, 27, 36, 44};          // the column after each letter: I S E K U R
-    auto hex = [](RGB c) { char b[8]; snprintf(b, sizeof b, "\x04%06x", (unsigned)c & 0xffffff); return std::string(b); };
-    std::vector<RGB> pals = theme.nicks.size() > 1 ? theme.nicks : std::vector<RGB>{0xff5555, 0xfc7f00, 0x00fc00, 0x00fcfc, 0x5f87ff, 0xff55ff};  // the theme's nick colors, else iSekur's, for a dark terminal
+    auto code = [](RGB c) { char b[8]; if (c < 0) return std::string("\x0f"); snprintf(b, sizeof b, "\x04%06x", (unsigned)c & 0xffffff); return std::string(b); };
+    auto lit = [](RGB c, double k) {  // c moved toward white by k (0..1)
+        if (c < 0) c = 0xc0c0c0;
+        auto up = [k](int v) { return v + (int)((255 - v) * k); };
+        return (RGB)(up(c >> 16 & 255) << 16 | up(c >> 8 & 255) << 8 | up(c & 255));
+    };
+    std::vector<RGB> pals = theme.nicks.size() > 1 ? theme.nicks : std::vector<RGB>{0xff5555, 0xfc7f00, 0x00fc00, 0x00fcfc, 0x5f87ff, 0xff55ff};  // the theme's nick colors, else iSekur's, for a dark background
     RGB shade = theme.get("timestamp").fg;
     bool mono = on("general", "banner_mono");
+    int y = 0;
     for (const char* row : art) {
         std::string s = row, line, cur;
         size_t i = 0;
@@ -312,13 +319,90 @@ std::vector<std::string> Core::banner_lines() {
             while (letter < 5 && col >= ends[letter]) letter++;
             size_t at = i;
             uint32_t cp = utf8_next(s, i);
-            std::string want = cp == ' ' ? cur : cp == 0x2588 ? mono ? "\x03" "00" : hex(pals[(size_t)letter * pals.size() / 6]) : shade >= 0 ? hex(shade) : "\x0f";  // the full blocks in the letter's color, their shadow the timestamp's
+            RGB c = cp != 0x2588 ? shade : mono ? theme.get("default").fg : pals[(size_t)letter * pals.size() / 6];
+            double k = 1 - std::abs(col + y - shine) / 4;  // the band leans: lower rows lag a column each
+            if (k > 0 && cp != ' ') c = lit(c, k * (cp == 0x2588 ? 0.85 : 0.5));
+            std::string want = cp == ' ' ? cur : code(c);
             if (want != cur) line += want, cur = want;
             line += s.substr(at, i - at);
         }
         out.push_back(line);
+        y++;
     }
     return out;
+}
+
+// /about: the banner, then who and where. mIRC codes, so the webchat's dialog shows the same
+std::vector<std::string> Core::about_lines(bool web, std::vector<int>* typed) {
+    auto out = banner_lines();
+    const std::string k = "\x03" "14";  // labels gray, values in the text color
+    for (std::string l : {std::string(""),
+                          std::string("\x02iSekur " ISEKUR_VERSION "\x02  the lite iSekur, on an ESP32-S3 with a built-in webchat"),
+                          k + "multi-server \xc2\xb7 IRCv3 \xc2\xb7 TLS + SASL \xc2\xb7 E2E channels and queries \xc2\xb7 SSH, bouncer",
+                          std::string(""),
+                          k + "Author     \x0f" "Gerardo Canosa",
+                          k + "Website    \x0f" "https://gcanosa.github.io/isekur-site/",
+                          k + "Source     \x0f" "https://github.com/gcanosa/isekur-esp32",
+                          k + "Download   \x0f" "https://github.com/gcanosa/isekur-esp32/releases/latest",
+                          update_ver.empty() ? std::string("\x01") : k + "Update     \x0f\x02iSekur " + update_ver + " is out\x02  /update now",
+                          k + "License    \x0f" "GPL-3.0-or-later: use it, change it, share it",
+                          std::string(""),
+                          k + "Sponsored  \x0f\x02" "irc.sekurnet.org\x02  the network iSekur calls home",
+                          k + "Support    \x0f\x02" "#iSekur\x02 there: questions, bugs, ideas",
+                          k + "           \x0f" "/server irc.sekurnet.org 6697 -tls -name sekurnet, then /join #iSekur",
+                          std::string(""),
+                          k + (web ? "/help lists the commands \xc2\xb7 Esc closes this" : "/help lists the commands \xc2\xb7 Ctrl+W closes this tab")})
+        if (l != "\x01") out.push_back(l);  // \x01: no update line
+    if (typed) {
+        typed->clear();
+        for (size_t i = 0; i < out.size(); i++)
+            if (out[i].find("the lite iSekur, on") != std::string::npos || out[i].find("#iSekur\x02 there") != std::string::npos) typed->push_back((int)i);
+    }
+    return out;
+}
+
+// the visible length of mIRC-coded text, and its first n visible characters (the codes before them kept)
+static size_t mirc_cut(const std::string& s, size_t n, std::string* out) {
+    size_t vis = 0, i = 0;
+    auto digits = [&](int max) { for (int d = 0; d < max && i < s.size() && isdigit((unsigned char)s[i]); d++) i++; };
+    while (i < s.size()) {
+        size_t at = i;
+        unsigned char ch = s[i];
+        if (ch == 0x03) { i++, digits(2); if (i + 1 < s.size() && s[i] == ',' && isdigit((unsigned char)s[i + 1])) i++, digits(2); }
+        else if (ch == 0x04) i += std::min<size_t>(7, s.size() - i);
+        else if (ch < 0x20) i++;
+        else { if (out && vis >= n) break; utf8_next(s, i), vis++; }
+        if (out) *out += s.substr(at, i - at);
+    }
+    return vis;
+}
+
+void Core::about_anim() {
+    Buffer* a = find(nullptr, "*about");
+    if (!a || a != active || !now_ms || a->lines.size() < 6) return;
+    long long now = now_ms();
+    if (!about_typed.empty()) {  // the lines type themselves out in turn, ~30 a second, a ▌ cursor ahead
+        long long t = now - about_t0 - 400;  // after the first sweep has started
+        bool all = true;
+        for (int idx : about_typed) {
+            if (idx >= (int)a->lines.size() || idx >= (int)about_full.size()) continue;
+            const std::string& full = about_full[idx];
+            size_t len = mirc_cut(full, 0, nullptr), n = t <= 0 ? 0 : (size_t)(t / 33);
+            std::string want;
+            if (n >= len) want = full;
+            else mirc_cut(full, n, &want), want += "\x0f\xe2\x96\x8c";
+            if (a->lines[idx].text != want) a->lines[idx].text = want, ver++;
+            if (n < len) { all = false; break; }  // the next line waits for this one
+            t -= (long long)len * 33 + 300;
+        }
+        if (all) about_typed.clear();
+    }
+    long long ph = (now - about_t0) % 3500;  // the light crosses the logo every 3.5 s
+    if (ph < 1200 || about_lit) {
+        auto art = banner_lines(ph < 1200 ? -10 + ph / 1200.0 * 64 : -99);
+        for (size_t i = 0; i < 6; i++) a->lines[i].text = art[i];
+        about_lit = ph < 1200, ver++;
+    }
 }
 
 void Core::init(const Ini& c) {

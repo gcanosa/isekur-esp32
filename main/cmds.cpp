@@ -295,10 +295,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
             return err("You need to be a channel " + std::string(full ? "operator" : "operator or halfop") + " in " + b->name + " for /" + cmd);
     }
 
-    if (cmd == "about" && !from_web) return about(b), true;
-    if (cmd == "about")
-        return info("iSekur v" ISEKUR_VERSION " for the ESP32-S3: the lite iSekur, with SSH, the webchat and a bouncer on the board. "
-                    "The full iSekur: https://github.com/gcanosa/iSekur" + (update_ver.empty() ? std::string() : ". iSekur " + update_ver + " is out: /update now"));
+    if (cmd == "about") return about(b), true;
     if (cmd == "sysinfo") {
         static const char* PARTS = " host os cpu load uptime memory flash sd wifi temp ";
         bool tell = false;
@@ -1007,6 +1004,7 @@ std::string Core::lock_json() const {
 }
 void Core::set_lock(bool on) {
     locked = on, lock_msg.clear(), ver++;
+    if (on) lock_anim = 'l', lock_anim_at = now_ms ? now_ms() : 0;
     if (!cast) return;
     cast(lock_json());
     if (!on) for (auto& j : web_snapshot()) cast(j);  // every page gets the session again
@@ -1016,7 +1014,7 @@ void Core::unlock(const std::string& pass) {
     poke();
     std::string e = lock_try(pass, "");
     if (e.empty()) return set_lock(false);
-    lock_msg = e, ver++;
+    lock_msg = e, ver++, lock_anim = 'f', lock_anim_at = now_ms ? now_ms() : 0;
     if (cast) cast(lock_json());
 }
 void Core::lock_tick() {  // lock_idle minutes without a key; nobody on for 30 s
@@ -1033,32 +1031,32 @@ void Core::lock_cmd(Buffer* b, const std::string& args) {
         bool now = args.empty();
         auto set_new = [this, id, now] {
             Buffer* x = by_id(id) ? by_id(id) : home;
-            ask(x, "new lock password", [this, id, now](const std::string& p1) {
+            ask(x, "new password", [this, id, now](const std::string& p1) {
                 Buffer* x = by_id(id) ? by_id(id) : home;
                 if (p1.size() < 4) return print(x, LK::ERROR, "At least 4 characters: /lock" + std::string(now ? "" : " on") + " to try again");
-                ask(x, "lock password again", [this, id, now, p1](const std::string& p2) {
+                ask(x, "password again", [this, id, now, p1](const std::string& p2) {
                     Buffer* x = by_id(id) ? by_id(id) : home;
                     if (p1 != p2) return print(x, LK::ERROR, std::string("The passwords don't match: ") + (now ? "/lock" : "/lock on") + " to try again");
                     cfg["general"]["lock"] = "on", cfg["general"]["lock_password_hash"] = lock_hash(*this, p1), save = true;
-                    print(x, LK::INFO, "Locking on: the console and the webchat ask for this password at startup, on every SSH attach and after /lock (Alt+S)");
+                    print(x, LK::INFO, "Locking on: iSekur asks for this password at startup, on every attach and after /lock");
                     if (now) set_lock(true);
-                });
-            });
+                }, true, "Lock password", {"Type it again"});
+            }, true, "Lock password", {now ? "Locks the terminal and the webchat now, and at startup and on attach" : "Asked at startup, on attach and after /lock"});
         };
         if (!lock_on()) return set_new();
-        return ask(b, "current lock password", [this, id, set_new](const std::string& p) {
+        return ask(b, "current password", [this, id, set_new](const std::string& p) {
             if (auto e = lock_try(p, "it stays as it was"); !e.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, e);
             set_new();
-        });
+        }, true, "Lock password", {"Changing it: the current one first"});
     }
     if (args == "off") {
         if (!lock_on()) return print(b, LK::INFO, "Locking is already off");
-        return ask(b, "lock password", [this, id](const std::string& p) {
+        return ask(b, "password", [this, id](const std::string& p) {
             Buffer* x = by_id(id) ? by_id(id) : home;
             if (auto e = lock_try(p, "locking stays on"); !e.empty()) return print(x, LK::ERROR, e);
             cfg["general"].erase("lock"), cfg["general"].erase("lock_password_hash"), save = true;
             print(x, LK::INFO, "Locking off");
-        });
+        }, true, "Lock password", {"The current one, to turn locking off"});
     }
     if (args == "status") return print(b, LK::INFO, std::string("Locking is ") + (lock_on() ? "on" : "off") + (atoi(opt("general", "lock_idle").c_str()) > 0 ? ", and after " + opt("general", "lock_idle") + " minutes without a key" : ""));
     print(b, LK::ERROR, "Usage: /lock [on|off|status]");
@@ -1192,24 +1190,12 @@ bool Core::ban_reply(Server* s, const Msg& m) {
 void Core::about(Buffer*) {
     Buffer* b = open(nullptr, BT::QUERY, "*about");
     b->lines.clear(), b->activity = b->unread = 0, changed(b);
-    for (auto& l : banner_lines()) print(b, LK::INFO, l);
-    const std::string k = "\x03" "14";  // labels gray, values in the text color
-    for (std::string l : {std::string(""),
-                          std::string("\x02iSekur " ISEKUR_VERSION "\x02  the lite iSekur, on an ESP32-S3 with a built-in webchat"),
-                          k + "multi-server \xc2\xb7 IRCv3 \xc2\xb7 TLS + SASL \xc2\xb7 E2E channels and queries \xc2\xb7 SSH, bouncer",
-                          std::string(""),
-                          k + "Author     \x0f" "Gerardo Canosa",
-                          k + "Website    \x0f" "https://gcanosa.github.io/isekur-site/",
-                          k + "Source     \x0f" "https://github.com/gcanosa/isekur-esp32",
-                          k + "Download   \x0f" "https://github.com/gcanosa/isekur-esp32/releases/latest",
-                          update_ver.empty() ? std::string("\x01") : k + "Update     \x0f\x02iSekur " + update_ver + " is out\x02  /update now",
-                          k + "License    \x0f" "GPL-3.0-or-later: use it, change it, share it",
-                          std::string(""),
-                          k + "Sponsored  \x0f\x02" "irc.sekurnet.org\x02  the network iSekur calls home",
-                          k + "Support    \x0f\x02" "#iSekur\x02 there: questions, bugs, ideas",
-                          k + "           \x0f" "/server irc.sekurnet.org 6697 -tls -name sekurnet, then /join #iSekur",
-                          std::string(""),
-                          k + "/help lists the commands \xc2\xb7 Ctrl+W closes this tab"})
-        if (l != "\x01") print(b, LK::INFO, l);
+    about_full = about_lines(false, &about_typed);
+    for (size_t i = 0; i < about_full.size(); i++) {
+        bool typing = !from_web && std::find(about_typed.begin(), about_typed.end(), (int)i) != about_typed.end();
+        print(b, LK::INFO, typing ? "" : about_full[i]);  // about_anim types them out
+    }
+    if (from_web) about_typed.clear();  // nobody types them out for a browser
+    about_t0 = now_ms ? now_ms() : 0;
     select(b);
 }

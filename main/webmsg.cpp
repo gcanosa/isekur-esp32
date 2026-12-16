@@ -250,7 +250,14 @@ std::vector<std::string> Core::web_input(const std::string& json) {
         size_t to = (size_t)std::clamp(end, 0LL, (long long)b->lines.size());
         return {web_lines(b, "older", to > PAGE ? to - PAGE : 0, to)};
     } else if (t == "settings") return {settings_json(*this) + "],\"poll\":" + (m.count("poll") ? "1" : "0") + ",\"err\":\"\"}"};
-    else if (t == "about") return {"{\"t\":\"about\",\"lines\":[" + json_str("\2iSekur\2 " ISEKUR_VERSION) + "," + json_str("The small one, on an ESP32-S3") + "," + json_str("https://github.com/gcanosa/iSekur") + (update_ver.empty() ? "" : "," + json_str("iSekur " + update_ver + " is out: /update now")) + "],\"typed\":[]}"};
+    else if (t == "about") {  // the About dialog: the banner (its first 6 lines), then the text; typed: the lines the page types out
+        std::vector<int> typed;
+        std::string o = "{\"t\":\"about\",\"lines\":[";
+        for (auto& l : about_lines(true, &typed)) o += std::string(o.back() == '[' ? "" : ",") + json_str(l);
+        o += "],\"typed\":[";
+        for (int i : typed) o += std::string(o.back() == '[' ? "" : ",") + std::to_string(i);
+        return {o + "]}"};
+    }
     else if (t == "emoji") return {"{\"t\":\"emoji\",\"list\":[]}"};
     else if (t == "plugins") return {plugins_json(b)};
     else if (t == "logs" || t == "logread" || t == "logfind" || t == "logrm") return web_logs(t, m, b);
