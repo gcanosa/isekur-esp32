@@ -903,6 +903,21 @@ int main(int, char** argv) {
             assert(has(o, "▌") && !has(o, "line here"));  // a part of it, and the cursor
             clock += 3000, o = ty.render(), assert(!has(o, "▌"));
         }
+        {  // /set alone: the settings window; a search, a toggle (applied and kept), Del back to the default, q closes
+            Tui sw(c);
+            c.select(c.home), sw.resize(120, 40);
+            sw.input("/set\r", 5);
+            std::string o = sw.render();
+            assert(has(o, " Settings ") && has(o, "Identity") && has(o, "Look") && has(o, "own_nick_color"));
+            sw.input("/", 1), sw.input("own_nick", 8), sw.input("\r", 1), o = sw.render();
+            assert(has(o, "own_nick_color") && !has(o, "scrollback"));
+            std::string was = c.opt("general", "own_nick_color");
+            sw.input(" ", 1), assert(c.opt("general", "own_nick_color") != was);
+            sw.input("d", 1), assert(c.opt("general", "own_nick_color") == was || c.cfg["general"].count("own_nick_color") == 0);
+            sw.input("q", 1), assert(!has(sw.render(), " Settings "));
+            sw.input("/servers\r", 9), assert(has(sw.render(), " Settings "));
+            sw.input("q", 1);
+        }
         c.exec(b, "/typing"), assert(!c.on("general", "typing_effect") && b->quiet == 0 && c.find(s, "#jf")->quiet == 's');
         {  // Ctrl+C's palette: arrows pick the text color, Tab the background, Ctrl+B bold, Enter puts it; Esc takes a lone code back out
             Tui pl(c);

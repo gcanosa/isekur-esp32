@@ -66,6 +66,8 @@ std::string unb64(const std::string& s);
 std::string escape_tag(const std::string& v);
 
 // ---- core.cpp --------------------------------------------------------------
+// one setting as the Settings windows show it (the webchat's and the console's): where it is kept, its value, default, and the group it sits in
+struct SetRow { std::string sec, key, val, def, cat, head, help; bool secret = false; std::vector<std::string> choices; };
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR };
 struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; };  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
 // e2e_effect, as iSekur's: a line (de)crypts in E2E_FX_MS. Incoming: noise settles into the text, left to right with a little scatter;
@@ -438,6 +440,9 @@ struct Core {
     void wifi_list(Buffer* b, bool show);
     void wifi_pick(Buffer* b, const std::string& v);
     std::string web_settings();
+    std::vector<SetRow> setting_rows();
+    std::vector<std::string> banner_lines();
+    void about(Buffer* from);  // the *about tab, as iSekur's
     std::string ask_infos() const;  // the Settings window's list  // scans, then wifi_seen; show: prints it in b
     long long typing_until = 0;  // typing_effect: a line is still typing itself out (the console draws more often)
     bool next_hilight = false;   // print(): the hilight_window copy of a line
@@ -569,7 +574,7 @@ private:
     void swap_panes();
     std::string flush(bool full);
     // the /plugin window
-    int dlg = 0;                // 0 closed, 1 the list, 2 one plugin's settings
+    int dlg = 0;                // 0 closed, 1 the list, 2 one plugin's settings, 3 /set's window
     size_t sel = 0;
     bool editing = false;
     std::string of, edit, said;
@@ -577,6 +582,13 @@ private:
     void dialog(const std::string& k);
     void run(const std::string& cmd);
     void draw_dialog(int& cx, int& cy);
+    // /set alone, and /servers: every setting in a window; categories left, keys right, a search on top (as iSekur's)
+    std::string scat, sq;       // the chosen category ("" All, "general/Look", "server.x"...); the search
+    int sfocus = 1;             // 0 categories, 1 keys
+    bool ssearch = false;       // "/" was typed: keys go to the search
+    size_t stop = 0, sctop = 0; // first row and first category shown
+    void settings_key(const std::string& k);
+    void draw_settings(int& cx, int& cy);
     // Ctrl+C's palette over the input line, as iSekur's: shows while the cursor is in the color code it put there
     // (\x03, \x03NN, \x03NN,BB). fg/bg -1: none; b/u/i go before the code. ponytail: no input-line selection to wrap here
     struct Pal {

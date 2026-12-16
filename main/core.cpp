@@ -294,11 +294,9 @@ void Core::ask(Buffer* b, const std::string& label, std::function<void(const std
     changed(b);  // the webchat's input line turns into a password field
 }
 
-void Core::init(const Ini& c) {
-    cfg = c;
-    if (!load_theme(opt("general", "theme"), theme)) load_theme("default", theme);
-    locked = lock_on();  // /lock: the box first, before anything of the session shows
-    active = home = open(nullptr, BT::STATUS, "cmd");
+// iSekur's banner: the letters in the theme's nick colors, their shadow in the timestamp's
+std::vector<std::string> Core::banner_lines() {
+    std::vector<std::string> out;
     static const char* art[] = {"██╗███████╗███████╗██╗  ██╗██╗   ██╗██████╗ ", "██║██╔════╝██╔════╝██║ ██╔╝██║   ██║██╔══██╗",
                                 "██║███████╗█████╗  █████╔╝ ██║   ██║██████╔╝", "██║╚════██║██╔══╝  ██╔═██╗ ██║   ██║██╔══██╗",
                                 "██║███████║███████╗██║  ██╗╚██████╔╝██║  ██║", "╚═╝╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝"};
@@ -318,8 +316,17 @@ void Core::init(const Ini& c) {
             if (want != cur) line += want, cur = want;
             line += s.substr(at, i - at);
         }
-        print(home, LK::INFO, line);
+        out.push_back(line);
     }
+    return out;
+}
+
+void Core::init(const Ini& c) {
+    cfg = c;
+    if (!load_theme(opt("general", "theme"), theme)) load_theme("default", theme);
+    locked = lock_on();  // /lock: the box first, before anything of the session shows
+    active = home = open(nullptr, BT::STATUS, "cmd");
+    for (auto& l : banner_lines()) print(home, LK::INFO, l);
     print(home, LK::INFO, "Welcome to iSekur v" ISEKUR_VERSION " on an ESP32-S3. /help lists commands.");
     print(home, LK::INFO, "\x03" "01,09" "\x02" " NEW HERE? " "\x0f" " Type " "\x03" "11" "\x02" "/guide" "\x0f" " for a quick tour of the first steps and features");
     bool none = std::none_of(cfg.begin(), cfg.end(), [](auto& x) { return x.first.rfind("server.", 0) == 0; });

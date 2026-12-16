@@ -296,6 +296,7 @@ std::string Tui::render() {
         std::string topic;
         if (b->type == BT::CHANNEL) topic = b->topic;
         else if (b->name == "*guide" && !b->srv) topic = "First steps guide: \u2190 \u2192 turn the pages \u00b7 /guide N jumps \u00b7 q, Esc or Ctrl+W closes";
+        else if (b->type == BT::QUERY && b->name == "*about" && !b->srv) topic = "About iSekur";
         else if (b->type == BT::QUERY) topic = "Query with " + b->name;
         else if (s) {
             static const char* ST[] = {"disconnected", "connecting", "registering", "connected"};
@@ -513,8 +514,9 @@ std::string Tui::render() {
         }
     }
     if (!dlg && !asked && pal_on()) draw_pal(h - 1);  // Ctrl+C's palette
-    if (dlg) draw_dialog(cx, cy);
-    if (dlg && !editing) return pre + "\x1b[?25l" + flush(full);
+    if (dlg == 3) draw_settings(cx, cy);
+    else if (dlg) draw_dialog(cx, cy);
+    if (dlg && !(editing || (dlg == 3 && ssearch))) return pre + "\x1b[?25l" + flush(full);
 
     return pre + "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(cy + 1) + ";" + std::to_string(cx + 1) + "H" + (cursor_was == "off" ? "" : "\x1b[?25h");
 }
@@ -819,6 +821,11 @@ void Tui::enter_key() {
         for (auto& one : v) c.exec(c.active, one);
         return;
     }
+    if (std::string lt = irc_lower(trim(t)); lt == "/set" || lt == "/servers") {  // alone: the settings window (/servers: at the first network)
+        dlg = 3, scat.clear(), sq.clear(), ssearch = editing = false, sfocus = 1, sel = stop = sctop = 0, said.clear();
+        if (lt == "/servers" && !c.servers.empty()) scat = "server." + c.servers[0]->name;
+        return;
+    }
     if (irc_lower(t).rfind("/plugin", 0) == 0) {  // its window; what was asked, done first
         std::string a = t.substr(t.find(' ') == std::string::npos ? t.size() : t.find(' ')), w = word(a), n = word(a);
         if (!trim(t.substr(1)).empty() && t.find(' ') != std::string::npos) run(t);
@@ -900,6 +907,7 @@ void Tui::run(const std::string& cmd) {  // as typed in the console tab; its ans
     said = h->added > from ? (h->lines.back().kind == LK::ERROR ? "!" : "") + clean(h->lines.back().text) : "";
 }
 void Tui::dialog(const std::string& k) {  // a key: a character, or "\x1b" and its sequence
+    if (dlg == 3) return settings_key(k);
     auto ks = keys();
     size_t n = dlg == 1 ? PLUGINS.size() : ks.size();
     bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", enter = k == "\r" || k == "\n";
@@ -991,6 +999,221 @@ void Tui::draw_dialog(int& cx, int& cy) {
                                : (ks.empty() || !*ks[sel]->help ? "" : std::string(ks[sel]->help) + " · ") + "Enter change · Del default · Esc back";
     put(x0 + 2, y, x1 - 2, help, dim);
     if (!said.empty()) put(x0 + 2, y + 1, x1 - 2, said[0] == '!' ? said.substr(1) : said, said[0] == '!' ? err : box);
+}
+
+
+// ---- /set's window (and /servers'): every setting, as iSekur's -------------------------------
+//   categories at the left with how many keys each has, the keys at the right under their group's name,
+//   a search on top; the board keeps a setting as it is set, so there is nothing to save
+namespace {
+struct SCat { std::string id, label; int n, indent; bool bold; };
+struct SView { std::vector<SetRow> all; std::vector<SCat> cats; std::vector<const SetRow*> rows; };
+}
+static bool set_in(const SetRow& r, const std::string& cat) {
+    if (cat.empty()) return true;
+    if (cat == "general") return r.cat.rfind("general/", 0) == 0;
+    if (cat.rfind("server.", 0) == 0 && cat.find('/') == std::string::npos) return r.cat.rfind(cat + "/", 0) == 0;
+    return r.cat == cat;
+}
+static bool set_bool(const SetRow& r) {
+    auto& c = r.choices;
+    return c.size() == 2 && ((c[0] == "on" && c[1] == "off") || (c[0] == "off" && c[1] == "on") || (c[0] == "true" && c[1] == "false") || (c[0] == "false" && c[1] == "true"));
+}
+static std::string set_eff(const SetRow& r) { return r.val.empty() ? r.def : r.val; }
+static void set_view(Core& c, std::string& cat, const std::string& q, SView& v) {
+    v.all = c.setting_rows();
+    auto hit = [&](const SetRow& r) {
+        if (q.empty()) return true;
+        return irc_lower(r.key + " " + (r.secret ? "" : r.val) + " " + r.help + " " + r.head).find(irc_lower(q)) != std::string::npos;
+    };
+    std::vector<std::string> glob, nets, others;  // each in the order first seen
+    auto add = [](std::vector<std::string>& l, const std::string& x) { if (std::find(l.begin(), l.end(), x) == l.end()) l.push_back(x); };
+    int total = 0;
+    for (auto& r : v.all) {
+        if (!hit(r)) continue;
+        total++;
+        if (r.cat.rfind("general/", 0) == 0) add(glob, r.cat);
+        else if (r.cat.rfind("server.", 0) == 0) add(nets, r.cat.substr(0, r.cat.find('/')));
+        else add(others, r.cat);
+    }
+    auto count = [&](const std::string& id) { int n = 0; for (auto& r : v.all) n += hit(r) && set_in(r, id); return n; };
+    v.cats.clear();
+    v.cats.push_back({"", "All", total, 0, true});
+    if (!glob.empty()) v.cats.push_back({"general", "Global", count("general"), 0, true});
+    for (auto& g : glob) v.cats.push_back({g, g.substr(8), count(g), 2, false});
+    for (auto& n : nets) {
+        v.cats.push_back({n, "\xe2\x86\x92 " + n.substr(7), count(n), 0, true});
+        if (cat == n || cat.rfind(n + "/", 0) == 0) {  // the open network's groups
+            std::vector<std::string> kids;
+            for (auto& r : v.all) if (hit(r) && r.cat.rfind(n + "/", 0) == 0) add(kids, r.cat);
+            for (auto& k : kids) v.cats.push_back({k, k.substr(k.find('/') + 1), count(k), 4, false});
+        }
+    }
+    for (auto& o : others) v.cats.push_back({o, o == "web" ? "Web" : o == "bnc" ? "BNC" : o, count(o), 0, true});
+    if (std::none_of(v.cats.begin(), v.cats.end(), [&](const SCat& k) { return k.id == cat; })) cat.clear();
+    v.rows.clear();
+    for (auto& r : v.all) if (hit(r) && set_in(r, cat)) v.rows.push_back(&r);
+}
+
+void Tui::draw_settings(int& cx, int& cy) {
+    const Theme& T = c.theme;
+    Style def = T.get("default"), bs = over(T.get("menu", "nicklist"), def), ls = over(T.get("menu_border", "separator"), bs), hs = bs, dim = over(T.get("timestamp", "menu"), bs),
+          sl = over(T.get("menu_sel", "tab_active"), bs), keyst = over(T.get("set_key", "info"), bs), val = over(T.get("set_value", "input"), bs), secst = over(T.get("info", "menu"), bs),
+          mark = bs, err = over(T.get("error"), bs);
+    for (Style* st : {&ls, &dim, &keyst, &val, &secst}) st->bg = bs.bg;
+    mark.fg = over(T.get("input_prompt", "hilight"), bs).fg;
+    hs.attr |= A_BOLD;
+    int bw = std::min(w - 2, 110), bh = std::min(h - 3, 34);
+    if (bw < 40 || bh < 10) { put(0, h - 2, w, "The terminal is too small for the settings window (Esc closes it)", err); return; }
+    int x0 = (w - bw) / 2, y0 = std::max(0, (h - 1 - bh) / 2), x1 = x0 + bw, y1 = y0 + bh - 1, nav = 26;
+    SView v;
+    set_view(c, scat, sq, v);
+    for (int y = c.opt("general", "tab_bar_position") == "top" ? 2 : 1; y < h - 2; y++) fill(0, y, w, def);  // the chat behind it gives way, the bars stay
+    for (int y = y0; y <= y1; y++) {
+        fill(x0, y, x1, bs);
+        put(x0, y, x1, "│", ls), put(x1 - 1, y, x1, "│", ls);
+    }
+    std::string bar;
+    for (int i = 0; i < bw - 2; i++) bar += "─";
+    put(x0, y0, x1, "┌" + bar + "┐", ls), put(x0, y1, x1, "└" + bar + "┘", ls);
+    put(x0 + 2, y0, x1 - 2, " Settings ", hs);
+    // the search
+    int sx = put(x0 + 2, y0 + 1, x1 - 2, "/ ", mark);
+    if (sq.empty() && !ssearch) put(sx, y0 + 1, x1 - 2, "search: type / to search every key and value", dim);
+    else sx = put(sx, y0 + 1, x1 - 2, sq, keyst);
+    int lh = bh - 7, ly = y0 + 3;
+    for (int y = ly; y < ly + lh; y++) put(x0 + nav, y, x1, "│", ls);
+    // the categories
+    size_t at = 0;
+    for (size_t i = 0; i < v.cats.size(); i++) if (v.cats[i].id == scat) at = i;
+    if (at < sctop) sctop = at;
+    if (at >= sctop + lh) sctop = at - lh + 1;
+    for (int r = 0; r < lh && sctop + r < v.cats.size(); r++) {
+        auto& k = v.cats[sctop + r];
+        bool cur = sctop + r == at;
+        Style st = cur && sfocus == 0 ? sl : cur || k.bold ? hs : bs;
+        if (cur && sfocus == 0) fill(x0 + 1, ly + r, x0 + nav, st);
+        put(x0 + 2 + k.indent, ly + r, x0 + nav - 5, k.label, st);
+        std::string n = std::to_string(k.n);
+        put(x0 + nav - 2 - (int)n.size(), ly + r, x0 + nav, n, cur && sfocus == 0 ? st : dim);
+    }
+    // the keys, a heading where the group changes
+    if (sel >= v.rows.size()) sel = v.rows.empty() ? 0 : v.rows.size() - 1;
+    struct DL { const SetRow* r; std::string head; };
+    std::vector<DL> dl;
+    std::string last;
+    size_t selline = 0;
+    for (size_t i = 0; i < v.rows.size(); i++) {
+        std::string hd = v.rows[i]->head;
+        for (size_t p; (p = hd.find("\xe2\x87\xa2")) != std::string::npos;) hd.replace(p, 3, "\xe2\x86\x92");
+        if (hd != last) dl.push_back({nullptr, hd}), last = hd;
+        if (i == sel) selline = dl.size();
+        dl.push_back({v.rows[i], ""});
+    }
+    if (selline < stop) stop = selline > 0 && !dl[selline - 1].r ? selline - 1 : selline;  // its group's heading with it
+    if (selline >= stop + lh) stop = selline - lh + 1;
+    if (stop > 0 && stop >= dl.size()) stop = 0;
+    int kx = x0 + nav + 2, vx = kx + 26, xr = x1 - 2;
+    for (int r = 0; r < lh && stop + r < dl.size(); r++) {
+        auto& d = dl[stop + r];
+        int y = ly + r;
+        if (!d.r) { put(kx, y, xr, d.head, secst); continue; }
+        bool on_row = stop + r == selline && sfocus == 1;
+        Style ks = on_row ? sl : keyst, vs = on_row ? sl : val, ds = on_row ? sl : dim;
+        if (on_row) fill(x0 + nav + 1, y, x1 - 1, sl);
+        put(kx, y, vx - 1, d.r->key, ks);
+        const SetRow& s = *d.r;
+        if (on_row && editing) {
+            std::string shown = s.secret ? std::string(edit.size(), '*') : edit;
+            int ex = put(vx, y, xr, shown, vs);
+            cx = std::min(ex, xr), cy = y;
+        } else if (s.secret) put(vx, y, xr, s.val.empty() ? "(not set)" : "\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2", s.val.empty() ? ds : vs);
+        else if (set_bool(s)) {
+            std::string e = set_eff(s);
+            bool o = e == "on" || e == "true";
+            Style m = on_row ? sl : mark;
+            int nx = put(vx, y, xr, o ? "\xe2\x97\x8f " : "\xe2\x97\x8b ", o ? m : ds);
+            nx = put(nx, y, xr, e.empty() ? "off" : e, o ? vs : ds);
+            if (s.val.empty()) nx = put(nx, y, xr, s.def.empty() && s.sec.rfind("server.", 0) == 0 ? "  (Global)" : "  (default)", ds);
+            if (on_row) put(nx + 2, y, xr, "Space: switch", ds);
+        } else if (!s.val.empty()) put(put(vx, y, xr, s.val, vs), y, xr, on_row && !s.choices.empty() ? "   Space: next" : "", ds);
+        else put(vx, y, xr, !s.def.empty() ? "default: " + s.def : "(not set)", ds);
+    }
+    if (v.rows.empty()) put(kx, ly, xr, sq.empty() ? "Nothing here" : "No setting matches", dim);
+    // under the list: what was done, or what the key is; then the keys
+    std::string help = editing ? "type the value \xc2\xb7 Enter: apply \xc2\xb7 Esc: cancel \xc2\xb7 empty: the default"
+                     : ssearch ? "type to search \xc2\xb7 Enter: keep the filter \xc2\xb7 Esc: clear it"
+                               : (scat.rfind("server.", 0) == 0 ? std::string("c: connect \xc2\xb7 r: rename \xc2\xb7 x: delete \xc2\xb7 n: new server \xc2\xb7 e Enter: edit \xc2\xb7 d: default \xc2\xb7 q: close")
+                                                  : std::string("\xe2\x86\x91\xe2\x86\x93: move \xc2\xb7 e Enter: edit \xc2\xb7 Space: on/off, next choice \xc2\xb7 d: default \xc2\xb7 /: search \xc2\xb7 q: close"));
+    std::string note = !said.empty() ? (said[0] == '!' ? said.substr(1) : said) : sel < v.rows.size() && !editing ? v.rows[sel]->help : "";
+    put(x0 + 2, y1 - 2, x1 - 2, note, !said.empty() && said[0] == '!' ? err : dim);
+    put(x0 + 2, y1 - 1, x1 - 2, help, dim);
+    if (ssearch) cx = std::min(sx, x1 - 2), cy = y0 + 1;
+}
+
+void Tui::settings_key(const std::string& k) {
+    bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", left = k == "\x1b[D" || k == "\x1bOD", right = k == "\x1b[C" || k == "\x1bOC";
+    bool enter = k == "\r" || k == "\n", back = k == "\x7f" || k == "\b", del = k == "\x1b[3~", esc = k == "\x1b", tab = k == "\t";
+    auto pop = [](std::string& s) { while (!s.empty() && ((unsigned char)s.back() & 0xc0) == 0x80) s.pop_back(); if (!s.empty()) s.pop_back(); };
+    auto printable = [&] { return !k.empty() && ((unsigned char)k[0] >= 0x20 || (unsigned char)k[0] >= 0x80) && k[0] != 0x7f && k[0] != 0x1b; };
+    SView v;
+    set_view(c, scat, sq, v);
+    if (sel >= v.rows.size()) sel = v.rows.empty() ? 0 : v.rows.size() - 1;
+    const SetRow* r = sel < v.rows.size() ? v.rows[sel] : nullptr;
+    if (editing) {
+        if (enter && r) editing = false, run("/set " + r->sec + "." + r->key + " " + (edit.empty() ? "\"\"" : edit));
+        else if (esc || k == "\x03") editing = false;
+        else if (back) pop(edit);
+        else if (k == "\x15") edit.clear();
+        else if (printable() && edit.size() < 200) edit += k;
+        return;
+    }
+    if (ssearch) {
+        if (enter) ssearch = false;
+        else if (esc || k == "\x03") ssearch = false, sq.clear(), sel = stop = 0;
+        else if (back) pop(sq), sel = stop = 0;
+        else if (k == "\x15") sq.clear(), sel = stop = 0;
+        else if (printable() && sq.size() < 60) sq += k, sel = stop = 0;
+        return;
+    }
+    said.clear();
+    if (k == "\x03" || k == "q" || esc) {
+        if (esc && !sq.empty()) sq.clear(), sel = stop = 0;
+        else dlg = 0;
+        return;
+    }
+    if (k == "/") { ssearch = true; return; }
+    if (tab) { sfocus = !sfocus; return; }
+    if (scat.rfind("server.", 0) == 0 || (r && r->sec.rfind("server.", 0) == 0)) {  // a network's: what to do with it (what can't be undone is only typed for you)
+        std::string net = scat.rfind("server.", 0) == 0 ? scat.substr(7, scat.find('/') == std::string::npos ? std::string::npos : scat.find('/') - 7) : r->sec.substr(7);
+        if (k == "c") { run("/connect " + net); return; }
+        if (k == "n") { dlg = 0, line = "/server ", cur = line.size(); return; }
+        if (k == "r") { dlg = 0, line = "/server rename " + net + " ", cur = line.size(); return; }
+        if (k == "x") { dlg = 0, line = "/server del " + net, cur = line.size(); return; }
+    }
+    if (sfocus == 0) {
+        size_t at = 0;
+        for (size_t i = 0; i < v.cats.size(); i++) if (v.cats[i].id == scat) at = i;
+        if (up && at) scat = v.cats[at - 1].id, sel = stop = 0;
+        else if (down && at + 1 < v.cats.size()) scat = v.cats[at + 1].id, sel = stop = 0;
+        else if (right || enter) sfocus = 1;
+        return;
+    }
+    if (left) { sfocus = 0; return; }
+    if (up && sel) sel--;
+    else if (down && sel + 1 < v.rows.size()) sel++;
+    else if (k == "\x1b[5~") sel = sel > 10 ? sel - 10 : 0;
+    else if (k == "\x1b[6~") sel = std::min(sel + 10, v.rows.empty() ? 0 : v.rows.size() - 1);
+    else if (!r) return;
+    else if (k == "d" || del || back) { if (!r->val.empty()) run("/set " + r->sec + "." + r->key + " \"\""); }
+    else if (enter || k == "e" || k == " ") {
+        if (r->sec == "wifi" && r->key == "network") { dlg = 0, c.exec(c.home, "/wifi"); return; }  // the picker's: a scan and a password, in the console tab
+        if (!r->choices.empty()) {  // the next one
+            std::string e = set_eff(*r);
+            auto it = std::find(r->choices.begin(), r->choices.end(), e);
+            run("/set " + r->sec + "." + r->key + " " + r->choices[it == r->choices.end() ? 0 : (it - r->choices.begin() + 1) % r->choices.size()]);
+        } else if (k != " ") editing = true, edit = r->secret ? "" : r->val;
+    }
 }
 
 // ---- Ctrl+C: the color palette over the input line, as iSekur's ----------------------------

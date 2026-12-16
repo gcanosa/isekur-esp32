@@ -295,6 +295,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
             return err("You need to be a channel " + std::string(full ? "operator" : "operator or halfop") + " in " + b->name + " for /" + cmd);
     }
 
+    if (cmd == "about" && !from_web) return about(b), true;
     if (cmd == "about")
         return info("iSekur v" ISEKUR_VERSION " for the ESP32-S3: the lite iSekur, with SSH, the webchat and a bouncer on the board. "
                     "The full iSekur: https://github.com/gcanosa/iSekur" + (update_ver.empty() ? std::string() : ". iSekur " + update_ver + " is out: /update now"));
@@ -1178,4 +1179,30 @@ bool Core::ban_reply(Server* s, const Msg& m) {
     bl.loading = false;
     if (cast) cast(web_bans(b));
     return true;
+}
+
+// the *about tab: the banner, what it is and where to read more
+void Core::about(Buffer*) {
+    Buffer* b = open(nullptr, BT::QUERY, "*about");
+    b->lines.clear(), b->activity = b->unread = 0, changed(b);
+    for (auto& l : banner_lines()) print(b, LK::INFO, l);
+    const std::string k = "\x03" "14";  // labels gray, values in the text color
+    for (std::string l : {std::string(""),
+                          std::string("\x02iSekur " ISEKUR_VERSION "\x02  the lite iSekur, on an ESP32-S3 with a built-in webchat"),
+                          k + "multi-server \xc2\xb7 IRCv3 \xc2\xb7 TLS + SASL \xc2\xb7 E2E channels and queries \xc2\xb7 SSH, bouncer",
+                          std::string(""),
+                          k + "Author     \x0f" "Gerardo Canosa",
+                          k + "Website    \x0f" "https://gcanosa.github.io/isekur-site/",
+                          k + "Source     \x0f" "https://github.com/gcanosa/isekur-esp32",
+                          k + "Download   \x0f" "https://github.com/gcanosa/isekur-esp32/releases/latest",
+                          update_ver.empty() ? std::string("\x01") : k + "Update     \x0f\x02iSekur " + update_ver + " is out\x02  /update now",
+                          k + "License    \x0f" "GPL-3.0-or-later: use it, change it, share it",
+                          std::string(""),
+                          k + "Sponsored  \x0f\x02" "irc.sekurnet.org\x02  the network iSekur calls home",
+                          k + "Support    \x0f\x02" "#iSekur\x02 there: questions, bugs, ideas",
+                          k + "           \x0f" "/server irc.sekurnet.org 6697 -tls -name sekurnet, then /join #iSekur",
+                          std::string(""),
+                          k + "/help lists the commands \xc2\xb7 Ctrl+W closes this tab"})
+        if (l != "\x01") print(b, LK::INFO, l);
+    select(b);
 }

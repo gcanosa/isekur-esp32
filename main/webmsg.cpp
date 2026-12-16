@@ -138,6 +138,14 @@ static std::string desk_group(const Key& k) {
     auto it = G.find(k.key);
     return it == G.end() ? k.group : it->second;
 }
+static int key_pos(const std::string& key) {  // where iSekur lists it in its group; the board's own keys after
+    static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
+        "nick_width", "typing_effect", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "mouse", "cursor", "web_font", "web_font_size",
+        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "paste_confirm", "complete_suffix", "send_typing",
+        "quit_message", "part_message", "ctcp_version", "ctcp_time", "ctcp_ping", "join_filter", "e2e_effect", "log_keep", "lock_idle"};
+    auto it = std::find(O.begin(), O.end(), key);
+    return it == O.end() ? 1000 : (int)(it - O.begin());
+}
 static int group_rank(const std::string& g) {  // iSekur's order; the board's own groups after
     static const char* O[] = {"Login", "Identity", "Look", "Messages", "Channels", "Logs", "Network", "Files", "Security", "Session", "Updates"};
     for (int i = 0; i < 11; i++) if (g == O[i]) return i;
@@ -157,35 +165,42 @@ static int server_rank(const std::string& g) {
     return 10;
 }
 
-static std::string settings_json(Core& c) {
-    std::string o = "{\"t\":\"settings\",\"list\":[";
+std::vector<SetRow> Core::setting_rows() {
+    std::vector<SetRow> out;
     auto row = [&](const std::string& sec, const Key& k, const std::string& cat, const std::string& head) {
-        auto s = c.cfg.find(sec);
+        auto s = cfg.find(sec);
         std::string v;
-        if (s != c.cfg.end()) if (auto i = s->second.find(k.key); i != s->second.end()) v = i->second;
+        if (s != cfg.end()) if (auto i = s->second.find(k.key); i != s->second.end()) v = i->second;
         if (k.secret && !v.empty()) v = "\x01";  // only that it's set
         bool wifi = k.choices && std::string(k.choices) == "wifi";  // the picker: nothing kept (Close sends "" back), the network it is on as the default
-        std::string def = wifi ? c.cfg["wifi"]["ssid"] : k.def;
-        o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(sec) + "," + json_str(k.key) + "," + json_str(wifi ? "" : v) + "," + json_str(def) + ",0," + (k.secret ? "1" : "0") + ",[";
-        std::vector<std::string> ch;
+        SetRow r{sec, k.key, wifi ? "" : v, wifi ? cfg["wifi"]["ssid"] : k.def, cat, head, k.help, k.secret, {}};
         if (wifi) {
-            if (!def.empty()) ch.push_back(def);
-            ch.push_back("(scan)");
-            for (auto& w : c.wifi_seen) if (w.ssid != def) ch.push_back(w.ssid);
-        } else if (k.choices) ch = std::string(k.choices) == "theme" ? theme_names() : split(k.choices, ' ');
-        for (auto& x : ch) o += std::string(o.back() == '[' ? "" : ",") + json_str(x);
-        o += "]," + json_str(cat) + "," + json_str(head) + ",0,\"\",\"\"," + json_str(k.help) + "]";
+            if (!r.def.empty()) r.choices.push_back(r.def);
+            r.choices.push_back("(scan)");
+            for (auto& w : wifi_seen) if (w.ssid != r.def) r.choices.push_back(w.ssid);
+        } else if (k.choices) r.choices = std::string(k.choices) == "theme" ? theme_names() : split(k.choices, ' ');
+        out.push_back(std::move(r));
     };
     std::vector<const Key*> gen;
     for (auto& k : KEYS) if (std::string(k.sec) == "general") gen.push_back(&k);
-    std::stable_sort(gen.begin(), gen.end(), [](const Key* a, const Key* b) { return group_rank(desk_group(*a)) < group_rank(desk_group(*b)); });
+    std::stable_sort(gen.begin(), gen.end(), [](const Key* a, const Key* b) { return std::make_pair(group_rank(desk_group(*a)), key_pos(a->key)) < std::make_pair(group_rank(desk_group(*b)), key_pos(b->key)); });
     for (auto* k : gen) row(k->sec, *k, "general/" + desk_group(*k), desk_group(*k));
     for (auto& k : KEYS) if (std::string(k.sec) != "server" && std::string(k.sec) != "general") row(k.sec, k, k.sec, k.group);
     std::vector<const Key*> srv;
     for (auto& k : KEYS) if (std::string(k.sec) == "server") srv.push_back(&k);
     std::stable_sort(srv.begin(), srv.end(), [](const Key* a, const Key* b) { return server_rank(desk_server_group(*a)) < server_rank(desk_server_group(*b)); });
-    for (auto& s : c.servers)
+    for (auto& s : servers)
         for (auto* k : srv) row("server." + s->name, *k, "server." + s->name + "/" + desk_server_group(*k), "⇢ " + s->name + " · " + desk_server_group(*k));
+    return out;
+}
+
+static std::string settings_json(Core& c) {
+    std::string o = "{\"t\":\"settings\",\"list\":[";
+    for (auto& r : c.setting_rows()) {
+        o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(r.sec) + "," + json_str(r.key) + "," + json_str(r.val) + "," + json_str(r.def) + ",0," + (r.secret ? "1" : "0") + ",[";
+        for (auto& x : r.choices) o += std::string(o.back() == '[' ? "" : ",") + json_str(x);
+        o += "]," + json_str(r.cat) + "," + json_str(r.head) + ",0,\"\",\"\"," + json_str(r.help) + "]";
+    }
     return o;
 }
 
