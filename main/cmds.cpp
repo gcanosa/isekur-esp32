@@ -419,7 +419,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         if (to.empty() || what.empty()) return err("Usage: /ctcp nick VERSION|PING|TIME|... [args]");
         for (auto& c : what) c = (char)toupper((unsigned char)c);
         if (what == "PING" && args.empty()) args = std::to_string(now_ms());
-        send(s, "PRIVMSG " + to + " :\1" + what + (args.empty() ? "" : " " + args) + "\1");
+        send(s, "PRIVMSG " + to + " :\1" + what + (args.empty() ? "" : " " + args) + "\1"), s->ctcp_buf = b->id;  // the reply shows here
         return info("CTCP " + what + " to " + to);
     }
     if (cmd == "cycle") return send(s, "PART " + b->name), send(s, "JOIN " + b->name + (b->key.empty() ? "" : " " + b->key)), true;

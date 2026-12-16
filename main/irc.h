@@ -136,6 +136,10 @@ struct Server {
     struct BanEntry { std::string mask, setter; time_t ts; };
     struct BanList { std::string chan, err; char mode = 'b'; std::vector<BanEntry> v; bool loading = false; time_t at = 0; };
     BanList bl;  // the list the webchat's ban window asked for last
+    std::string whois;  // irc_lower(nick) between its 311 and 318: the lines get a frame
+    int ctcp_buf = 0;   // the tab the last /ctcp was typed in: its replies show there
+    std::string self_ctcp;  // the last CTCP we got from ourselves, and when: its second copy is dropped
+    long long self_ctcp_at = 0;
     bool listing = false, list_rev = false;
     char list_sort = 'u';         // 'u' users, 'n' name
     std::string list_filter;
@@ -371,7 +375,11 @@ struct Core {
     void ban_list(Buffer* b, char mode);
     void ban_edit(Buffer* b, char mode, bool add, const std::string& mask);
     bool ban_reply(Server* s, const Msg& m);
+    bool whois_reply(Server* s, const Msg& m, Buffer* to);  // /whois framed, as iSekur shows it
     std::string web_bans(Buffer* b);
+    std::vector<std::pair<std::string, Style>> bar_items(Server* s);  // /statusbar's, for the console and the webchat
+    std::vector<std::pair<std::string, std::string>> nick_menu(Buffer* b, const std::string& nick);  // the webchat's right clicks (webmsg.cpp)
+    std::vector<std::pair<std::string, std::string>> tab_menu(Buffer* b);
     // ircv3.cpp: history, replies, reactions, typing, redaction, read markers, SASL SCRAM/EXTERNAL, soju's networks
     std::vector<Line>* hist_into = nullptr;  // print(): a chathistory batch is being read, its lines go here
     std::string cur_msgid;                   // the msgid of the line being read

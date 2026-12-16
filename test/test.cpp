@@ -453,6 +453,19 @@ int main(int, char** argv) {
             feed(":x 368 me_ #auto :End\r\n"), assert(has(got.back(), "\"v\":[]"));
             c.cast = was;
         }
+        {  // /whois framed, as iSekur shows it
+            c.select(b);
+            feed(":x 311 me_ bob ~bob 1.2.3.4 * :Bob B\r\n"), assert(has(b->lines[b->lines.size() - 2].text, "whois") && has(last(b), "(~bob@1.2.3.4): Bob B"));
+            feed(":x 312 me_ bob tantalum.libera.chat :Amsterdam, NL\r\n"), assert(has(last(b), "tantalum.libera.chat") && has(last(b), "(Amsterdam, NL)"));
+            feed(":x 317 me_ bob 3725 1700000000 :seconds idle, signon time\r\n"), assert(has(last(b), "1h2m5s") && has(last(b), "signed on"));
+            feed(":x 318 me_ bob :End of /WHOIS list.\r\n"), assert(last(b).rfind("\u2514", 0) == 0 && s->whois.empty());
+            feed(":x 312 me_ bob x :y\r\n"), assert(!has(last(b), "server"));  // after the end: a plain line again
+        }
+        {  // the webchat's right clicks: an op's nick menu, the channel tab's
+            std::string id = std::to_string(b->id), nm = all(c.web_input("{\"t\":\"menu\",\"buf\":" + id + ",\"nick\":\"x\"}")), tm = all(c.web_input("{\"t\":\"menu\",\"buf\":" + id + "}"));
+            assert(has(nm, "[\"Kickban\",\"/kickban x\"]") && has(nm, "[\"Mention\",\"x: \"]") && has(nm, "/ctcp x VERSION"));
+            assert(has(tm, "[\"Ban list\",\"/bans\"]") && has(tm, "Remove from autojoin") && has(tm, "?Leave #auto"));
+        }
         c.exec(b, "/alias loop /loop"), c.exec(b, "/loop"), c.exec(b, "/alias del loop");  // runs out at depth 5, sent on as LOOP
         clock += 60000, c.take(s);
         c.exec(b, "/notify add alice"), c.chan_timers(), assert(all(c.take(s)) == "ISON :alice\r\n");
@@ -826,6 +839,9 @@ int main(int, char** argv) {
         feed(":me_!u@h JOIN #pm\r\n"), c.take(s), c.exec(c.find(s, "#pm"), "/part"), assert(has((clock += 60000, all(c.take(s))), "PART #pm :iSekur IRC: v" ISEKUR_VERSION "\r\n"));
         // CTCP answers can be turned off
         feed(":zed!u@h PRIVMSG me_ :\1VERSION\1\r\n"), assert(has((clock += 60000, all(c.take(s))), "NOTICE zed :\1VERSION iSekur"));
+        clock += 3000, feed(":me_!u@h PRIVMSG me_ :\1VERSION\1\r\n"), assert(has((clock += 60000, all(c.take(s))), "NOTICE me_ :\1VERSION iSekur"));  // to ourselves: answered, as iSekur
+        { size_t n = s->status->lines.size(); feed(":me_!u@h NOTICE me_ :\1VERSION x\1\r\n"), feed(":me_!u@h NOTICE me_ :\1VERSION x\1\r\n"), assert(s->status->lines.size() <= n + 1); }  // its second copy: dropped
+        c.exec(b, "/ctcp zed PING 1"), c.take(s), feed(":zed!u@h NOTICE me_ :\1PING " + std::to_string(clock - 250) + "\1\r\n"), assert(b->lines.back().text == "CTCP PING reply from zed: 0.250s");  // where it was typed
         c.exec(b, "/set ctcp_version off"), clock += 3000, feed(":zed!u@h PRIVMSG me_ :\1VERSION\1\r\n"), assert(c.take(s).empty()), c.exec(b, "/set ctcp_version on");
         // hilight_window: a copy in the first tab; off per network
         feed(":carol!u@h PRIVMSG #auto :me_: look\r\n");
@@ -1055,6 +1071,7 @@ int main(int, char** argv) {
         c.exec(c.home, "/set statusbar cpu"), c.exec(c.home, "/set colors truecolor"), c.select(b);
         RGB red = c.theme.el.count("status_crit") ? c.theme.get("status_crit").fg : 0xcd3131;  // past 90
         o = t.render(), assert(has(o, "cpu 95%") && !has(o, "\t95") && has(o, "38;2;" + std::to_string(red >> 16) + ";" + std::to_string(red >> 8 & 255) + ";" + std::to_string(red & 255)));
+        { char hx[16]; snprintf(hx, sizeof hx, "#%06x", (unsigned)red); assert(has(c.web_stat(), "\"info\":[[[\"cpu 95%\",\"" + std::string(hx) + "\",\"\"]]]")); }  // the webchat's status line too
         c.bar_part = nullptr;
         for (const char* k : {"send_typing", "tab_bar_position", "colors", "cursor", "bell_notifications", "paste_confirm", "complete_suffix", "statusbar"}) c.exec(c.home, std::string("/set ") + k + " \"\"");
     }

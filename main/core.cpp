@@ -725,14 +725,27 @@ void Core::message(Server* s, const Msg& m) {
         text = text.substr(1, text.find(1, 1) == std::string::npos ? std::string::npos : text.find(1, 1) - 1);
         std::string cmd = text.substr(0, text.find(' ')), arg = text.size() > cmd.size() ? text.substr(cmd.size() + 1) : "";
         if (cmd == "ACTION" && !notice) k = LK::ACTION, text = arg;
-        else if (self || hist_into) return;  // our own request or reply, from another client, or history: nothing to answer
-        else if (cmd.rfind("ISEKUR-E2E", 0) == 0) { if (!notice && !locked && irc_lower(m.nick) != irc_lower(s->nick)) e2e_ctcp(s, m.nick, cmd, arg); return; }
-        else {
-            print(s->status, LK::INFO, "CTCP " + std::string(notice ? "reply" : "request") + " from " + m.nick + ": " + text, m.nick);
-            std::string r = cmd == "VERSION" && on("general", "ctcp_version") ? "iSekur " ISEKUR_VERSION " :: ESP32-S3"
-                            : cmd == "PING" && on("general", "ctcp_ping") ? arg
-                            : cmd == "TIME" && on("general", "ctcp_time") ? fmt_time(time(nullptr), "%a %d %b %Y %H:%M:%S") : "";
-            if (!notice && !r.empty() && now_ms() - s->ctcp_at > 2000) s->ctcp_at = now_ms(), send(s, "NOTICE " + m.nick + " :\1" + cmd + " " + r + "\1");
+        else if (hist_into || (self && irc_lower(to) != irc_lower(s->nick))) return;  // history, or our own to someone else echoed back: /ctcp said it
+        else if (self && s->self_ctcp == m.cmd + text && now_ms() - s->self_ctcp_at < 2000) return;  // to ourselves it comes twice (delivered, and echo-message's copy)
+        else if (cmd.rfind("ISEKUR-E2E", 0) == 0) { if (!notice && !locked && !self) e2e_ctcp(s, m.nick, cmd, arg); return; }
+        else {  // as iSekur: answered (to ourselves too), and shown where the /ctcp was typed, else in the network's tab
+            if (self) s->self_ctcp = m.cmd + text, s->self_ctcp_at = now_ms();
+            std::string r, note;
+            if (!notice) {
+                r = cmd == "VERSION" && on("general", "ctcp_version") ? "iSekur " ISEKUR_VERSION " :: ESP32-S3"
+                    : cmd == "PING" && on("general", "ctcp_ping") ? arg.substr(0, 64)
+                    : cmd == "TIME" && on("general", "ctcp_time") ? fmt_time(time(nullptr), "%a %d %b %Y %H:%M:%S") : "";
+                if (!r.empty() && now_ms() - s->ctcp_at < 2000) r.clear(), note = " (ignored: flood)";  // one reply per 2 s: a flood must not get us killed
+                else if (r.empty()) note = " (no reply)";
+                if (!r.empty()) s->ctcp_at = now_ms(), send(s, "NOTICE " + m.nick + " :\1" + cmd + " " + r + "\1");
+            }
+            if (notice && cmd == "PING" && !arg.empty() && arg.find_first_not_of("0123456789") == std::string::npos) {
+                char rtt[48];
+                snprintf(rtt, sizeof rtt, "%.3fs", (now_ms() - atoll(arg.c_str())) / 1000.0);
+                arg = rtt;
+            }
+            Buffer* cb = notice ? by_id(s->ctcp_buf) : nullptr;
+            print(cb && cb->srv == s ? cb : s->status, LK::INFO, "CTCP " + cmd + (notice ? " reply" : "") + " from " + m.nick + (arg.empty() ? "" : ": " + arg) + note, m.nick);
             return;
         }
     }
@@ -853,6 +866,7 @@ void Core::numeric(Server* s, const Msg& m) {
         return;
     }
     if (n == 323) { s->listing = false, list_table(s); return; }
+    if (whois_reply(s, m, active->srv == s ? active : s->status)) return;  // the tab you asked from, as in iSekur
     bool here = n >= 400 || (n >= 301 && n <= 319) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
     print(b ? b : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
 }
@@ -1310,4 +1324,68 @@ void Core::tick() {
     if (now >= prune_at) prune_at = now + 6 * 3600 * 1000LL, log_prune();
     extras();
     web_flush();
+}
+
+// /whois as iSekur shows it (irc.cpp): a framed block in the tab you asked from; labels gray, the values that matter bold
+bool Core::whois_reply(Server* s, const Msg& m, Buffer* to) {
+    const std::string& cmd = m.cmd;
+    auto lab = [](const char* l) { return std::string("\x03" "14") + l + "\x0f"; };
+    auto boxed = [&](std::string t) {  // wrapped at ~60 columns (at a space, else hard, UTF-8 safe) so a long host keeps the frame
+        const size_t W = 60;
+        auto width = [](const std::string& x) { size_t w = 0; mirc_walk(x, {}, [&](uint32_t, const Style&) { w++; }); return w; };
+        for (bool first = true;; first = false) {
+            std::string pre = first ? "\u2502 " : "\u2502   ";
+            if (width(t) <= W) return print(to, LK::INFO, pre + t);
+            size_t cut = t.rfind(' ', W);
+            if (cut == std::string::npos || cut < W / 3) {
+                cut = W;
+                while (cut && (t[cut] & 0xc0) == 0x80) cut--;
+                if (!cut) cut = W;  // not UTF-8 (a realname can be raw bytes): cut anyway, never loop on it
+            }
+            print(to, LK::INFO, pre + t.substr(0, cut));
+            t = t.substr(cut + (t[cut] == ' '));
+        }
+    };
+    if (cmd == "311" && m.params.size() > 4) {  // "me nick user host * :real name"; some servers leave out the "*"
+        s->whois = irc_lower(m.p(1));
+        print(to, LK::INFO, "\u250c\u2500 whois \x02" + m.p(1) + "\x02 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
+        boxed("\x02" + m.p(1) + "\x02 (" + m.p(2) + "@" + m.p(3) + "): " + m.params.back());
+        return true;
+    }
+    // Unreal's 275 has no nick parameter: "me :Nick is connected via SSL (secure link)"
+    bool nonick = cmd == "275" && m.params.size() == 2 && m.p(1).find(' ') != std::string::npos && irc_lower(m.p(1).substr(0, m.p(1).find(' '))) == s->whois;
+    if (s->whois.empty() || !((m.params.size() > 2 && irc_lower(m.p(1)) == s->whois) || nonick)) return false;
+    if (cmd == "318") return s->whois.clear(), print(to, LK::INFO, "\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"), true;
+    if (cmd[0] == '4' || cmd[0] == '5') return false;  // every reply about this nick goes in the frame (275, 308, 310, 616...); errors don't
+    std::string txt;
+    if (cmd == "317") {  // nick idle signon :seconds idle, signon time
+        long idle = atol(m.p(2).c_str());
+        std::string t;
+        if (idle >= 86400) t += std::to_string(idle / 86400) + "d";
+        if (idle >= 3600) t += std::to_string(idle / 3600 % 24) + "h";
+        if (idle >= 60) t += std::to_string(idle / 60 % 60) + "m";
+        t += std::to_string(idle % 60) + "s";
+        txt = lab("idle") + " \x02" + t + "\x02";
+        if (m.params.size() > 4) txt += ", " + lab("signed on") + " " + fmt_time(atol(m.p(3).c_str()), "%Y-%m-%d %H:%M");
+    } else if (cmd == "312") txt = lab("server") + " \x02" + m.p(2) + "\x02" + (m.params.size() > 3 ? " (" + m.p(3) + ")" : "");
+    else if (cmd == "319") {  // wrapped at ~60 columns so the frame survives a long list
+        std::string ln = lab("channels");
+        size_t vis = 8;
+        for (auto& c : split(m.p(2), ' ')) {
+            if (c.empty()) continue;
+            if (vis > 9 && vis + 1 + c.size() > 60) print(to, LK::INFO, "\u2502 " + ln), ln = "        ", vis = 8;
+            ln += " " + c, vis += 1 + c.size();
+        }
+        txt = ln;
+    } else if (cmd == "301") txt = "\x02" "away\x02: " + m.p(2);
+    else if (cmd == "330" && m.params.size() > 3) txt = lab("logged in as") + " \x02" + m.p(2) + "\x02";
+    else if (nonick) txt = "\x02" + m.p(1).substr(m.p(1).find(' ') + 1) + "\x02";
+    else {
+        for (size_t i = 2; i < m.params.size(); i++) txt += (i > 2 ? " " : "") + m.params[i];
+        // what you'd look for in a whois: oper, bot, a secure connection, the real address
+        if (cmd == "313" || cmd == "335" || cmd == "275" || cmd == "671") txt = "\x02" + txt + "\x02";
+        else if (cmd == "338" && m.params.size() > 3) txt = "\x02" + m.p(2) + "\x02" + txt.substr(m.p(2).size());
+    }
+    boxed(txt);
+    return true;
 }

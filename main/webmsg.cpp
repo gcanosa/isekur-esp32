@@ -87,7 +87,15 @@ std::string Core::web_stat() {
         snprintf(lag, sizeof lag, "%.1f", s->lag_ms / 1000.0);
         o += std::string(o.back() == '{' ? "" : ",") + json_str(net_label(s.get())) + ":[" + json_str(s->umodes) + "," + lag + "," + (s->away ? "1" : "0") + "]";
     }
-    return o + "},\"lag\":0,\"info\":[]}";
+    o += "},\"lag\":0,\"info\":[";
+    Server* s = active ? active->srv : nullptr;
+    bool first = true;
+    for (auto& [t, st] : bar_items(s)) {  // /statusbar's items in the webchat's status line too, colored as in the console
+        char fg[12] = "";
+        if (st.fg >= 0) snprintf(fg, sizeof fg, "#%06x", (unsigned)st.fg & 0xffffff);
+        o += std::string(first ? "" : ",") + "[[" + json_str(t) + "," + json_str(fg) + ",\"\"]]", first = false;
+    }
+    return o + "]}";
 }
 
 // all of the session, for a browser that just came; "update" ends it
@@ -176,16 +184,10 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     else if (t == "emoji") return {"{\"t\":\"emoji\",\"list\":[]}"};
     else if (t == "plugins") return {plugins_json(b)};
     else if (t == "logs" || t == "logread" || t == "logfind" || t == "logrm") return web_logs(t, m, b);
-    else if (t == "menu") {
+    else if (t == "menu") {  // the right-click nick (or, without one, tab) menu, for this browser only
         std::string n = m["nick"], o;
-        auto item = [&](const char* l, const std::string& cmd) { o += std::string(o.empty() ? "" : ",") + "[" + json_str(l) + "," + json_str(cmd) + "]"; };
-        if (!n.empty()) {
-            for (auto [l, c] : {std::pair<const char*, const char*>{"Private chat", "/query "}, {"Whois", "/whois "}}) item(l, c + n);
-            if (b->type == BT::CHANNEL)
-                for (auto [l, c] : {std::pair<const char*, const char*>{"Give op", "/op "}, {"Take op", "/deop "}, {"Give voice", "/voice "}, {"Take voice", "/devoice "}, {"Kick", "/kick "}, {"Ban", "/ban "}}) item(l, c + n);
-        } else if (b->type == BT::STATUS) { if (b->srv) item("Connect", "/connect"), item("Disconnect", "/disconnect"), item("Reconnect", "/reconnect"), item(b->collapsed ? "Show its channels" : "Hide its channels", "/fold"); }
-        else item("Clear", "/clear"), item("Close", "/close");
-        return {"{\"t\":\"menu\",\"nick\":" + json_str(n.empty() ? b->name : n) + ",\"items\":[" + o + "]}"};
+        for (auto& [l, cmd] : n.empty() ? tab_menu(b) : nick_menu(b, n)) o += std::string(o.empty() ? "" : ",") + "[" + json_str(l) + "," + json_str(cmd) + "]";
+        return {"{\"t\":\"menu\",\"nick\":" + json_str(!n.empty() ? n : b->type == BT::STATUS && b->srv ? b->srv->name : b->name) + ",\"items\":[" + o + "]}"};
     }
     return {};
 }
@@ -198,4 +200,124 @@ void Core::web_flush() {
     }
     if (!cast) { last_stat.clear(); return; }
     if (std::string s = web_stat(); s != last_stat) cast(s), last_stat = s;
+}
+
+// the webchat's right-click menus: iSekur's chanops.cpp nick_menu and tab_menu, with the board's commands.
+// "" label: a separator; a command ending in ' ' or ':' goes to the input line; "?question\n/command" asks first
+static bool rank(const Server* s, const std::string& prefix, char at_least) {  // "~&@%+": at least this one
+    static const std::string R = "~&@%+";
+    size_t want = R.find(at_least);
+    for (char c : prefix) if (R.find(c) != std::string::npos && R.find(c) <= want) return true;
+    return s->umodes.find('o') != std::string::npos && at_least != '+';  // an IRC operator: some servers let them
+}
+std::vector<std::pair<std::string, std::string>> Core::nick_menu(Buffer* b, const std::string& nick) {
+    std::vector<std::pair<std::string, std::string>> m;
+    Server* s = b->srv;
+    if (!s) return m;
+    auto add = [&](const std::string& l, const std::string& cmd) { m.push_back({l, cmd}); };
+    auto me = b->nicks.find(irc_lower(s->nick));
+    std::string my = me == b->nicks.end() ? "" : me->second.prefix;
+    bool chan = b->type == BT::CHANNEL && b->joined, op = chan && rank(s, my, '@'), half = chan && rank(s, my, '%');
+    if (nick.find(' ') != std::string::npos) {  // "a b c": the nick list's selection, all at once
+        auto who = split(nick, ' ');
+        std::string list, mention, kicks, kbs;
+        for (auto& n : who) if (!n.empty()) list += " " + n, mention += (mention.empty() ? "" : ", ") + n, kicks += "\n/kick " + n, kbs += "\n/kickban " + n;
+        std::string many = std::to_string(who.size()) + " users";
+        add("Mention", mention + ": ");
+        if (!half) return m;
+        add("", "");
+        if (op) add("Op", "/op" + list), add("Deop", "/deop" + list);
+        add("Voice", "/voice" + list), add("Devoice", "/devoice" + list);
+        add("Kick...", "?Kick " + many + " from " + b->name + "?" + kicks);
+        if (op) add("Kickban...", "?Kick and ban " + many + " from " + b->name + "?" + kbs);
+        return m;
+    }
+    add("Query", "/query " + nick), add("Whois", "/whois " + nick), add("Mention", nick + ": ");
+    add("", ""), add("CTCP Version", "/ctcp " + nick + " VERSION"), add("CTCP Ping", "/ctcp " + nick + " PING"), add("CTCP Time", "/ctcp " + nick + " TIME");
+    bool ign = false;
+    for (auto& e : split(opt("server." + s->name, "ignore"), ' ')) ign |= irc_lower(e) == irc_lower(nick + "!*@*");
+    add("", ""), add(ign ? "Unignore" : "Ignore", (ign ? "/unignore " : "/ignore ") + nick);
+    if (half) {
+        auto them = b->nicks.find(irc_lower(nick));
+        std::string their = them == b->nicks.end() ? "" : them->second.prefix;
+        add("", "");
+        if (op) add(their.find('@') != std::string::npos ? "Deop" : "Op", (their.find('@') != std::string::npos ? "/deop " : "/op ") + nick);
+        add(their.find('+') != std::string::npos ? "Devoice" : "Voice", (their.find('+') != std::string::npos ? "/devoice " : "/voice ") + nick);
+        add("Kick", "/kick " + nick), add("Kick with reason...", "/kick " + nick + " ");
+        if (op) add("Kickban", "/kickban " + nick), add("Ban 10 minutes", "/tempban " + nick + " 10");
+    }
+    if (s->umodes.find('o') != std::string::npos) add("", ""), add("Kill...", "/kill " + nick + " ");  // an IRC operator
+    return m;
+}
+std::vector<std::pair<std::string, std::string>> Core::tab_menu(Buffer* b) {
+    std::vector<std::pair<std::string, std::string>> m;
+    Server* s = b->srv;
+    if (b->type == BT::STATUS && !s) {  // the console tab: it never closes
+        m = {{"Clear", "/clear"}, {"", ""}, {"Servers", "/servers"}, {"Keys", "/keys"}};
+        if (lock_on()) m.push_back({"", ""}), m.push_back({"Lock", "/lock"});
+        return m;
+    }
+    std::string sec = s ? "server." + s->name : "";
+    if (b->type == BT::STATUS) {  // a network's tab
+        bool up = s->state != SS::DISCONNECTED, ac = on(sec, "autoconnect");
+        if (up) m.push_back({"Reconnect", "/reconnect"}), m.push_back({"Disconnect", "/disconnect"});
+        else m.push_back({"Connect", "/connect"});
+        m.push_back({b->collapsed ? "Show its channels" : "Hide its channels", "/fold"});
+        m.push_back({ac ? "Don't connect at startup" : "Connect at startup", ac ? "/autoconnect off" : "/autoconnect on"});
+        m.push_back({"", ""});
+        m.push_back({"Rename server...", "/server rename " + s->name + " "});
+        m.push_back({"Delete server...", "?Delete " + s->name + ": disconnect, close its tabs and remove it from the settings?\n/server del " + s->name});
+        return m;
+    }
+    if (b->type == BT::QUERY && !b->name.empty() && b->name[0] == '*') {  // the board's own tabs (*channels, *raw): no nick behind them
+        if (b->name == "*channels") m.push_back({"Refresh list", "/list"});
+        else m.push_back({"Clear", "/clear"});
+        m.push_back({"", ""}), m.push_back({"Close", "/close"});
+        return m;
+    }
+    if (b->type == BT::QUERY) {  // a private chat: the nick's menu (bar Query, Mention), then the tab's own
+        for (auto& it : nick_menu(b, b->name))
+            if (it.first != "Query" && it.first != "Mention" && !(m.empty() && it.first.empty())) m.push_back(it);
+        m.push_back({"", ""});
+        m.push_back({e2e_on(b) ? "Turn off E2E" : "Turn on E2E...", e2e_on(b) ? "/e2e off " + b->name : "/e2e " + b->name + " "});
+        m.push_back({"Clear", "/clear"}), m.push_back({"", ""}), m.push_back({"Close", "/close"});
+        return m;
+    }
+    if (b->type != BT::CHANNEL) return m;
+    bool in_aj = false;
+    for (auto& e : split(opt(sec, "autojoin").substr(0, opt(sec, "autojoin").find(' ')), ',')) in_aj |= !e.empty() && irc_lower(e) == irc_lower(b->name);
+    // one item, stepping off -> all -> smart -> off: the menu keeps its length
+    m.push_back(b->quiet == 's' ? std::make_pair("Quiet mode off", "/quiet off") : b->quiet ? std::make_pair("Quiet mode smart", "/quiet smart") : std::make_pair("Quiet mode on", "/quiet all"));
+    m.push_back({b->muted ? "Unmute channel" : "Mute channel", b->muted ? "/mute off" : "/mute on"});
+    m.push_back({"Clear", "/clear"});
+    m.push_back({e2e_on(b) ? "Turn off E2E" : "Turn on E2E...", e2e_on(b) ? "/e2e off " + b->name : "/e2e " + b->name + " "});
+    if (b->joined) m.push_back({"Ban list", "/bans"});
+    m.push_back({in_aj ? "Remove from autojoin" : "Add to autojoin", in_aj ? "/autojoin del" : "/autojoin add"});
+    m.push_back({"", ""});
+    m.push_back({"Close", b->joined ? "?Leave " + b->name + " and close its tab?\n/close" : "/close"});
+    return m;
+}
+
+// /statusbar: its items (up cpu mem temp lag) for s, each with the color of its level (cpu_levels, mem_levels; -1: none)
+std::vector<std::pair<std::string, Style>> Core::bar_items(Server* s) {
+    std::vector<std::pair<std::string, Style>> v;
+    for (auto& it : split(opt("general", "statusbar"), ' ')) {
+        std::string x;
+        if (it == "lag") { if (s) x = "lag " + (s->lag_ms < 1000 ? std::to_string(s->lag_ms) + "ms" : std::to_string(s->lag_ms / 1000) + "s"); }
+        else if (!it.empty() && bar_part) x = bar_part(it);  // cpu and mem end in \t and their percent
+        if (x.empty()) continue;
+        Style st;
+        if (size_t tab = x.find('\t'); tab != std::string::npos) {
+            int l[3], pct = atoi(x.c_str() + tab + 1);
+            bool mem = x.rfind("mem", 0) == 0;
+            if (sscanf(opt("general", mem ? "mem_levels" : "cpu_levels").c_str(), "%d %d %d", &l[0], &l[1], &l[2]) != 3) l[0] = mem ? 70 : 50, l[1] = mem ? 85 : 75, l[2] = mem ? 95 : 90;
+            int lv = pct >= l[2] ? 3 : pct >= l[1] ? 2 : pct >= l[0] ? 1 : 0;
+            static const char* K[] = {"", "status_warn", "status_high", "status_crit"};
+            static const RGB D[] = {-1, 0xe5e510, 0xff8700, 0xcd3131};  // a theme without them: yellow, orange, red
+            if (lv) st.fg = theme.el.count(K[lv]) ? theme.get(K[lv]).fg : D[lv], st.attr = theme.el.count(K[lv]) ? theme.get(K[lv]).attr : 0;
+            x.resize(tab);
+        }
+        v.push_back({x, st});
+    }
+    return v;
 }

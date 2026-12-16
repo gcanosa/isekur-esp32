@@ -388,14 +388,9 @@ std::string Tui::render() {
     static const char* STATE[] = {" disconnected", " connecting", " registering", ""};
     std::string l = now + "  " + (s ? s->nick + (s->umodes.empty() ? "" : " (+" + s->umodes + ")") + " on " + net_label(s) + STATE[(int)s->state] + (s->away ? "  [away]" : "") : "/help");
     if (b->type == BT::CHANNEL) l += "  " + b->name + (b->modes.empty() ? "" : " (+" + b->modes + ")");
-    std::vector<std::string> bar;  // /statusbar's items, at the right; cpu and mem end in \t and their percent (cpu_levels, mem_levels)
+    auto bar = c.bar_items(s);  // /statusbar's items, at the right, each with its level's color
     bool lag_item = false;
-    for (auto& it : split(c.opt("general", "statusbar"), ' '))
-        if (it == "lag") {
-            lag_item = true;
-            if (s) bar.push_back("lag " + (s->lag_ms < 1000 ? std::to_string(s->lag_ms) + "ms" : std::to_string(s->lag_ms / 1000) + "s"));
-        }
-        else if (!it.empty() && c.bar_part) if (std::string v = c.bar_part(it); !v.empty()) bar.push_back(v);
+    for (auto& it : split(c.opt("general", "statusbar"), ' ')) lag_item |= it == "lag";
     if (s && s->lag_ms > 1000 && !lag_item) l += "  lag " + std::to_string(s->lag_ms / 1000) + "s";
     if (!b->typing.empty()) {  // +typing
         std::string who;
@@ -406,24 +401,15 @@ std::string Tui::render() {
     for (size_t i = 0; i < c.bufs.size(); i++)
         if (c.bufs[i]->activity > 1) sx = put(sx + 2, h - 2, w, std::to_string(i + 1) + ":" + c.bufs[i]->name, over(T.get(c.bufs[i]->activity == 3 ? "tab_hilight" : "status_hi"), stat));
     std::string br;
-    for (auto& x : bar) br += (br.empty() ? "" : " · ") + x.substr(0, x.find('\t'));
+    for (auto& x : bar) br += (br.empty() ? "" : " \u00b7 ") + x.first;
     int bw = 0;
     for (size_t i = 0; i < br.size();) bw += cp_width(utf8_next(br, i));
     if (!br.empty() && bottom < 0 && w - bw - 1 > sx + 2) {
         int bx = w - bw - 1;
         for (size_t k = 0; k < bar.size(); k++) {
-            std::string x = bar[k], v = x.substr(0, x.find('\t'));
             Style st = stat;
-            if (size_t tab = x.find('\t'); tab != std::string::npos) {
-                int l[3] = {50, 75, 90}, pct = atoi(x.c_str() + tab + 1);
-                bool mem = x.rfind("mem", 0) == 0;
-                if (sscanf(c.opt("general", mem ? "mem_levels" : "cpu_levels").c_str(), "%d %d %d", &l[0], &l[1], &l[2]) != 3) l[0] = mem ? 70 : 50, l[1] = mem ? 85 : 75, l[2] = mem ? 95 : 90;
-                int lv = pct >= l[2] ? 3 : pct >= l[1] ? 2 : pct >= l[0] ? 1 : 0;
-                static const char* K[] = {"", "status_warn", "status_high", "status_crit"};
-                static const RGB D[] = {-1, 0xe5e510, 0xff8700, 0xcd3131};  // a theme without them: yellow, orange, red
-                if (lv) st.fg = T.el.count(K[lv]) ? T.get(K[lv]).fg : D[lv], st.attr |= T.el.count(K[lv]) ? T.get(K[lv]).attr : 0;
-            }
-            bx = put(put(bx, h - 2, w, k ? " · " : "", stat), h - 2, w, v, st);
+            if (bar[k].second.fg >= 0) st.fg = bar[k].second.fg, st.attr |= bar[k].second.attr;
+            bx = put(put(bx, h - 2, w, k ? " \u00b7 " : "", stat), h - 2, w, bar[k].first, st);
         }
     }
     if (bottom >= 0) put(std::max(sx + 2, w - 24), h - 2, w, "scrolled back · PgDn", over(T.get("status_hi"), stat));
