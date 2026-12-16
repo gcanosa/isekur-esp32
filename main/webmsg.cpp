@@ -58,14 +58,15 @@ std::string Core::web_theme() {
                     ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":" + json_str(opt("general", "timestamp_hover")) + ",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
                     ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
-    if (tinted()) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,1]", tint[0], tint[1], tint[2]);
+    bool wt = tinted() && opt("twilight", "where") != "terminal";
+    if (wt) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,%d]", tint[0], tint[1], tint[2], on("twilight", "media") ? 1 : 0);
     o += std::string(tj) + ",\"el\":{";
     RGB dbg = theme.get("default").bg, tbg = theme.get("tabbar").bg;
     if (dbg < 0) dbg = 0x0e0f17;  // the page's own
     auto el = [&](const std::string& k, Style s) {
-        if (tinted() && k == "default") { if (s.bg < 0) s.bg = dbg; if (s.fg < 0) s.fg = 0xd6d8e6; }  // a theme that leaves them to the page: warmed too
-        RGB on_tabs = shade({s.fg, tbg < 0 ? dbg : tbg, 0}, dbg).fg;
-        s = shade(s, dbg);
+        if (wt && k == "default") { if (s.bg < 0) s.bg = dbg; if (s.fg < 0) s.fg = 0xd6d8e6; }  // a theme that leaves them to the page: warmed too
+        RGB on_tabs = shade({s.fg, tbg < 0 ? dbg : tbg, 0}, dbg, true).fg;
+        s = shade(s, dbg, true);
         if (k == "tab_data" || k == "tab_msg" || k == "tab_hilight") s.fg = on_tabs;  // the page draws these on the tab list, not on their own background
         o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":{\"fg\":" + json_str(rgb_hex(s.fg)) + ",\"bg\":" + json_str(rgb_hex(s.bg)) + ",\"a\":" + num(s.attr) + "}";
     };
@@ -75,9 +76,9 @@ std::string Core::web_theme() {
     o += "},\"lay\":{";
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
     o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"nicks\":[";
-    for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg).fg));
+    for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg, true).fg));
     RGB self = on("general", "own_nick_color") && theme.self_nick >= 0 ? theme.self_nick : theme.get("msg_self").fg;  // own_nick_color: a color no other nick has
-    o += "],\"self\":" + json_str(rgb_hex(shade({self, -1, 0}, dbg).fg)) + ",\"themes\":[";
+    o += "],\"self\":" + json_str(rgb_hex(shade({self, -1, 0}, dbg, true).fg)) + ",\"themes\":[";
     for (auto& n : theme_names()) o += std::string(o.back() == '[' ? "" : ",") + json_str(n);
     return o + "]}";
 }

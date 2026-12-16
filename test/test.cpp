@@ -212,6 +212,10 @@ int main(int, char** argv) {
     for (const char* x : {"", "<title>", "<title></title>", "<meta", "<meta name=", "<meta name=\"", "<title>&#;&#x;&;&</title>", "<meta content"}) pg.body = x, c.fetched(pg);
     pg.id = 999999, c.fetched(pg), pg.buf = 999, c.fetched(pg);
     c.select(b), t.resize(100, 30), assert(has(t.render(), "a.example · A & B > C"));
+    c.exec(c.home, "/set preview.enabled on"), c.exec(c.home, "/set preview.ignore a.example"), jobs.clear();  // ignore: a domain and its sub-domains
+    feed(":r!u@h PRIVMSG #auto :https://x.a.example/q https://z.example/\r\n"), assert(jobs.size() == 1 && jobs[0].url == "https://z.example/");
+    c.exec(c.home, "/set preview.links off"), jobs.clear(), feed(":r!u@h PRIVMSG #auto :https://z.example/\r\n"), assert(jobs.empty());
+    c.exec(c.home, "/set preview.links on"), c.cfg["preview"].erase("ignore");
     c.exec(c.home, "/set preview.enabled off");
 
     // twilight: Berlin, 21 June 2026: the sun sets at 21:33 and rises at 4:43 (CEST)
@@ -1059,7 +1063,7 @@ int main(int, char** argv) {
         web.clear(), c.web_input("{\"t\":\"unlock\",\"pass\":\"hunter22\"}"), assert(!c.locked && has(all(web), "\"on\":false") && has(all(web), "\"t\":\"active\""));
         {
             Tui lt(c);
-            lt.resize(80, 24), c.set_lock(true);
+            c.cfg["screensaver"]["on_lock"] = "off", lt.resize(80, 24), c.set_lock(true);
             std::string o = lt.render();  // the box is still dropping in: nothing of the session shows, whatever it is
             assert(!has(o, "hi there"));
             clock += 1000, o = lt.render();

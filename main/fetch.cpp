@@ -77,10 +77,12 @@ static bool post(Upload& u, const std::string& host) {
                                                               {"catbox", "https://catbox.moe/user/api.php", "fileToUpload"}, {"uguu", "https://uguu.se/upload", "files[]"}};
     const Svc* s = nullptr;
     for (auto& x : S) if (host == x.name) s = &x;
+    Svc own = {"", host.c_str(), u.field.empty() ? "file" : u.field.c_str()};  // your own address: a form post of the file in that field
+    if (!s && host.rfind("https://", 0) == 0) s = &own;
     if (!s) return false;
     std::string bd = "----isekur" + std::to_string(esp_random()), head, tail = "\r\n--" + bd + "--\r\n";
     auto field = [&](const char* k, const std::string& v) { head += "--" + bd + "\r\nContent-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" + v + "\r\n"; };
-    if (host != "uguu") field("reqtype", "fileupload");
+    if (host != "uguu" && s != &own) field("reqtype", "fileupload");
     if (host == "litterbox") field("time", u.expire);
     head += "--" + bd + "\r\nContent-Disposition: form-data; name=\"" + s->field + "\"; filename=\"" + u.name + "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
     esp_http_client_config_t c = {};

@@ -1140,9 +1140,10 @@ std::string Core::lock_try(const std::string& pass, const std::string& then) {  
 std::string Core::lock_json() const {
     return std::string("{\"t\":\"lock\",\"on\":") + (locked ? "true" : "false") + ",\"bio\":false,\"msg\":" + json_str(lock_msg) + ",\"peek\":30}";
 }
-void Core::set_lock(bool on) {
+void Core::set_lock(bool on, bool saver) {
     locked = on, lock_msg.clear(), ver++;
     if (on) lock_anim = 'l', lock_anim_at = now_ms ? now_ms() : 0;
+    if (on && saver && this->saver.empty() && this->on("screensaver", "enabled") && this->on("screensaver", "on_lock")) saver_start(opt("screensaver", "saver"));
     if (!cast) return;
     cast(lock_json());
     if (!on) for (auto& j : web_snapshot()) cast(j);  // every page gets the session again

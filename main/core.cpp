@@ -207,7 +207,16 @@ const std::vector<Key> KEYS = {
     {"autoaway", "idle", "0", nullptr, false, "Away by itself when nobody is attached", "minutes without a key; 0: only when nothing is attached"},
     {"autoaway", "grace", "30", nullptr, false, "Away by itself when nobody is attached", "seconds with nothing attached before going away"},
     {"autoaway", "message", "Not here right now", nullptr, false, "Away by itself when nobody is attached", "the away message"},
+    {"autoaway", "mouse", "off", ONOFF, false, "Away by itself when nobody is attached", "moving the mouse counts too, not only typing, clicking and scrolling"},
+    {"autoaway", "announce_away", "off", ONOFF, false, "Away by itself when nobody is attached", "say \"/me is away: <message>\" in your channels (many dislike it)"},
+    {"autoaway", "announce_back", "off", ONOFF, false, "Away by itself when nobody is attached", "say \"/me is back\" in your channels when you return"},
     {"preview", "enabled", "off", ONOFF, false, "A card under links"},
+    {"preview", "links", "on", ONOFF, false, "A card under links", "a card with the page's title, description and picture"},
+    {"preview", "images", "on", ONOFF, false, "A card under links", "pictures: image links and the cards' pictures (your browser loads them from their site)"},
+    {"preview", "media", "on", ONOFF, false, "A card under links", "a player for audio and video links (nothing loads until you press play)"},
+    {"preview", "max", "3", nullptr, false, "A card under links", "previews per message at most"},
+    {"preview", "terminal", "on", ONOFF, false, "A card under links", "show the link cards in the terminal too, as text"},
+    {"preview", "ignore", "", nullptr, false, "A card under links", "domains never previewed, separated by spaces (their sub-domains too)"},
     {"eventshidemgr", "enabled", "off", ONOFF, false, "Fold runs of joins and parts into one row"},
     {"eventshidemgr", "names", "off", ONOFF, false, "Fold runs of joins and parts into one row", "name who is in the row: 3 joined (a, b, +1)"},
     {"eventshidemgr", "joins", "on", ONOFF, false, "Fold runs of joins and parts into one row", "fold joins"},
@@ -217,10 +226,12 @@ const std::vector<Key> KEYS = {
     {"eventshidemgr", "modes", "off", ONOFF, false, "Fold runs of joins and parts into one row", "fold channel mode changes"},
     {"eventshidemgr", "kicks", "off", ONOFF, false, "Fold runs of joins and parts into one row", "fold kicks"},
     {"eventshidemgr", "topics", "off", ONOFF, false, "Fold runs of joins and parts into one row", "fold topic changes"},
+    {"eventshidemgr", "quiet", "hide", "hide fold", false, "Fold runs of joins and parts into one row", "in a /quiet tab: hide shows nothing, as /quiet always did; fold keeps the summary rows there"},
     {"dropzone", "enabled", "off", ONOFF, false, "Files dropped on the webchat to a file host"},
-    {"dropzone", "service", "litterbox uguu", nullptr, false, "Files dropped on the webchat to a file host", "hosts in order, the next if one says no: litterbox, uguu, catbox"},
+    {"dropzone", "service", "litterbox uguu", nullptr, false, "Files dropped on the webchat to a file host", "hosts in order, the next if one says no: litterbox, uguu, catbox, or an https:// address of your own"},
     {"dropzone", "expire", "72h", "1h 12h 24h 72h", false, "Files dropped on the webchat to a file host", "litterbox: how long the link lasts"},
     {"dropzone", "action", "show", "show send", false, "Files dropped on the webchat to a file host", "show: the link only in your tab, to copy; send: said in the tab at once"},
+    {"dropzone", "field", "file", nullptr, false, "Files dropped on the webchat to a file host", "your own address (an https:// one in service): the name of the form field the file goes in"},
     {"autosort", "enabled", "off", ONOFF, false, "Tabs in order"},
     {"awaylog", "enabled", "off", ONOFF, false, "Highlights and PMs kept while away"},
     {"awaylog", "show", "10", nullptr, false, "Highlights and PMs kept while away", "lines in the summary when you're back (the rest: /awaylog)"},
@@ -252,6 +263,8 @@ const std::vector<Key> KEYS = {
     {"screensaver", "enabled", "off", ONOFF, false, "After a while without anyone"},
     {"screensaver", "idle", "10", nullptr, false, "After a while without anyone", "minutes without a key or the mouse; 0: only /screensaver"},
     {"screensaver", "saver", "random", "random matrix particles stars", false, "After a while without anyone", "which one"},
+    {"screensaver", "lock", "off", ONOFF, false, "After a while without anyone", "waking asks for the lock password (the one /lock sets)"},
+    {"screensaver", "on_lock", "on", ONOFF, false, "After a while without anyone", "locking the board (/lock, lock_idle) starts one behind the password box"},
     {"twilight", "enabled", "off", ONOFF, false, "Warmer colors at night"},
     {"twilight", "mode", "sun", "sun schedule always", false, "Warmer colors at night", "sun: sunset to sunrise at location; schedule: start to end"},
     {"twilight", "location", "", nullptr, false, "Warmer colors at night", "latitude,longitude as 52.52,13.40; worked out on the board"},
@@ -259,6 +272,12 @@ const std::vector<Key> KEYS = {
     {"twilight", "end", "07:00", nullptr, false, "Warmer colors at night", "schedule: night ends"},
     {"twilight", "night", "3400", nullptr, false, "Warmer colors at night", "kelvin at night: 1000 very warm .. 6500 none"},
     {"twilight", "dim", "0", nullptr, false, "Warmer colors at night", "percent darker at night, 0..60"},
+    {"twilight", "utc_offset", "", nullptr, false, "Warmer colors at night", "hours from UTC where you are (-3, 5.5) for schedule; empty: general.timezone"},
+    {"twilight", "day", "6500", nullptr, false, "Warmer colors at night", "color temperature by day, in kelvin: 6500 leaves the colors alone"},
+    {"twilight", "ramp", "60", nullptr, false, "Warmer colors at night", "minutes the change takes around sunset and sunrise (the middle is the sunset); 0: at once"},
+    {"twilight", "fade", "60", nullptr, false, "Warmer colors at night", "seconds that switching it on or off or a change takes: never a jump (0 to 600)"},
+    {"twilight", "where", "both", "both terminal web", false, "Warmer colors at night", "which screens are tinted"},
+    {"twilight", "media", "on", ONOFF, false, "Warmer colors at night", "tint the webchat's pictures and videos too; off to see a picture's real colors"},
     {"update", "url", "", nullptr, false, "Updates", "where /update gets the firmware: a release's isekur-esp32-n16r8.bin (its .sha256 beside it)"},
     {"sysinfo", "parts", "host os cpu load uptime memory flash sd wifi temp", nullptr, false, "/sysinfo", "what it shows, in this order"},
     {"sysinfo", "separator", " | ", nullptr, false, "/sysinfo", "between the parts; in quotes to keep spaces: \" / \""},
@@ -533,7 +552,7 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
         l.typed_at = now_ms(), typing_until = std::max(typing_until, l.typed_at + 2100);
     if (!self && !hist_into && !b->muted && (l.hilight || (talk && b->type == BT::QUERY))) bells++;  // bell_notifications
     l.msgid = cur_msgid;
-    if (b->quiet && !self && (k == LK::JOIN || k == LK::PART || k == LK::QUIT || k == LK::NICK || k == LK::MODE || k == LK::HOST)) {
+    if (b->quiet && !self && !(on("eventshidemgr", "enabled") && opt("eventshidemgr", "quiet") == "fold") && (k == LK::JOIN || k == LK::PART || k == LK::QUIT || k == LK::NICK || k == LK::MODE || k == LK::HOST)) {
         auto it = b->nicks.find(irc_lower(nick));
         if (b->quiet == 'a' || it == b->nicks.end() || time(nullptr) - it->second.spoke > 300) return;  // ponytail: a quit is printed after the nick left the list, so smart hides those
     }
@@ -1670,7 +1689,7 @@ std::string Core::value_err(const std::string& sec, const std::string& k, const 
     if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return k + " is one of: " + i->choices;
     if (k == "port" && !v.empty() && !number(v, 1, 65535)) return "The port is 1 to 65535";
     if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return "scrollback is 50 to 1000 lines";
-    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"general", "web_tree_width", 120, 600}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}, {"general", "lock_idle", 0, 1440}};
+    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"twilight", "day", 1000, 6500}, {"twilight", "ramp", 0, 240}, {"twilight", "fade", 0, 600}, {"preview", "max", 0, 10}, {"general", "web_tree_width", 120, 600}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}, {"general", "lock_idle", 0, 1440}};
     for (auto& r : RANGE) if (sec == r.sec && k == r.key && !v.empty() && !number(v, r.lo, r.hi)) return k + " is " + std::to_string(r.lo) + " to " + std::to_string(r.hi);
     if ((k == "cpu_levels" || k == "mem_levels") && !v.empty()) {
         int l[3], n = 0;
@@ -1683,7 +1702,7 @@ std::string Core::value_err(const std::string& sec, const std::string& k, const 
     if (sec == "general" && k == "log" && v == "on" && log_dir.empty()) return "No SD card: logs go only to one" + std::string(opt("sd", "pins").empty() ? ". Its pins first: /set sd.pins clk,mosi,miso,cs" : "");
     if (sec == "wifi" && k == "ap_password" && !v.empty() && (v.size() < 8 || v.size() > 63)) return "8 to 63 characters, or empty for an open network";
     if (sec == "dropzone" && k == "service" && !v.empty())
-        for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox") return "service is one or more of: litterbox uguu catbox";
+        for (auto& x : split(v, ' ')) if (!x.empty() && x != "litterbox" && x != "uguu" && x != "catbox" && x.rfind("https://", 0)) return "service is one or more of: litterbox uguu catbox, or your own https:// address";
     if (k == "port" && (sec == "web" || sec == "ssh" || sec == "bnc")) {
         if (!number(v, 1, 65535)) return "A port is 1 to 65535";
         for (const char* o : {"web", "ssh", "bnc"}) if (sec != o && v == opt(o, "port")) return std::string("That is ") + o + "'s port: each needs its own";

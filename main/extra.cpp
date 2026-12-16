@@ -11,7 +11,10 @@ bool Core::attached() const { return screens || cast; }
 void Core::poke(bool move) {  // someone is here: a key (or only the mouse)
     moved_at = now_ms();
     if (!move) key_at = moved_at;
-    if (!saver.empty()) saver.clear(), ver++, cast ? cast("{\"t\":\"ss\",\"on\":false}") : void();
+    if (!saver.empty()) {
+        saver.clear(), ver++, cast ? cast("{\"t\":\"ss\",\"on\":false}") : void();
+        if (!locked && on("screensaver", "lock") && lock_on()) set_lock(true, false);  // waking asks for the password
+    }
 }
 
 // ---- autoaway: away with nobody attached, or after `idle` minutes without a key; back when you are ----
@@ -19,11 +22,15 @@ static void autoaway(Core& c) {
     long long now = c.now_ms();
     if (c.attached()) c.gone_at = now;
     long idle = atol(c.opt("autoaway", "idle").c_str()) * 60000, limit = idle ? idle : atol(c.opt("autoaway", "grace").c_str()) * 1000;
-    bool want = c.on("autoaway", "enabled") && ((!c.attached() && now - c.gone_at >= limit) || (idle && now - c.key_at >= idle));
+    bool want = c.on("autoaway", "enabled") && ((!c.attached() && now - c.gone_at >= limit) || (idle && now - (c.on("autoaway", "mouse") ? c.moved_at : c.key_at) >= idle));
     for (auto& s : c.servers) {
         if (s->state != SS::CONNECTED) continue;
-        if (want && !s->away && !s->auto_away) s->auto_away = true, c.send(s.get(), "AWAY :" + c.opt("autoaway", "message"));
-        else if (!want && s->auto_away) s->auto_away = false, c.send(s.get(), "AWAY");
+        auto announce = [&](const char* key, const std::string& text) {  // "/me is away" in the channels
+            if (c.on("autoaway", key))
+                for (auto& b : c.bufs) if (b->srv == s.get() && b->type == BT::CHANNEL && b->joined) c.say(b.get(), text, LK::ACTION);
+        };
+        if (want && !s->away && !s->auto_away) s->auto_away = true, c.send(s.get(), "AWAY :" + c.opt("autoaway", "message")), announce("announce_away", "is away: " + c.opt("autoaway", "message"));
+        else if (!want && s->auto_away) s->auto_away = false, c.send(s.get(), "AWAY"), announce("announce_back", "is back");
     }
 }
 
@@ -50,14 +57,21 @@ double Core::night(time_t t) const {  // 0 day .. 1 night, changing over about a
     std::string mode = opt("twilight", "mode");
     if (mode == "always") return 1;
     double lat, lon;
-    if (mode == "sun" && parse_place(opt("twilight", "location"), lat, lon)) return smooth((4 - sun_altitude(t, lat, lon)) / 9.66);  // the middle: sunset, -0.83
+    double ramp = std::clamp(atof(opt("twilight", "ramp").c_str()), 0.0, 240.0), half = ramp / 2;  // minutes of change around the middle
+    if (mode == "sun" && parse_place(opt("twilight", "location"), lat, lon)) {
+        double alt = sun_altitude(t, lat, lon);
+        return ramp == 0 ? alt < -0.83 : smooth((4 - alt) / (9.66 * ramp / 60));  // the middle: sunset, -0.83
+    }
     tm l;
-    localtime_r(&t, &l);
+    if (std::string o = opt("twilight", "utc_offset"); !o.empty()) {  // hours from UTC, where you are
+        time_t u = t + (time_t)(atof(o.c_str()) * 3600);
+        gmtime_r(&u, &l);
+    } else localtime_r(&t, &l);
     double now = l.tm_hour * 60 + l.tm_min, a = parse_hhmm(opt("twilight", "start")), b = parse_hhmm(opt("twilight", "end"));
     auto off = [](double x) { return x - 1440 * std::floor(x / 1440 + 0.5); };  // -720..720
     double in = off(now - a), out = off(now - b);
-    if (std::abs(in) < 30 && std::abs(in) <= std::abs(out)) return smooth((in + 30) / 60);
-    if (std::abs(out) < 30) return 1 - smooth((out + 30) / 60);
+    if (half > 0 && std::abs(in) < half && std::abs(in) <= std::abs(out)) return smooth((in + half) / ramp);
+    if (half > 0 && std::abs(out) < half) return 1 - smooth((out + half) / ramp);
     return a < b ? now >= a && now < b : now >= a || now < b;
 }
 static void kelvin(double K, double dim, float* out) {  // Tanner Helland's fit of a black body; 6500: no change
@@ -74,13 +88,13 @@ static void kelvin(double K, double dim, float* out) {  // Tanner Helland's fit 
 static void twilight(Core& c) {  // once a second
     long long now = c.now_ms();
     double n = !c.on("twilight", "enabled") || now < c.tw_off ? 0 : c.night(time(nullptr));
-    double dim = std::clamp(atof(c.opt("twilight", "dim").c_str()), 0.0, 60.0) / 100, K = 6500 + (atof(c.opt("twilight", "night").c_str()) - 6500) * n;
+    double day = std::clamp(atof(c.opt("twilight", "day").c_str()), 1000.0, 6500.0), dim = std::clamp(atof(c.opt("twilight", "dim").c_str()), 0.0, 60.0) / 100, K = day + (atof(c.opt("twilight", "night").c_str()) - day) * n;
     if (c.tw_hold) K = c.tw_hold, n = 1;
     bool preview = now < c.tw_preview + 8000;
     if (now < c.tw_preview) K = atof(c.opt("twilight", "night").c_str()), n = 1;
     float to[3];
     kelvin(K, dim * n, to);
-    float far = 0, step = preview ? 0.15f : 0.02f;  // about 20 s for a whole change: never a jump in a dark room
+    float far = 0, step = preview ? 0.15f : (float)std::clamp(1 / std::max(1.0, atof(c.opt("twilight", "fade").c_str())), 0.002, 1.0);  // fade seconds for a whole change: never a jump in a dark room
     for (int i = 0; i < 3; i++) far = std::max(far, std::abs(to[i] - c.tint[i]));
     if (far < (c.tw_moving ? 0.0005f : 0.012f)) { c.tw_moving = false; return; }
     c.tw_moving = true;
@@ -89,8 +103,8 @@ static void twilight(Core& c) {  // once a second
     if (c.cast) c.cast(c.web_theme());
 }
 bool Core::tinted() const { return tint[0] < 0.995f || tint[1] < 0.995f || tint[2] < 0.995f; }
-Style Core::shade(Style s, RGB under) const {
-    if (!tinted()) return s;
+Style Core::shade(Style s, RGB under, bool web) const {
+    if (!tinted() || opt("twilight", "where") == (web ? "terminal" : "web")) return s;  // where: which screens are tinted
     auto mul = [&](RGB v) { return v < 0 ? v : (int)lround((v >> 16 & 255) * tint[0]) << 16 | (int)lround((v >> 8 & 255) * tint[1]) << 8 | (int)lround((v & 255) * tint[2]); };
     auto ratio = [](RGB a, RGB b) {
         auto lum = [](RGB v) { double o = 0; int sh = 16; for (double w : {0.2126, 0.7152, 0.0722}) { double x = (v >> sh & 255) / 255.0; o += w * (x <= 0.03928 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)), sh -= 8; } return o + 0.05; };
@@ -289,14 +303,20 @@ static std::string attr(const std::string& tag, const std::string& low, const ch
 }
 
 void Core::preview(Buffer* b, Line& l) {  // before the line goes to the screens
-    int n = 0;
+    int n = 0, max = std::clamp(atoi(opt("preview", "max").c_str()), 0, 10);
+    std::vector<std::string> skip = split(lower(opt("preview", "ignore")), ' ');
     for (auto& u : links(l.text)) {
-        if (n++ >= 3) break;  // a message
-        std::string path = lower(u.substr(0, u.find_first_of("?#"))), x;
+        if (n++ >= max) break;  // a message
+        std::string h = url_host(u), path = lower(u.substr(0, u.find_first_of("?#"))), x;
+        bool ign = false;  // a domain of the ignore list, or a sub-domain of one
+        for (auto& d : skip) ign |= !d.empty() && (h == d || (h.size() > d.size() && h.compare(h.size() - d.size() - 1, d.size() + 1, "." + d) == 0));
+        if (ign) continue;
         if (size_t s = path.rfind('/'), d = path.rfind('.'); s > 7 && d != std::string::npos && d > s) x = " " + path.substr(d + 1) + " ";
         const char* k = x.empty() ? "" : strstr(" png jpg jpeg gif webp avif bmp svg ", x.c_str()) ? "image" : strstr(" mp3 ogg oga opus wav m4a aac flac ", x.c_str()) ? "audio" : strstr(" mp4 webm m4v ogv mov ", x.c_str()) ? "video" : "";
+        if (*k && !on("preview", k[0] == 'i' ? "images" : "media")) continue;
         if (*k) { l.em += std::string(l.em.empty() ? "" : ",") + "{\"type\":\"" + k + "\",\"url\":" + json_str(u) + "}"; continue; }
-        std::string h = url_host(u), ask = u;
+        if (!on("preview", "links")) continue;
+        std::string ask = u;
         if (h == "youtu.be" || h == "youtube.com" || (h.size() > 12 && h.compare(h.size() - 12, 12, ".youtube.com") == 0)) {  // its page is huge, this says the same
             ask = "https://www.youtube.com/oembed?format=json&url=";
             char e[4];
@@ -312,8 +332,10 @@ void Core::fetched(const Fetch& f) {
     if (b) for (auto it = b->lines.rbegin(); it != b->lines.rend() && !l; ++it) if (it->id == f.id) l = &*it;
     if (!l) return;  // gone meanwhile
     std::string title, desc, site, image, em;
-    if (starts(f.type, "image/") || starts(f.type, "audio/") || starts(f.type, "video/")) em = "{\"type\":\"" + f.type.substr(0, 5) + "\",\"url\":" + json_str(f.show) + "}";
-    else {
+    if (starts(f.type, "image/") || starts(f.type, "audio/") || starts(f.type, "video/")) {
+        if (!on("preview", starts(f.type, "image/") ? "images" : "media")) return;
+        em = "{\"type\":\"" + f.type.substr(0, 5) + "\",\"url\":" + json_str(f.show) + "}";
+    } else {
         if (f.type == "application/json") {
             auto j = json_flat(f.body);
             title = j["title"], desc = j["author_name"], site = j["provider_name"], image = j["thumbnail_url"];
@@ -334,7 +356,7 @@ void Core::fetched(const Fetch& f) {
                 if (size_t s = low.find('>', t), e = low.find("</title", t); e != std::string::npos && s < e) title = f.body.substr(s + 1, e - s - 1);
             desc = any({"og:description", "twitter:description", "description"}), site = any({"og:site_name"}), image = any({"og:image:secure_url", "og:image", "twitter:image"});
         }
-        title = tidy(title, 160), desc = tidy(desc, 240), site = tidy(site, 60), image = url_join(f.url, tidy(image, 2000));
+        title = tidy(title, 160), desc = tidy(desc, 240), site = tidy(site, 60), image = on("preview", "images") ? url_join(f.url, tidy(image, 2000)) : "";
         if (title.empty()) return;
         if (site.empty()) site = url_host(f.show), site = starts(site, "www.") ? site.substr(4) : site;
         if (desc == title) desc.clear();
@@ -342,7 +364,7 @@ void Core::fetched(const Fetch& f) {
         if (!desc.empty()) em += ",\"desc\":" + json_str(desc);
         if (!image.empty()) em += ",\"image\":" + json_str(image);
         em += "}";
-        l->cards.push_back(site + " · " + title + (desc.empty() ? "" : " — " + desc));
+        if (on("preview", "terminal")) l->cards.push_back(site + " · " + title + (desc.empty() ? "" : " — " + desc));
     }
     l->em += (l->em.empty() ? "" : ",") + em, ver++;
     if (cast) cast("{\"t\":\"embed\",\"buf\":" + std::to_string(b->id) + ",\"id\":" + std::to_string(l->id) + ",\"em\":[" + l->em + "]}");
@@ -542,7 +564,7 @@ void Core::drop_take(int buf, const std::string& name, std::string&& data) {
     char kb[32];
     snprintf(kb, sizeof kb, "%.1f KB", data.size() / 1024.0);
     print(b, LK::INFO, "Sending " + n + " (" + kb + ") to " + split(opt("dropzone", "service"), ' ')[0] + "...");
-    upload({buf, n, std::move(data), opt("dropzone", "service"), opt("dropzone", "expire")});
+    upload({buf, n, std::move(data), opt("dropzone", "service"), opt("dropzone", "expire"), opt("dropzone", "field")});
 }
 void Core::uploaded(const Upload& u) {
     uploading = false;

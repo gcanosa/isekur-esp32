@@ -233,7 +233,7 @@ struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket
     size_t out_bytes = 0;
 };
 struct WifiNet { std::string ssid; int rssi = 0; bool open = false; };
-struct Upload { int buf = 0; std::string name, data, services, expire; std::string url = {}, err = {}, host = {}; };  // dropzone: a file to a host; url or err come back
+struct Upload { int buf = 0; std::string name, data, services, expire, field; std::string url = {}, err = {}, host = {}; };  // dropzone: a file to a host; url or err come back
 bool scrypt(const std::string& pass, const std::string& salt, uint32_t N, uint32_t r, uint32_t p, std::string& out, size_t len);  // e2e.cpp
 std::string e2e_key(const std::string& pass, const std::string& salt);
 std::string e2e_seal(const std::string& key, const std::string& plain, const std::string& aad);
@@ -282,7 +282,7 @@ struct Core {
     long long lock_wait = 0;
     std::function<bool(const std::string& pass, const std::string& hash)> check_pw;  // the board's; unset: pbkdf2_sha256 here
     bool lock_on() const;
-    void set_lock(bool on);
+    void set_lock(bool on, bool saver = true);  // saver: screensaver.on_lock starts one behind the box
     void unlock(const std::string& pass);
     std::string lock_try(const std::string& pass, const std::string& then);  // "" right, else the line to show
     std::string lock_json() const;
@@ -385,7 +385,7 @@ struct Core {
     bool saver_start(std::string kind);
     double night(time_t t) const;
     bool tinted() const;
-    Style shade(Style s, RGB under) const;              // s under the tint; under: what is behind a style without a background
+    Style shade(Style s, RGB under, bool web = false) const;              // s under the tint; under: what is behind a style without a background
     std::string twilight_cmd(std::string args);
     void preview(Buffer* b, Line& l);
     void fetched(const Fetch& f);
