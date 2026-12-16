@@ -137,6 +137,7 @@ struct Server {
     struct BanList { std::string chan, err; char mode = 'b'; std::vector<BanEntry> v; bool loading = false; time_t at = 0; };
     BanList bl;  // the list the webchat's ban window asked for last
     std::string whois;  // irc_lower(nick) between its 311 and 318: the lines get a frame
+    std::set<std::string> who_auto;  // channels whose WHO (after our join) is coming: its replies aren't shown
     int ctcp_buf = 0;   // the tab the last /ctcp was typed in: its replies show there
     std::string self_ctcp;  // the last CTCP we got from ourselves, and when: its second copy is dropped
     long long self_ctcp_at = 0;
@@ -375,7 +376,8 @@ struct Core {
     void ban_list(Buffer* b, char mode);
     void ban_edit(Buffer* b, char mode, bool add, const std::string& mask);
     bool ban_reply(Server* s, const Msg& m);
-    bool whois_reply(Server* s, const Msg& m, Buffer* to);  // /whois framed, as iSekur shows it
+    bool whois_reply(Server* s, const Msg& m, Buffer* to);
+    void names_table(Buffer* to, Buffer* c);  // /names and the join's list, as iSekur's table  // /whois framed, as iSekur shows it
     std::string web_bans(Buffer* b);
     std::vector<std::pair<std::string, Style>> bar_items(Server* s);  // /statusbar's, for the console and the webchat
     std::vector<std::pair<std::string, std::string>> nick_menu(Buffer* b, const std::string& nick);  // the webchat's right clicks (webmsg.cpp)

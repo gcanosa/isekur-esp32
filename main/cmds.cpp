@@ -344,7 +344,10 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         std::string where = all || !s ? "general" : sec, m = word(args);
         if (m.empty()) {
             std::string g = opt("general", "ignore"), n = s ? opt(sec, "ignore") : "";
-            return info(g.empty() && n.empty() ? "Nobody is ignored. /ignore nick (this network), /ignore -w nick (all)" : "Ignored" + (n.empty() ? "" : " on " + s->name + ": " + n) + (g.empty() ? "" : (n.empty() ? "" : ";") + std::string(" everywhere: ") + g));
+            std::string on = all || !s ? std::string("every network") : s->name, l = all || !s ? g : n;  // as iSekur
+            info(l.empty() ? "Ignore list on " + on + " is empty" : "Ignoring on " + on + ": " + l);
+            if (!all && s && !g.empty()) info("On every network too: " + g);
+            return true;
         }
         m = mask_of(m);
         if (cmd == "unignore") {
@@ -353,27 +356,28 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
             cfg["general"]["ignore"] = edit_words(opt("general", "ignore"), m, false);
             if (s) cfg[sec]["ignore"] = edit_words(opt(sec, "ignore"), m, false);
             save = true;
-            return info("No longer ignoring " + m);
+            return info("No longer ignoring " + m + (all || !s ? " on every network" : " on " + s->name) + " (saved)");
         }
         cfg[where]["ignore"] = edit_words(opt(where, "ignore"), m, true), save = true;
-        return info("Ignoring " + m + (where == "general" ? " on every network" : " on " + s->name) + ": messages, notices and CTCPs. /unignore " + m + " ends it");
+        return info("Ignoring " + m + (where == "general" ? " on every network" : " on " + s->name) + " (saved)");
     }
     if (cmd == "hilight") {
         std::string op = word(args), w = word(args), l = opt(sec, "hilight_words");
-        if (op.empty()) return info(l.empty() ? "No hilight words on " + s->name + " besides your nick: /hilight add word" : "Hilight words on " + s->name + ": " + l);
+        if (op.empty()) return info(l.empty() ? "Highlighting only your nick on " + s->name + " (/hilight add word)" : "Highlighting on " + s->name + " your nick and: " + l);
         if ((op != "add" && op != "del") || w.empty()) return err("Usage: /hilight [add|del] word");
         put("hilight_words", edit_words(l, w, op == "add"));
-        return info(op == "add" ? "Lines with " + w + " light up now" : w + " no longer lights up");
+        return info((op == "add" ? "Highlighting " : "No longer highlighting ") + w + " on " + s->name + " (saved)");
     }
     if (cmd == "notify") {
         std::string op = word(args), l = opt(sec, "notify");
         if (op.empty()) {
-            if (l.empty()) return info("Nobody on the notify list: /notify add nick");
+            if (l.empty()) return info("Nobody on /notify for " + s->name + ": /notify add nick");
             std::string up, down;
             for (auto& n : split(l, ' ')) if (!n.empty()) (s->online.count(irc_lower(n)) ? up : down) += " " + n;
-            return info("Online:" + (up.empty() ? std::string(" nobody") : up) + "; offline:" + (down.empty() ? std::string(" nobody") : down));
+            return info("/notify on " + s->name + (s->state != SS::CONNECTED ? " (not connected):" + up + down : ": online" + (up.empty() ? std::string(" none") : up) + " \u00b7 offline" + (down.empty() ? std::string(" none") : down)));
         }
         if ((op != "add" && op != "del") || trim(args).empty()) return err("Usage: /notify [add|del] nick [nick...]");
+        std::string was = args;  // the nicks, for what is said after
         for (std::string n = word(args); !n.empty(); n = word(args)) {
             l = edit_words(l, n, op == "add");
             if (op == "del") s->online.erase(irc_lower(n));
@@ -381,7 +385,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         }
         if (split(l, ' ').size() > 100) return err("At most 100 nicks");
         put("notify", l), s->ison_at = 0;
-        return info(op == "add" ? "Watching: " + l : "Notify list: " + (l.empty() ? std::string("empty") : l));
+        return info((op == "add" ? "Watching " : "No longer watching ") + trim(was) + " on " + s->name + " (saved)");
     }
     if (cmd == "alias") {
         std::string n = irc_lower(word(args));
@@ -420,7 +424,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         for (auto& c : what) c = (char)toupper((unsigned char)c);
         if (what == "PING" && args.empty()) args = std::to_string(now_ms());
         send(s, "PRIVMSG " + to + " :\1" + what + (args.empty() ? "" : " " + args) + "\1"), s->ctcp_buf = b->id;  // the reply shows here
-        return info("CTCP " + what + " to " + to);
+        return info("CTCP " + what + " sent to " + to);
     }
     if (cmd == "cycle") return send(s, "PART " + b->name), send(s, "JOIN " + b->name + (b->key.empty() ? "" : " " + b->key)), true;
     if (cmd == "setname") {
@@ -440,7 +444,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
                     hits.push_back((all ? bp->name + " " : "") + fmt_time(l.ts, "%H:%M") + " " + (l.nick.empty() ? "" : "<" + l.nick + "> ") + l.text);
         }
         no_log = true;  // results are shown, never written to the log
-        info(std::to_string(hits.size()) + " lines with \"" + q + "\"" + (hits.size() > 50 ? ", the last 50:" : hits.empty() ? "" : ":"));
+        info("--- " + std::to_string(hits.size()) + (hits.size() == 1 ? " match" : " matches") + " for \"" + q + "\"" + (hits.size() > 50 ? ", the last 50" : "") + " ---");
         for (size_t i = hits.size() > 50 ? hits.size() - 50 : 0; i < hits.size(); i++) info("  " + hits[i]);
         no_log = false;
         return true;
@@ -449,12 +453,12 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         if (!s || b->type == BT::STATUS) return err("Only in a channel or a private chat");
         bool m = args == "on" ? true : args == "off" ? false : !b->muted;
         b->muted = m, put("mute", edit_words(opt(sec, "mute"), irc_lower(b->name), m)), changed(b);
-        return info(m ? "Muted: nothing here lights up or rings now (/mute again to undo)" : "Not muted");
+        return info(b->name + (m ? " muted: no hilights or alerts from it (saved)" : " unmuted: hilights and alerts are back (saved)"));
     }
     if (cmd == "quiet") {
         char q = args == "off" ? 0 : args == "smart" ? 's' : args == "all" || args == "on" ? 'a' : b->quiet ? 0 : 'a';
         b->quiet = q, b->quiet_typing = false, changed(b);
-        return info(q == 'a' ? "Joins, parts, quits, nick and mode changes are hidden here" : q == 's' ? "Hidden, but for people who spoke in the last 5 minutes" : "Joins, parts and the rest show here");
+        return info(q == 'a' ? "Quiet mode on: joins, parts, quits, nick changes and mode changes are hidden here" : q == 's' ? "Quiet mode smart: joins, parts, quits, nick changes and mode changes show only for people who spoke in the last 5 minutes" : "Quiet mode off: showing joins, parts, quits, nick changes and mode changes");
     }
     if (cmd == "win" || cmd == "move") {
         int n = atoi(args.c_str());
@@ -542,9 +546,12 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
             (p == '@' || p == '&' || p == '~' ? ops : p == '%' ? half : p == '+' ? voice : plain)++;
             away += e.away;
         }
-        info(ch + ": " + std::to_string(b->nicks.size()) + " users, " + std::to_string(ops) + " ops, " + std::to_string(half) + " halfops, " + std::to_string(voice) + " voiced, " +
-             std::to_string(plain) + " regular, " + std::to_string(away) + " away. Modes: +" + b->modes + (b->topic.empty() ? "" : ". Topic: " + b->topic));
-        for (auto& x : tempbans) if (x.net == s->name && irc_lower(x.chan) == irc_lower(ch)) info("  temp ban " + x.mask + ", lifted at " + fmt_time(x.at, "%H:%M"));
+        auto out = [&](const std::string& k, const std::string& v) { info("\x03" "11" + k + "\x0f " + v); };  // as iSekur: a cyan label, then the value
+        out("\x02" + ch, "on " + net_label(s));
+        out("Users:", std::to_string(b->nicks.size()) + "  (" + std::to_string(ops) + " ops, " + std::to_string(half) + " halfops, " + std::to_string(voice) + " voiced, " + std::to_string(plain) + " regular; " + std::to_string(away) + " away)");
+        out("Modes:", b->modes.empty() ? "none" : "+" + b->modes);
+        out("Topic:", b->topic.empty() ? "none" : b->topic + "\x0f");
+        for (auto& x : tempbans) if (x.net == s->name && irc_lower(x.chan) == irc_lower(ch)) out("Temp ban:", x.mask + ", lifted in " + std::to_string((x.at - time(nullptr) + 59) / 60) + " min");
         return true;
     }
     return false;
@@ -923,7 +930,6 @@ std::string Core::web_themecat() {
 void Core::fold(Buffer* st) {
     if (!st || st->type != BT::STATUS || !st->srv) return;
     st->collapsed = !st->collapsed, changed(st), ver++;
-    if (st->collapsed && active->srv == st->srv && active != st) select(st);  // the tab typed in stays in sight
 }
 
 // ---- /lock ------------------------------------------------------------------------------------------------------------

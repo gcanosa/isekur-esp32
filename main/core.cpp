@@ -810,12 +810,47 @@ void Core::numeric(Server* s, const Msg& m) {
     case 730: case 731: notify_seen(s, m.last(), n == 730, false); return;
     case 303: notify_seen(s, m.last(), true, true); return;
     case 306: s->away = true; break;
-    case 324:
-        if (b) { std::string md = m.p(2); md.erase(std::remove(md.begin(), md.end(), '+'), md.end()); b->modes = md, changed(b); return; }
+    case 352:  // me #chan user host server nick flags :hops realname, from our join's WHO: only the away flag, nothing shown
+        if (s->who_auto.count(irc_lower(m.p(1)))) {
+            if (Buffer* c = find(s, m.p(1)))
+                if (auto it = c->nicks.find(irc_lower(m.p(5))); it != c->nicks.end()) it->second.away = !m.p(6).empty() && m.p(6)[0] == 'G';
+            return;
+        }
         break;
-    case 329: case 333: case 366: case 376:
-        if (n == 366 && b) b->naming = false;
-        if (n != 329 && n != 333 && !(n == 366 && b)) break;
+    case 315:
+        if (s->who_auto.erase(irc_lower(m.p(1)))) { if (Buffer* c = find(s, m.p(1))) changed(c, true); return; }
+        break;
+    case 324: {  // shown on join too, as iSekur (and TheLounge) do, next to the creation time
+        if (b) { std::string md = m.p(2); md.erase(std::remove(md.begin(), md.end(), '+'), md.end()); b->modes = md, changed(b); }
+        std::string args;
+        for (size_t i = 2; i < m.params.size(); i++) args += (i > 2 ? " " : "") + m.params[i];
+        return print(b && b->joined ? b : active->srv == s ? active : s->status, LK::INFO, "Channel " + m.p(1) + " modes: [" + args + "]");
+    }
+    case 329:
+        if (time_t t = (time_t)atoll(m.p(2).c_str()); t > 0) print(b && b->joined ? b : active->srv == s ? active : s->status, LK::INFO, "Channel " + m.p(1) + " created " + fmt_time(t, "%Y-%m-%d %H:%M:%S"));
+        return;
+    case 333: {  // who set the topic and when (a nick, or nick!user@host)
+        std::string who = m.p(2), host;
+        if (size_t bang = who.find('!'); bang != std::string::npos) host = who.substr(bang + 1), who.erase(bang);
+        time_t t = (time_t)atoll(m.p(3).c_str());
+        if (!who.empty()) print(b && b->joined ? b : active->srv == s ? active : s->status, LK::INFO, "Topic set by " + who + (host.empty() ? "" : " (" + host + ")") + (t > 0 ? " on " + fmt_time(t, "%Y-%m-%d %H:%M:%S") : ""));
+        return;
+    }
+    case 221:  // letters only: a stray byte after them would show in the status bar
+        s->umodes.clear();
+        for (char ch : m.p(1)) if (isalpha((unsigned char)ch)) s->umodes += ch;
+        return print(active->srv == s ? active : s->status, LK::INFO, "Your user mode is [+" + s->umodes + "]");
+    case 366: case 376:
+        if (n == 366 && b) {
+            if (b->naming) {
+                names_table(b, b);  // the join's list: as iSekur, a table
+                // then, as iSekur, a WHO for who is away (the nick list greys them, /chanstats counts them); not for huge channels
+                if (b->nicks.size() <= 500) s->who_auto.insert(irc_lower(b->name)), send(s, "WHO " + b->name);
+            }
+            b->naming = false;
+            return;
+        }
+        if (n == 366) break;
         return;
     case 331: if (b) { print(b, LK::TOPIC, "No topic is set"); return; } break;
     case 332: if (b) { b->topic = m.p(2), print(b, LK::TOPIC, "Topic: " + b->topic), changed(b); return; } break;
@@ -867,6 +902,10 @@ void Core::numeric(Server* s, const Msg& m) {
     }
     if (n == 323) { s->listing = false, list_table(s); return; }
     if (whois_reply(s, m, active->srv == s ? active : s->status)) return;  // the tab you asked from, as in iSekur
+    if (b && b->type == BT::CHANNEL && m.params.size() > 2) {  // in the channel's own tab its name is implied, as iSekur shows it
+        rest.clear();
+        for (size_t i = 2; i < m.params.size(); i++) rest += (i > 2 ? " " : "") + m.params[i];
+    }
     bool here = n >= 400 || (n >= 301 && n <= 319) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
     print(b ? b : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
 }
@@ -996,11 +1035,15 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         std::string ch = chan(trim(args)) ? word(args) : b->name;
         if (!chan(ch)) return usage();
         if (on("general", "autojoin_sync")) autojoin_edit(s, ch, "", false);
-        send(s, "PART " + ch + " :" + (args.empty() ? opt("general", "part_message") : args));
+        std::string msg = args.empty() ? opt("general", "part_message") : args;
+        Buffer* cb = find(s, ch);
+        if (!cb || !cb->joined) return send(s, "PART " + ch + " :" + msg), cb ? close(cb) : void();
+        // as iSekur: like /close, the tab goes too, and the network's tab says so
+        send(s, "PART " + ch + " :" + msg), print(s->status, LK::INFO, "You left " + ch), close(cb);
     } else if (cmd == "close") {
         if (b == home) return err("The home tab stays");
         if (b->type == BT::STATUS) return err("/disconnect leaves this network, /server del " + s->name + " removes it");
-        if (b->joined) send(s, "PART " + b->name + " :" + opt("general", "part_message"));
+        if (b->joined) send(s, "PART " + b->name + " :" + opt("general", "part_message")), print(s->status, LK::INFO, "You left " + b->name);
         if (b->type == BT::CHANNEL && on("general", "autojoin_sync")) autojoin_edit(s, b->name, "", false);
         close(b);
     } else if (is({"msg", "notice", "query"})) {
@@ -1017,7 +1060,8 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         else {
             send(s, (cmd == "notice" ? "NOTICE " : "PRIVMSG ") + to + " :" + args);
             std::string low = irc_lower(to);  // a password for services isn't shown back
-            print(b, LK::INFO, "→ " + to + ": " + (low == "nickserv" || low == "chanserv" ? word(args) + " …" : args));
+            // as iSekur: with echo-message the server's copy shows it (in a private chat it opens); without, here
+            if (!s->caps.count("echo-message")) print(b, cmd == "notice" ? LK::NOTICE : LK::MSG, "-> " + to + ": " + (low == "nickserv" || low == "chanserv" ? word(args) + " \u2026" : args), s->nick, true);
         }
     } else if (cmd == "me") { if (args.empty()) usage(); else say(b, args, LK::ACTION); }
     else if (cmd == "nick") { if (args.empty()) usage(); else send(s, "NICK " + word(args)); }
@@ -1030,9 +1074,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             if (args.empty()) print(b, LK::TOPIC, b->topic.empty() ? "No topic is set" : "Topic: " + b->topic);
             else send(s, "TOPIC " + b->name + " :" + args);
         } else if (cmd == "names") {
-            std::string o;
-            for (auto& [k, e] : b->nicks) o += " " + e.prefix.substr(0, 1) + e.nick;
-            print(b, LK::INFO, std::to_string(b->nicks.size()) + " here:" + o);
+            names_table(b, b);
         } else {
             std::string n = word(args);
             if (n.empty()) return usage();
@@ -1086,8 +1128,11 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             return print(b, did ? LK::INFO : LK::ERROR, ch + (did ? w == "add" ? " is joined at every connect now" : " is out of the autojoin" : w == "add" ? " was already in the autojoin" : " wasn't in the autojoin"));
         }
         if (!w.empty()) return usage();
-        std::string l = opt("server." + s->name, "autojoin");
-        print(b, LK::INFO, s->name + (l.empty() ? ": no autojoin. /autojoin add, or /autojoin snap for the channels open now" : " joins at every connect: " + l));
+        std::string v = opt("server." + s->name, "autojoin"), chans = v.substr(0, v.find(' ')), l;  // "#a,#b keyA": as iSekur, "#a (key), #b"
+        auto keys = split(v.find(' ') == std::string::npos ? "" : v.substr(v.find(' ') + 1), ',');
+        size_t i = 0;
+        for (auto& c : split(chans, ',')) if (!c.empty()) l += (l.empty() ? "" : ", ") + c + (i < keys.size() && !keys[i].empty() ? " (key)" : ""), i++;
+        print(b, LK::INFO, l.empty() ? "No autojoin channels on " + s->name : "Autojoin on " + s->name + ": " + l);
     } else if (cmd == "set") set(b, args);
     else if (cmd == "theme") theme_cmd(b, args);
     else if (cmd == "clear") {
@@ -1283,7 +1328,21 @@ void Core::set(Buffer* b, std::string args) {
     }
     const Key* i = key_info(sec, k);
     if (!i || (sec.rfind("server.", 0) == 0 && !name_ok(sec.substr(7)))) return err("No setting " + sec + "." + k + " here: /set lists them");
-    if (args.empty()) return print(b, LK::INFO, sec + "." + k + " = " + (i->secret && !opt(sec, k).empty() ? "********" : opt(sec, k)));
+    if (args.empty()) {  // as iSekur: the value or the default it falls back to, what it takes, what it does
+        auto c = cfg.find(sec);
+        bool set = c != cfg.end() && c->second.count(k) && !c->second.at(k).empty();
+        std::string def = i->def;
+        if (std::string t = sec == "general" ? theme.lay(k, "") : ""; !set && def.empty() && !t.empty()) def = t + ", the theme's";
+        print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? (set ? "********" : "(not set)") : set ? opt(sec, k) : def.empty() ? "(not set: default)" : def + "  (default)"));
+        if (i->secret) return;
+        if (i->choices && std::string(i->choices) != "theme") {
+            std::string l;
+            for (auto& o : split(i->choices, ' ')) if (!o.empty()) l += (l.empty() ? "" : " | ") + o;
+            print(b, LK::INFO, "  takes: " + l);
+        }
+        if (i->help && *i->help) print(b, LK::INFO, std::string("  ") + i->help);
+        return;
+    }
     if (std::string e = value_err(sec, k, v); !e.empty()) return err(e);
     if (k == "theme") load_theme(v.empty() ? "default" : v, theme);
     if (clear) cfg[sec].erase(k);
@@ -1388,4 +1447,28 @@ bool Core::whois_reply(Server* s, const Msg& m, Buffer* to) {
     }
     boxed(txt);
     return true;
+}
+
+// who is in channel c, as iSekur's names_print: "Users in #c: 3", then [@op  ] [ nick ] cells of one width, by rank then name
+void Core::names_table(Buffer* to, Buffer* c) {
+    Server* s = c->srv;
+    struct N { size_t rank; std::string key, mark, nick; };
+    auto len = [](const std::string& t) { return (size_t)std::count_if(t.begin(), t.end(), [](char ch) { return (ch & 0xc0) != 0x80; }); };
+    const std::string pad = "\u00a0";
+    std::vector<N> v;
+    size_t w = 0;
+    for (auto& [k, e] : c->nicks) {
+        size_t r = e.prefix.empty() || !s ? 99 : std::min(s->prefix_chars.find(e.prefix[0]), (size_t)98);
+        v.push_back({r, k, e.prefix.empty() ? pad : e.prefix.substr(0, 1), e.nick});
+        w = std::max(w, len(e.nick));
+    }
+    std::sort(v.begin(), v.end(), [](const N& a, const N& b) { return std::tie(a.rank, a.key) < std::tie(b.rank, b.key); });
+    std::string grid;
+    for (auto& e : v) {
+        grid += (grid.empty() ? "[" : " [") + e.mark + e.nick;
+        for (size_t i = len(e.nick); i < w; i++) grid += pad;
+        grid += "]";
+    }
+    print(to, LK::INFO, "Users in " + c->name + ": " + std::to_string(v.size()));
+    if (!grid.empty()) print(to, LK::INFO, grid);
 }

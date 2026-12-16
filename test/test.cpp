@@ -453,6 +453,19 @@ int main(int, char** argv) {
             feed(":x 368 me_ #auto :End\r\n"), assert(has(got.back(), "\"v\":[]"));
             c.cast = was;
         }
+        {  // a join's replies and /names, as iSekur shows them
+            c.select(b);
+            feed(":x 324 me_ #auto +nt\r\n"), assert(last(b) == "Channel #auto modes: [+nt]");
+            feed(":x 329 me_ #auto 1700000000\r\n"), assert(has(last(b), "Channel #auto created 2023-11-"));
+            feed(":x 333 me_ #auto bob!u@h 1700000000\r\n"), assert(has(last(b), "Topic set by bob (u@h) on 2023-11-"));
+            feed(":x 221 me_ +iw\r\n"), assert(last(b) == "Your user mode is [+iw]");
+            c.exec(b, "/names"), assert(has(b->lines[b->lines.size() - 2].text, "Users in #auto: ") && last(b)[0] == '[');
+            b->naming = true, c.take(s), clock += 60000, feed(":x 366 me_ #auto :End\r\n"), assert(has(all(c.take(s)), "WHO #auto\r\n"));  // the join's WHO
+            feed(":carol!u@h JOIN #auto\r\n");
+            size_t n = b->lines.size();
+            feed(":x 352 me_ #auto u h srv carol G :0 Carol\r\n"), feed(":x 315 me_ #auto :End\r\n");
+            assert(b->lines.size() == n && b->nicks.count("carol") && b->nicks["carol"].away);
+        }
         {  // /whois framed, as iSekur shows it
             c.select(b);
             feed(":x 311 me_ bob ~bob 1.2.3.4 * :Bob B\r\n"), assert(has(b->lines[b->lines.size() - 2].text, "whois") && has(last(b), "(~bob@1.2.3.4): Bob B"));
@@ -893,7 +906,7 @@ int main(int, char** argv) {
         }
         feed(":carol!u@h PRIVMSG #auto :plain\r\n"), assert(!b->lines.back().typed_at);
         // /fold: the network's tabs out of the list
-        c.exec(b, "/fold"), assert(s->status->collapsed && c.active == s->status && has(c.web_buf(s->status, false), "\"fold\":1"));
+        c.exec(b, "/fold"), assert(s->status->collapsed && c.active == b && has(c.web_buf(s->status, false), "\"fold\":1"));  // as iSekur: you stay where you are
         {
             Tui fo(c);
             fo.resize(100, 30);
