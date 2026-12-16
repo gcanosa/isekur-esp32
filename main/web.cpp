@@ -28,6 +28,7 @@ static std::deque<std::string> outbox;           // messages to every browser; o
 static uint64_t out_first = 0;                   // the number of outbox[0]
 static bool queued = false;
 
+static std::string ua_short(httpd_req_t* r);
 static esp_err_t ws_send(int fd, const std::string& s) {
     httpd_ws_frame_t f = {};
     f.final = true, f.type = HTTPD_WS_TYPE_TEXT, f.payload = (uint8_t*)s.data(), f.len = s.size();
@@ -203,6 +204,12 @@ static esp_err_t post_login(httpd_req_t* r) {
     std::string ip = peer_ip(httpd_req_to_sockfd(r));
     bool ok = login_ok(m["user"], m["pass"], ip, &wait);
     ESP_LOGI(TAG, "login %s from %s", ok ? "accepted" : "refused", ip.c_str());
+    {
+        std::string ua = ua_short(r), from = ip + (ua.empty() ? "" : ", " + ua);
+        std::lock_guard<std::recursive_mutex> l(core.mu);
+        if (ok) core.print(core.home, LK::INFO, "Webchat login: " + from);
+        else if (!wait) core.print(core.home, LK::ERROR, "\u2715 Webchat login failed: " + from);
+    }
     if (wait) return answer(r, "429 Too Many Requests", "{\"wait\":" + std::to_string(wait) + "}");
     if (!ok) return answer(r, "401 Unauthorized", "{}");
     static const char* H = "0123456789abcdef";
@@ -333,6 +340,18 @@ static esp_err_t post_update(httpd_req_t* r) {
     return answer(r, "200 OK", "{\"ok\":true}");
 }
 
+// "Chrome on macOS", as iSekur's notes say who logged in
+static std::string ua_short(httpd_req_t* r) {
+    std::string ua(200, 0);
+    if (httpd_req_get_hdr_value_str(r, "User-Agent", &ua[0], ua.size()) != ESP_OK) return "";
+    ua.resize(strlen(ua.c_str()));
+    auto has = [&](const char* k) { return ua.find(k) != std::string::npos; };
+    std::string b = has("Edg/") ? "Edge" : has("OPR/") ? "Opera" : has("Firefox/") || has("FxiOS/") ? "Firefox" : has("Chrome/") || has("CriOS/") ? "Chrome" : has("Safari/") ? "Safari" : "";
+    std::string o = has("iPhone") ? "iPhone" : has("iPad") ? "iPad" : has("Android") ? "Android" : has("Mac OS X") ? "macOS" : has("Windows") ? "Windows" : has("CrOS") ? "ChromeOS" : has("Linux") ? "Linux" : "";
+    return b.empty() ? o : o.empty() ? b : b + " on " + o;
+}
+static std::map<std::string, time_t> ws_ips;  // who has the webchat open, and when it was last seen: a browser coming back after 5 minutes is an attach
+
 static esp_err_t ws_before(httpd_req_t* r) {
     if (authed(r) && same_origin(r)) return ESP_OK;
     answer(r, "403 Forbidden", "{}");
@@ -341,8 +360,11 @@ static esp_err_t ws_before(httpd_req_t* r) {
 static esp_err_t ws_after(httpd_req_t* r) {
     int fd = httpd_req_to_sockfd(r);
     std::vector<std::string> snap;
+    std::string ip = peer_ip(fd), ua = ua_short(r);
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);
+        if (time_t now = time(nullptr); !ws_ips.count(ip) || now - ws_ips[ip] > 300) core.print(core.home, LK::INFO, "\u25b6 Webchat attached: " + ip + (ua.empty() ? "" : ", " + ua));
+        ws_ips[ip] = time(nullptr);
         snap = core.web_snapshot();
         clients[fd] = out_first + outbox.size();
         core.cast = cast;

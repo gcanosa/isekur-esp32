@@ -123,6 +123,40 @@ std::string Core::ask_infos() const {
     for (auto& l : ask_info) o += (o.empty() ? "" : ",") + json_str(l);
     return o;
 }
+// the group a [general] key is shown under: iSekur's own when it has the key (so the window reads the same), else the board's
+static std::string desk_group(const Key& k) {
+    static const std::map<std::string, const char*> G = {
+        {"nick", "Identity"}, {"altnick", "Identity"}, {"user", "Identity"}, {"realname", "Identity"},
+        {"theme", "Look"}, {"theme_dir", "Look"}, {"colors", "Look"}, {"own_nick_color", "Look"}, {"timestamp", "Look"}, {"timestamp_align", "Look"}, {"timestamp_hover", "Look"},
+        {"nick_width", "Look"}, {"typing_effect", "Look"}, {"scrollback", "Look"}, {"tab_bar_position", "Look"}, {"tab_bar_width", "Look"}, {"nicklist_side", "Look"}, {"nicklist_width", "Look"},
+        {"statusbar", "Look"}, {"cpu_levels", "Look"}, {"mem_levels", "Look"}, {"mouse", "Look"}, {"cursor", "Look"}, {"web_font", "Look"}, {"web_font_size", "Look"}, {"web_tree_width", "Look"},
+        {"quit_message", "Messages"}, {"part_message", "Messages"}, {"ctcp_version", "Messages"}, {"ctcp_time", "Messages"}, {"ctcp_ping", "Messages"}, {"send_typing", "Messages"},
+        {"complete_suffix", "Messages"}, {"paste_confirm", "Messages"},
+        {"join_filter", "Channels"}, {"log_keep", "Logs"}, {"lock_idle", "Security"},
+        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
+        {"hilight_window", "Messages"}, {"bell_notifications", "Messages"}, {"e2e_effect", "Channels"}};
+    auto it = G.find(k.key);
+    return it == G.end() ? k.group : it->second;
+}
+static int group_rank(const std::string& g) {  // iSekur's order; the board's own groups after
+    static const char* O[] = {"Login", "Identity", "Look", "Messages", "Channels", "Logs", "Network", "Files", "Security", "Session", "Updates"};
+    for (int i = 0; i < 11; i++) if (g == O[i]) return i;
+    return 11;
+}
+
+static std::string desk_server_group(const Key& k) {
+    std::string g = k.key;
+    if (g == "hilight_words" || g == "notify" || g == "ignore" || g == "mute" || g == "hilight_window") return "Messages";
+    if (g == "history_fetch" || g == "e2e_keys" || g == "autojoin") return "Channels";
+    if (g == "pre_away") return "Network";
+    return k.group;
+}
+static int server_rank(const std::string& g) {
+    static const char* O[] = {"Connection", "Login", "On connect", "Identity", "Look", "Messages", "Channels", "Logs", "Network", "Files"};
+    for (int i = 0; i < 10; i++) if (g == O[i]) return i;
+    return 10;
+}
+
 static std::string settings_json(Core& c) {
     std::string o = "{\"t\":\"settings\",\"list\":[";
     auto row = [&](const std::string& sec, const Key& k, const std::string& cat, const std::string& head) {
@@ -142,9 +176,16 @@ static std::string settings_json(Core& c) {
         for (auto& x : ch) o += std::string(o.back() == '[' ? "" : ",") + json_str(x);
         o += "]," + json_str(cat) + "," + json_str(head) + ",0,\"\",\"\"," + json_str(k.help) + "]";
     };
-    for (auto& k : KEYS) if (std::string(k.sec) != "server") row(k.sec, k, k.sec == std::string("general") ? std::string("general/") + k.group : k.sec, k.group);
+    std::vector<const Key*> gen;
+    for (auto& k : KEYS) if (std::string(k.sec) == "general") gen.push_back(&k);
+    std::stable_sort(gen.begin(), gen.end(), [](const Key* a, const Key* b) { return group_rank(desk_group(*a)) < group_rank(desk_group(*b)); });
+    for (auto* k : gen) row(k->sec, *k, "general/" + desk_group(*k), desk_group(*k));
+    for (auto& k : KEYS) if (std::string(k.sec) != "server" && std::string(k.sec) != "general") row(k.sec, k, k.sec, k.group);
+    std::vector<const Key*> srv;
+    for (auto& k : KEYS) if (std::string(k.sec) == "server") srv.push_back(&k);
+    std::stable_sort(srv.begin(), srv.end(), [](const Key* a, const Key* b) { return server_rank(desk_server_group(*a)) < server_rank(desk_server_group(*b)); });
     for (auto& s : c.servers)
-        for (auto& k : KEYS) if (std::string(k.sec) == "server") row("server." + s->name, k, "server." + s->name + "/" + k.group, "⇢ " + s->name + " · " + k.group);
+        for (auto* k : srv) row("server." + s->name, *k, "server." + s->name + "/" + desk_server_group(*k), "⇢ " + s->name + " · " + desk_server_group(*k));
     return o;
 }
 

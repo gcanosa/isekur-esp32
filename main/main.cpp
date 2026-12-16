@@ -148,7 +148,7 @@ std::string peer_ip(int fd) {
         if (a.ss_family == AF_INET) inet_ntop(AF_INET, &((sockaddr_in*)&a)->sin_addr, b, sizeof b);
         else inet_ntop(AF_INET6, &((sockaddr_in6*)&a)->sin6_addr, b, sizeof b);
     }
-    return strncmp(b, "::ffff:", 7) == 0 && strchr(b, '.') ? b + 7 : b;  // IPv4 through the IPv6 socket: as IPv4
+    return strncasecmp(b, "::ffff:", 7) == 0 && strchr(b, '.') ? b + 7 : b;  // IPv4 through the IPv6 socket: as IPv4
 }
 
 // ---- the network ---------------------------------------------------------------------
