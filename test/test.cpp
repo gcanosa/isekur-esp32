@@ -928,6 +928,15 @@ int main(int, char** argv) {
             sw.input("q", 1), assert(!has(sw.render(), " Settings "));
             sw.input("/servers\r", 9), assert(has(sw.render(), " Settings "));
             sw.input("q", 1);
+            // the mouse: the window is 110x34 at (5,3); the search line is row 5, the lists start at row 7 (1-based in a report)
+            sw.input("/set\r", 5), sw.render();
+            sw.input("\x1b[<0;20;5M", 10), sw.input("own_nick", 8), sw.input("\r", 1);  // a click on the search line, then typing
+            o = sw.render(), assert(has(o, "own_nick_color") && !has(o, "scrollback"));
+            std::string was2 = c.opt("general", "own_nick_color");
+            clock += 1000, sw.input("\x1b[<0;50;8M", 11), assert(c.opt("general", "own_nick_color") == was2);  // one click: picks the key
+            clock += 100, sw.input("\x1b[<0;50;8M", 11), assert(c.opt("general", "own_nick_color") != was2);  // two: edits it (switches the on/off)
+            sw.input("\x1b[<65;50;8M", 12), sw.input("\x1b[<64;50;8M", 12);  // the wheel: moves, nothing breaks
+            sw.input("b", 1), assert(!has(sw.render(), " Settings ") && c.active == c.home);  // b: the window gives way to /backup's questions
         }
         c.exec(b, "/typing"), assert(!c.on("general", "typing_effect") && b->quiet == 0 && c.find(s, "#jf")->quiet == 's');
         {  // Ctrl+C's palette: arrows pick the text color, Tab the background, Ctrl+B bold, Enter puts it; Esc takes a lone code back out

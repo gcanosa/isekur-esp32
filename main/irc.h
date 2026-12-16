@@ -588,7 +588,11 @@ private:
     int sfocus = 1;             // 0 categories, 1 keys
     bool ssearch = false;       // "/" was typed: keys go to the search
     size_t stop = 0, sctop = 0; // first row and first category shown
+    int sgeo[6] = {};           // as drawn: the window's x0, y0, its categories' width, the first list row, the list's height, 1 once drawn
+    std::vector<int> sline;     // each shown line of the keys: its row, or -1 for a group heading
+    long long sclick = 0;       // when a key was last clicked: a second click within 500 ms edits it
     void settings_key(const std::string& k);
+    void settings_mouse(int bt, int x, int y);
     void draw_settings(int& cx, int& cy);
     // Ctrl+C's palette over the input line, as iSekur's: shows while the cursor is in the color code it put there
     // (\x03, \x03NN, \x03NN,BB). fg/bg -1: none; b/u/i go before the code. ponytail: no input-line selection to wrap here

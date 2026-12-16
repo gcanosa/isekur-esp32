@@ -644,7 +644,9 @@ void Tui::sequence(const std::string& s) {
     auto right = [&] { if (cur < line.size()) do cur++; while (cur < line.size() && ((unsigned char)line[cur] & 0xc0) == 0x80); };
     if (s.rfind("[<", 0) == 0) {  // a mouse report: [<button;x;yM (pressed) or m (let go), x and y from 1
         int bt = 0, x = 0, y = 0;
-        if (dlg || paste || sscanf(s.c_str() + 2, "%d;%d;%d", &bt, &x, &y) != 3 || s.back() != 'M') return;
+        if (paste || sscanf(s.c_str() + 2, "%d;%d;%d", &bt, &x, &y) != 3 || s.back() != 'M') return;
+        if (dlg == 3) return settings_mouse(bt, x - 1, y - 1);
+        if (dlg) return;
         if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + (pal_more ? 42 : 38) && y - 1 >= pal.y0 && y - 1 < pal.y0 + (pal_more ? 15 : 8)) return pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
         if (bt == 0 && pal_on()) pal_put();  // a click outside it: the pick goes in, then the click does what it does
         if (bt == 64) scroll(-1);
@@ -1096,12 +1098,13 @@ void Tui::draw_settings(int& cx, int& cy) {
     for (Style* st : {&ls, &dim, &keyst, &val, &secst}) st->bg = bs.bg;
     mark.fg = over(T.get("input_prompt", "hilight"), bs).fg;
     hs.attr |= A_BOLD;
-    int bw = std::min(w - 2, 110), bh = std::min(h - 3, 34);
+    int ytop = c.opt("general", "tab_bar_position") == "top" ? 1 + top_rows : 1;  // under the topic and the tab rows
+    int bw = std::min(w - 2, 110), bh = std::min(h - 2 - ytop, 34);
     if (bw < 40 || bh < 10) { put(0, h - 2, w, "The terminal is too small for the settings window (Esc closes it)", err); return; }
-    int x0 = (w - bw) / 2, y0 = std::max(0, (h - 1 - bh) / 2), x1 = x0 + bw, y1 = y0 + bh - 1, nav = 26;
+    int x0 = (w - bw) / 2, y0 = ytop + (h - 2 - ytop - bh) / 2, x1 = x0 + bw, y1 = y0 + bh - 1, nav = 26;
     SView v;
     set_view(c, scat, sq, v);
-    for (int y = c.opt("general", "tab_bar_position") == "top" ? 1 + top_rows : 1; y < h - 2; y++) fill(0, y, w, def);  // the chat behind it gives way, the bars stay
+    for (int y = ytop; y < h - 2; y++) fill(0, y, w, def);  // the chat behind it gives way, the bars stay
     for (int y = y0; y <= y1; y++) {
         fill(x0, y, x1, bs);
         put(x0, y, x1, "│", ls), put(x1 - 1, y, x1, "│", ls);
@@ -1115,6 +1118,12 @@ void Tui::draw_settings(int& cx, int& cy) {
     if (sq.empty() && !ssearch) put(sx, y0 + 1, x1 - 2, "search: type / to search every key and value", dim);
     else sx = put(sx, y0 + 1, x1 - 2, sq, keyst);
     int lh = bh - 7, ly = y0 + 3;
+    sgeo[0] = x0, sgeo[1] = y0, sgeo[2] = nav, sgeo[3] = ly, sgeo[4] = lh, sgeo[5] = 1;
+    {  // the two keys that leave the window, at the right of the search line
+        std::string bk = "b: backup \xc2\xb7 R: restore";
+        int bx = x1 - 2 - 22;
+        if (bx > sx + (int)sq.size() + 4 && bx > x0 + 46) put(bx, y0 + 1, x1 - 2, bk, dim);
+    }
     for (int y = ly; y < ly + lh; y++) put(x0 + nav, y, x1, "│", ls);
     // the categories
     size_t at = 0;
@@ -1134,6 +1143,7 @@ void Tui::draw_settings(int& cx, int& cy) {
     if (sel >= v.rows.size()) sel = v.rows.empty() ? 0 : v.rows.size() - 1;
     struct DL { const SetRow* r; std::string head; };
     std::vector<DL> dl;
+    sline.clear();
     std::string last;
     size_t selline = 0;
     for (size_t i = 0; i < v.rows.size(); i++) {
@@ -1143,6 +1153,7 @@ void Tui::draw_settings(int& cx, int& cy) {
         if (i == sel) selline = dl.size();
         dl.push_back({v.rows[i], ""});
     }
+    for (size_t i = 0, row = 0; i < dl.size(); i++) sline.push_back(dl[i].r ? (int)row++ : -1);
     if (selline < stop) stop = selline > 0 && !dl[selline - 1].r ? selline - 1 : selline;  // its group's heading with it
     if (selline >= stop + lh) stop = selline - lh + 1;
     if (stop > 0 && stop >= dl.size()) stop = 0;
@@ -1217,6 +1228,7 @@ void Tui::settings_key(const std::string& k) {
     }
     if (k == "/") { ssearch = true; return; }
     if (tab) { sfocus = !sfocus; return; }
+    if (k == "b" || k == "R") { dlg = 0, c.select(c.home), c.exec(c.home, k == "b" ? "/backup" : "/restore"); return; }  // its passphrase box opens over the chat: the window gives way, as iSekur's
     if (scat.rfind("server.", 0) == 0 || (r && r->sec.rfind("server.", 0) == 0)) {  // a network's: what to do with it (what can't be undone is only typed for you)
         std::string net = scat.rfind("server.", 0) == 0 ? scat.substr(7, scat.find('/') == std::string::npos ? std::string::npos : scat.find('/') - 7) : r->sec.substr(7);
         if (k == "c") { run("/connect " + net); return; }
@@ -1247,6 +1259,31 @@ void Tui::settings_key(const std::string& k) {
             run("/set " + r->sec + "." + r->key + " " + r->choices[it == r->choices.end() ? 0 : (it - r->choices.begin() + 1) % r->choices.size()]);
         } else if (k != " ") editing = true, edit = r->secret ? "" : r->val;
     }
+}
+
+// a click picks a category or a key (a second one, or Enter, edits it); the wheel moves
+void Tui::settings_mouse(int bt, int x, int y) {
+    if (bt == 64 || bt == 65) {
+        if (!editing && !ssearch) for (int i = 0; i < 2; i++) settings_key(bt == 64 ? "\x1b[A" : "\x1b[B");
+        return;
+    }
+    if (bt != 0 || editing || !sgeo[5]) return;
+    if (y == sgeo[1] + 1) { ssearch = true; return; }  // the search line
+    int i = y - sgeo[3];
+    if (i < 0 || i >= sgeo[4] || x <= sgeo[0]) return;
+    ssearch = false;
+    SView v;
+    set_view(c, scat, sq, v);
+    if (x < sgeo[0] + sgeo[2]) {  // a category
+        if (sctop + i < v.cats.size() && v.cats[sctop + i].n) scat = v.cats[sctop + i].id, sel = stop = 0, sfocus = 0;
+        return;
+    }
+    if (stop + i >= sline.size() || sline[stop + i] < 0) return;
+    size_t at = sline[stop + i];
+    long long now = c.now_ms ? c.now_ms() : 0;
+    bool again = sfocus == 1 && sel == at && now - sclick < 500;
+    sel = at, sfocus = 1, sclick = now;
+    if (again) settings_key("\r");
 }
 
 // ---- Ctrl+C: the color palette over the input line, as iSekur's ----------------------------
