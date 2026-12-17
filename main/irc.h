@@ -254,6 +254,9 @@ struct LogFile { std::string net, name, day, path; long long size = 0; };
 struct LogHit { std::string name, day; size_t at; Line line; };  // a search hit: the chat and day it is in, its row there
 std::vector<Line> log_read(const std::string& path, bool* cut);
 struct Pl;
+// the theme pickers' list: the catalog's state (0 loading, 1 here, 2 unreachable), its themes not installed here, the installed
+// ones that came from it (they can go), those with a newer version there, and each entry's author, description...
+struct ThemeCat { int st = 0; std::vector<std::string> avail, own, upd; std::map<std::string, std::map<std::string, std::string>> info; };
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
 
 struct Core {
@@ -293,6 +296,7 @@ struct Core {
     void fold(Buffer* st);  // a network's channels out of the tab list, and back (/fold, the webchat's arrow)
     std::function<std::string()> cfg_load;  // /reload: the settings as kept in flash
     std::string web_themecat();             // the webchat's theme picker: the installed ones and the catalog's
+    ThemeCat theme_cat() const;
     void theme_catalog(std::function<void(bool ok)> then);  // index.json (kept 5 minutes), then then(ok) under mu
     std::string value_err(const std::string& sec, const std::string& k, const std::string& v) const;  // /set refuses it, /checkconf lists it; "" fine
     void conf_cmd(Buffer* b, const std::string& cmd);  // /save, /reload, /checkconf
@@ -574,7 +578,7 @@ struct Tui {
     int w = 80, h = 24;
     bool quit = false;
     explicit Tui(Core& core) : c(core), bells_seen(core.bells), exits_seen(core.exits) { c.screens++; }
-    ~Tui() { c.screens--; }
+    ~Tui();
     Tui(const Tui&) = delete;
     void resize(int cols, int rows);
     void input(const char* d, size_t n);  // keys, as the terminal sends them
@@ -695,6 +699,19 @@ private:
     void settings_key(const std::string& k);
     void settings_mouse(int bt, int x, int y);
     void draw_settings(int& cx, int& cy);
+    // /theme alone (dlg 7): the theme picker, as iSekur's: installed and the catalog's, moving previews, Enter keeps, Esc goes back
+    struct ThemeRow { char kind; std::string name; };  // h a heading, n a note, i installed, a in the catalog only
+    std::string tq, torig, tdel;          // the filter, the theme it had, the one an uninstall asks about
+    int tsel = 0, ttop = 0, tgeo[5] = {}; // the row, the first shown; x0, width, first list row, rows shown, 1 once drawn
+    long long tclick = 0;                 // a second click on a row within 500 ms is Enter
+    void open_themes();
+    std::vector<ThemeRow> theme_list(const ThemeCat& cat) const;
+    void theme_find(const std::string& name);
+    void theme_move(int at, int step);
+    void theme_show(const std::string& name);  // on every screen, not kept
+    void theme_key(const std::string& k);
+    void theme_mouse(int bt, int x, int y);
+    void draw_themes(int& cx, int& cy);
     // Ctrl+C's palette over the input line, as iSekur's: shows while the cursor is in the color code it put there
     // (\x03, \x03NN, \x03NN,BB). fg/bg -1: none; b/u/i go before the code. ponytail: no input-line selection to wrap here
     struct Pal {

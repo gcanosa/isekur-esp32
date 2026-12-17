@@ -968,6 +968,7 @@ void Core::serve_cmd(Buffer* b, const std::string& w, std::string args) {
 using Entry = std::map<std::string, std::string>;
 static std::map<std::string, Entry> catalog;  // name -> its index.json entry
 static long long catalog_at = -1;
+static int catalog_st = 0;  // the pickers': 0 not asked yet, 1 have it, 2 it couldn't be reached
 static std::map<std::string, std::string> mine() {  // the installed ones: name -> the file as it came
     std::map<std::string, std::string> m;
     std::string_view u = user_themes;
@@ -1095,7 +1096,6 @@ void Core::theme_cmd(Buffer* b, std::string args) {
     });
 }
 
-static int catalog_st = 0;  // the webchat's picker: 0 not asked yet, 1 have it, 2 it couldn't be reached
 static std::vector<std::function<void(bool)>> catalog_wait;  // asked while index.json is on its way
 void Core::theme_catalog(std::function<void(bool)> then) {
     long long now = now_ms ? now_ms() : 0;
@@ -1112,29 +1112,39 @@ void Core::theme_catalog(std::function<void(bool)> then) {
         auto w = std::move(catalog_wait);
         catalog_wait.clear();
         for (auto& f : w) f(catalog_at >= 0);
+        ver++;  // a terminal's picker draws it
         if (cast) cast(web_themecat());
     });
 }
 
-// the picker's list, as iSekur's: installed (and which came from the catalog, can go, have a newer version), the catalog's others
+// the pickers' list, as iSekur's: installed (and which came from the catalog, can go, have a newer version), the catalog's others
+ThemeCat Core::theme_cat() const {
+    ThemeCat c;
+    c.st = catalog_st;
+    auto have = theme_names();
+    for (auto& [n, t] : mine()) {
+        c.own.push_back(n);
+        if (catalog.count(n) && hexs(sha256(t)) != catalog[n]["sha256"]) c.upd.push_back(n);
+    }
+    for (auto& [n, e] : catalog) {
+        c.info[n] = e;
+        if (std::find(have.begin(), have.end(), n) == have.end()) c.avail.push_back(n);
+    }
+    return c;
+}
+
 std::string Core::web_themecat() {
     auto arr = [](const std::vector<std::string>& v) {
         std::string o = "[";
         for (auto& x : v) o += (o.size() > 1 ? "," : "") + json_str(x);
         return o + "]";
     };
-    auto have = theme_names();
-    auto m = mine();
-    std::vector<std::string> own, upd, avail, cat;
+    ThemeCat c = theme_cat();
+    std::vector<std::string> cat;
     std::string rm, info;
-    for (auto& [n, t] : m) {
-        own.push_back(n);
-        rm += (rm.empty() ? "" : ",") + json_str(n) + ":" + json_str(n + ".theme in the board's flash");
-        if (catalog.count(n) && hexs(sha256(t)) != catalog[n]["sha256"]) upd.push_back(n);
-    }
-    for (auto& [n, e] : catalog) {
+    for (auto& n : c.own) rm += (rm.empty() ? "" : ",") + json_str(n) + ":" + json_str(n + ".theme in the board's flash");
+    for (auto& [n, e] : c.info) {
         cat.push_back(n);
-        if (std::find(have.begin(), have.end(), n) == have.end()) avail.push_back(n);
         std::string o;
         for (const char* k : {"author", "description", "github", "contact", "added"})
             if (!e[k].empty()) o += (o.empty() ? "" : ",") + json_str(k) + ":" + json_str(e[k]);
@@ -1142,9 +1152,9 @@ std::string Core::web_themecat() {
     }
     std::string base = opt("general", "theme_url");
     if (!base.empty() && base.back() != '/') base += "/";
-    return "{\"t\":\"themecat\",\"themes\":" + arr(have) + ",\"mine\":" + arr(own) + ",\"rm\":{" + rm + "},\"avail\":" + arr(avail) + ",\"info\":{" + info +
-           "},\"cat\":" + arr(cat) + ",\"upd\":" + arr(upd) + ",\"newer\":[],\"shots\":" + json_str(base.rfind("https://", 0) == 0 ? base + "screenshots/" : "") +
-           ",\"st\":\"" + (catalog_st == 1 ? "ok" : catalog_st == 2 ? "off" : "loading") + "\"}";
+    return "{\"t\":\"themecat\",\"themes\":" + arr(theme_names()) + ",\"mine\":" + arr(c.own) + ",\"rm\":{" + rm + "},\"avail\":" + arr(c.avail) + ",\"info\":{" + info +
+           "},\"cat\":" + arr(cat) + ",\"upd\":" + arr(c.upd) + ",\"newer\":[],\"shots\":" + json_str(base.rfind("https://", 0) == 0 ? base + "screenshots/" : "") +
+           ",\"st\":\"" + (c.st == 1 ? "ok" : c.st == 2 ? "off" : "loading") + "\"}";
 }
 
 // ---- /fold: the webchat's arrow on a network's tab too -----------------------------------------------------------

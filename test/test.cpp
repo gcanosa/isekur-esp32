@@ -1211,6 +1211,20 @@ int main(int, char** argv) {
         clock += 400000, c.exec(c.home, "/theme update"), assert(has(c.home->lines.back().text, "ocean is updated") && c.theme.lay("nick_width", "") == "10");
         c.exec(c.home, "/theme remove ocean"), assert(user_themes.empty() && c.theme.name == "default" && theme_names().size() == 46);
         c.exec(c.home, "/theme remove nord"), assert(c.home->lines.back().kind == LK::ERROR);
+        {  // /theme alone in a terminal: the picker; arrows preview, Esc goes back, Enter keeps
+            std::string had = c.theme.name;
+            Tui p(c);
+            p.resize(100, 30), p.input("/theme\r", 7);
+            assert(has(p.render(), "filter: "));
+            p.input("nord", 4), assert(c.theme.name == "nord" && c.opt("general", "theme") == had);
+            p.input("\x1b", 1), p.input("\x1b", 1), assert(c.theme.name == had);
+            p.input("/theme\r", 7), p.input("nord\r", 5), assert(c.opt("general", "theme") == "nord" && c.theme.name == "nord");
+            p.input("/theme\r", 7), p.input("ocean", 5), p.resize(101, 30), assert(has(p.render(), "Enter install"));
+            p.input("\r", 1), assert(c.theme.name == "ocean");  // Enter on the catalog's: installed
+            p.input("/theme\r", 7), p.input("\x1b[3~", 4), p.input("y", 1), assert(user_themes.empty() && c.theme.name == "default");
+            p.resize(20, 6), p.render(), p.input("\x1b", 1);
+            c.exec(c.home, "/set theme " + had);
+        }
         // the webchat's picker: the catalog's themes, install and remove from it
         std::string hid = std::to_string(c.home->id), tc = all(c.web_input("{\"t\":\"theme_cat\",\"buf\":" + hid + "}"));
         assert(has(tc, "\"avail\":[\"ocean\"]") && has(tc, "\"st\":\"ok\"") && has(tc, "\"shots\":\"https://cat.example/screenshots/\"") && has(tc, "\"mine\":[]"));

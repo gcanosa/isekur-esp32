@@ -603,8 +603,9 @@ std::string Tui::render() {
     else if (dlg == 4) draw_keys(cx, cy);
     else if (dlg == 5) draw_logs(cx, cy);
     else if (dlg == 6) draw_ctx();
+    else if (dlg == 7) draw_themes(cx, cy);
     else if (dlg) draw_dialog(cx, cy);
-    if (dlg && !(editing || (dlg == 3 && ssearch) || (dlg == 5 && lfocus == 2))) return pre + "\x1b[?25l" + flush(full);
+    if (dlg && !(editing || (dlg == 3 && ssearch) || (dlg == 5 && lfocus == 2) || (dlg == 7 && tdel.empty()))) return pre + "\x1b[?25l" + flush(full);
 
     return pre + "\x1b[?25l" + flush(full) + "\x1b[0m\x1b[" + std::to_string(cy + 1) + ";" + std::to_string(cx + 1) + "H" + (cursor_was == "off" ? "" : "\x1b[?25h");
 }
@@ -704,6 +705,7 @@ void Tui::sequence(const std::string& s) {
         if (dlg == 4) return keys_mouse(bt, x - 1, y - 1);
         if (dlg == 5) return logs_mouse(bt, x - 1, y - 1);
         if (dlg == 6) return ctx_mouse(bt, x - 1, y - 1);
+        if (dlg == 7) return theme_mouse(bt, x - 1, y - 1);
         if (dlg) return;
         if (bt == 2) return ctx_open(x, y);  // a right click: the nick's or the tab's menu
         if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + (pal_more ? 42 : 38) && y - 1 >= pal.y0 && y - 1 < pal.y0 + (pal_more ? 15 : 8)) return pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
@@ -916,6 +918,7 @@ void Tui::enter_key() {
         return;
     }
     if (irc_lower(trim(t)) == "/keys") { open_keys(); return; }
+    if (irc_lower(trim(t)) == "/theme") { open_themes(); return; }
     if (irc_lower(trim(t)) == "/logs" && !c.log_dir.empty()) { open_logs(); return; }
     if (std::string lt = irc_lower(trim(t)); lt == "/set" || lt == "/servers") {  // alone: the settings window (/servers: at the first network)
         open_settings(lt == "/servers");
@@ -1022,6 +1025,7 @@ void Tui::dialog(const std::string& k) {  // a key: a character, or "\x1b" and i
     if (dlg == 4) return keys_key(k);
     if (dlg == 5) return logs_key(k);
     if (dlg == 6) return ctx_key(k);
+    if (dlg == 7) return theme_key(k);
     auto ks = keys();
     size_t n = dlg == 1 ? PLUGINS.size() : ks.size();
     bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", enter = k == "\r" || k == "\n";
@@ -1587,6 +1591,204 @@ void Tui::keys_mouse(int bt, int x, int y) {
     if (x < kgeo[0] || x >= kgeo[0] + kgeo[1] || y < kgeo[2] - 1 || y > kgeo[2] + kgeo[3] + 1) { dlg = 0; return; }
     int i = ktop + y - kgeo[2];
     if (y >= kgeo[2] && y < kgeo[2] + kgeo[3] && i < n && !kr[i].act.empty()) ksel = i, kmsg.clear(), keys_key("\r");
+}
+
+// ---- /theme alone: the theme picker, as iSekur's --------------------------------------------------------------------
+//   ┌─ Theme ────────────────────────────────┐
+//   │ filter: mi                             │
+//   │ Installed                              │
+//   │ ▸ mirc                                 │
+//   │ ↑↓ preview · Enter keep · Esc back     │
+//   └────────────────────────────────────────┘
+// ponytail: the catalog's themes aren't previewed (that is a download per arrow key); Enter installs one, which shows it
+void Tui::open_themes() {
+    dlg = 7, tq.clear(), tdel.clear(), ttop = 0, tgeo[4] = 0, torig = c.theme.name;
+    c.theme_catalog([](bool) {});
+    theme_find(torig);
+}
+
+Tui::~Tui() {
+    std::lock_guard<std::recursive_mutex> l(c.mu);
+    if (dlg == 7) theme_show(torig);  // gone with the picker open: the theme it had
+    c.screens--;
+}
+
+std::vector<Tui::ThemeRow> Tui::theme_list(const ThemeCat& cat) const {
+    std::string q = irc_lower(tq);
+    std::vector<ThemeRow> out;
+    auto group = [&](const char* head, char kind, const std::vector<std::string>& names, const char* none) {
+        out.push_back({'h', head});
+        size_t n = out.size();
+        for (auto& x : names) if (irc_lower(x).find(q) != std::string::npos) out.push_back({kind, x});
+        if (out.size() == n) out.push_back({'n', none});
+    };
+    group("Installed", 'i', theme_names(), "no theme matches");
+    group("Available", 'a', cat.avail, cat.st == 2 ? "the catalog can't be reached" : cat.st == 0 ? "loading the catalog…" : q.empty() ? "you have every theme in the catalog" : "no theme matches");
+    return out;
+}
+
+// the pickable row at `at`, else the next that way, else the other; -1: none
+static int theme_row(const std::vector<char>& kinds, int at, int step) {
+    int n = (int)kinds.size();
+    at = std::max(0, std::min(at, n - 1));
+    for (int d : {step, -step})
+        for (int i = at; i >= 0 && i < n; i += d)
+            if (kinds[i] == 'i' || kinds[i] == 'a') return i;
+    return -1;
+}
+template <class V> static std::vector<char> kinds_of(const V& l) { std::vector<char> k; for (auto& r : l) k.push_back(r.kind); return k; }
+
+void Tui::theme_show(const std::string& name) {
+    if (name == c.theme.name || !load_theme(name, c.theme)) return;
+    c.ver++;
+    if (c.cast) c.cast(c.web_theme());
+}
+
+void Tui::theme_find(const std::string& name) {
+    auto l = theme_list(c.theme_cat());
+    for (size_t i = 0; i < l.size(); i++)
+        if ((l[i].kind == 'i' || l[i].kind == 'a') && l[i].name == name) { tsel = (int)i; return; }
+    tsel = std::max(0, theme_row(kinds_of(l), 0, 1));
+}
+
+void Tui::theme_move(int at, int step) {
+    auto l = theme_list(c.theme_cat());
+    if (int i = theme_row(kinds_of(l), at, step); i >= 0) {
+        tsel = i;
+        if (l[i].kind == 'i') theme_show(l[i].name);  // the live preview
+    }
+}
+
+void Tui::theme_key(const std::string& k) {
+    ThemeCat cat = c.theme_cat();
+    auto l = theme_list(cat);
+    int n = (int)l.size(), cur = theme_row(kinds_of(l), tsel, 1);
+    auto has = [](const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+    if (!tdel.empty()) {  // uninstall? y does, anything else doesn't
+        std::string name;
+        name.swap(tdel);
+        if (k != "y" && k != "Y") return;
+        theme_show(torig);  // so /theme remove goes back to default only when it takes the one in use
+        if (torig == name) torig = "default";
+        c.exec(c.active, "/theme remove " + name);
+        theme_find(c.theme.name);
+        return;
+    }
+    if (k == "\x1b" || k == "\x03") {  // the filter first, then back to the theme it had
+        if (k == "\x1b" && !tq.empty()) { tq.clear(); theme_find(c.theme.name); return; }
+        theme_show(torig), dlg = 0;
+        return;
+    }
+    if (k == "\r" || k == "\n") {
+        dlg = 0;
+        if (cur >= 0 && l[cur].kind == 'a') { theme_show(torig); c.exec(c.active, "/theme install " + l[cur].name); return; }
+        if (cur >= 0) theme_show(l[cur].name);  // nothing matches: the one on screen
+        if (c.theme.name != torig) c.exec(c.active, "/set theme " + c.theme.name);
+        return;
+    }
+    bool own = cur >= 0 && l[cur].kind == 'i' && has(cat.own, l[cur].name);
+    if (k == "\x1b[15~") {  // F5
+        if (cur >= 0 && has(cat.upd, l[cur].name)) c.exec(c.active, "/theme update " + l[cur].name);
+        return;
+    }
+    if (k == "\x1b[3~" || k == "\x1bu" || k == "\x1bU") {  // Del, Alt+U
+        if (own) tdel = l[cur].name;
+        return;
+    }
+    int rows = std::max(1, tgeo[3]);
+    if (k == "\x1b[A" || k == "\x1bOA") theme_move(std::max(cur, 0) - 1, -1);
+    else if (k == "\x1b[B" || k == "\x1bOB") theme_move(std::max(cur, 0) + 1, 1);
+    else if (k == "\x1b[5~") theme_move(cur - rows, -1);
+    else if (k == "\x1b[6~") theme_move(cur + rows, 1);
+    else if (k == "\x1b[H" || k == "\x1bOH" || k == "\x1b[1~") theme_move(0, 1);
+    else if (k == "\x1b[F" || k == "\x1bOF" || k == "\x1b[4~") theme_move(n - 1, -1);
+    else if (k == "\x7f" || k == "\b") {
+        if (tq.empty()) return;
+        while (!tq.empty() && ((unsigned char)tq.back() & 0xc0) == 0x80) tq.pop_back();
+        if (!tq.empty()) tq.pop_back();
+        ttop = 0, theme_move(0, 1);
+    } else if ((unsigned char)k[0] >= 0x20 && k[0] != 0x7f && tq.size() < 40) tq += k, ttop = 0, theme_move(0, 1);
+}
+
+// the wheel moves, a click picks (twice: Enter)
+void Tui::theme_mouse(int bt, int x, int y) {
+    if (!tgeo[4] || !tdel.empty()) return;
+    if (bt == 64 || bt == 65) return theme_key(bt == 64 ? "\x1b[A" : "\x1b[B");
+    int i = y - tgeo[2], j = ttop + i;
+    if (bt != 0 || i < 0 || i >= tgeo[3] || x <= tgeo[0] || x >= tgeo[0] + tgeo[1] - 1) return;
+    auto l = theme_list(c.theme_cat());
+    if (j >= (int)l.size() || (l[j].kind != 'i' && l[j].kind != 'a')) return;
+    long long now = c.now_ms ? c.now_ms() : 0;
+    bool again = tsel == j && now - tclick < 500;
+    tclick = now;
+    theme_move(j, 1);
+    if (again) theme_key("\r");
+}
+
+void Tui::draw_themes(int& cx, int& cy) {
+    const Theme& T = c.theme;
+    Style def = T.get("default"), bs = over(T.get("menu", "nicklist"), def), ls = over(T.get("menu_border", "separator"), bs), hs = bs, dim = over(T.get("timestamp", "menu"), bs),
+          sl = over(T.get("menu_sel", "tab_active"), bs), in = over(T.get("input"), def);
+    for (Style* st : {&ls, &dim}) st->bg = bs.bg;
+    hs.attr |= A_BOLD;
+    tgeo[4] = 0;
+    if (w < 30 || h < 10) { put(0, h - 2, w, "The terminal is too small for the theme picker (Esc closes it)", over(T.get("error"), def)); return; }
+    ThemeCat cat = c.theme_cat();
+    auto l = theme_list(cat);
+    auto kinds = kinds_of(l);
+    int n = (int)l.size(), rows = std::max(1, std::min({n, h - 9, 14})), bw = std::min(w - 2, 56), x0 = (w - bw) / 2, x1 = x0 + bw, bh = rows + 7;
+    int y0 = std::max(0, (h - bh) / 2 - 1), ly = y0 + 2;
+    int cur = theme_row(kinds, tsel, 1);  // the list changed under it (the catalog came, a theme went)
+    tsel = std::max(0, cur);
+    if (tsel <= ttop) ttop = std::max(0, tsel - 1);  // its heading stays in sight
+    if (tsel >= ttop + rows) ttop = tsel - rows + 1;
+    if (theme_row(kinds, tsel + 1, 1) <= tsel) ttop = n - rows;  // on the last theme: the notes under it show too
+    ttop = std::max(0, std::min(ttop, n - rows));
+    tgeo[0] = x0, tgeo[1] = bw, tgeo[2] = ly, tgeo[3] = rows, tgeo[4] = 1;
+    for (int y = y0; y < y0 + bh && y < h; y++) {
+        if (x0 > 0 && !g[y * w + x0].ch) g[y * w + x0 - 1] = {' ', def};  // never half a wide character beside it
+        if (x1 < w && !g[y * w + x1].ch) g[y * w + x1] = {' ', def};
+        fill(x0, y, x1, bs);
+        put(x0, y, x1, "│", ls), put(x1 - 1, y, x1, "│", ls);
+    }
+    std::string bar;
+    for (int i = 0; i < bw - 2; i++) bar += "─";
+    put(x0, y0, x1, "┌" + bar + "┐", ls), put(x0, y0 + bh - 1, x1, "└" + bar + "┘", ls);
+    put(x0 + 2, y0, x1 - 2, " Theme ", hs);
+    int fx = put(x0 + 2, y0 + 1, x1 - 2, "filter: ", hs);
+    fill(fx, y0 + 1, x1 - 2, in);
+    cx = std::min(put(fx, y0 + 1, x1 - 2, tq, in), x1 - 2), cy = y0 + 1;
+    auto has = [](const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+    for (int i = 0; i < rows && ttop + i < n; i++) {
+        const ThemeRow& r = l[ttop + i];
+        int y = ly + i;
+        if (r.kind == 'h') { put(x0 + 2, y, x1 - 2, r.name, hs); continue; }
+        if (r.kind == 'n') { put(x0 + 4, y, x1 - 2, r.name, dim); continue; }
+        bool on = ttop + i == cur;
+        Style st = on ? sl : bs;
+        fill(x0 + 1, y, x1 - 1, st);
+        int nx = put(x0 + 2, y, x1 - 2, (on ? "▸ " : "  ") + r.name, st);
+        if (r.kind == 'i' && has(cat.own, r.name)) nx = put(nx + 1, y, x1 - 2, "◆", st);  // from the catalog: it can go
+        if (r.kind == 'i' && has(cat.upd, r.name)) nx = put(nx + 1, y, x1 - 2, "↑ update", st);
+        if (r.name == torig) { Style d = dim; d.bg = st.bg; put(nx + 1, y, x1 - 2, "(was)", d); }
+    }
+    std::string hint = "↑↓ preview · type: filter · Enter keep · Esc back";
+    if (cur >= 0) {  // three lines about it: the description, who made it, where and when
+        const std::string& name = l[cur].name;
+        bool own = l[cur].kind == 'i' && has(cat.own, name);
+        if (l[cur].kind == 'a') hint = "Enter install · Esc back";
+        else if (own) hint = std::string(has(cat.upd, name) ? "F5 update · " : "") + "Enter keep · Del uninstall · Esc back";
+        std::map<std::string, std::string> info;
+        if ((l[cur].kind == 'a' || own) && cat.info.count(name)) info = cat.info[name];
+        auto join = [](std::string a, const std::string& b) { return a.empty() ? b : b.empty() ? a : a + " · " + b; };
+        std::string about = info["description"], by = join(info["author"].empty() ? "" : "by " + info["author"], info["contact"]),
+                    at = join(info["github"].empty() ? "" : "@" + info["github"], info["added"].empty() ? "" : "added " + info["added"]);
+        if (info.empty() && l[cur].kind == 'i') about = own ? "From the catalog" : "Comes with the firmware";
+        int y = y0 + bh - 5;
+        for (auto& s : {about, by, at}) put(x0 + 2, y, x1 - 2, s, y == y0 + bh - 5 ? bs : dim), y++;
+    }
+    if (!tdel.empty()) hint = "Delete " + tdel + "? y: yes · n or Esc: no";
+    put(x0 + 2, y0 + bh - 2, x1 - 2, hint, tdel.empty() ? dim : hs);
 }
 
 // ---- /logs: the log browser ---------------------------------------------------------------------------------------
