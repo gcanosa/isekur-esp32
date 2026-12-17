@@ -16,7 +16,7 @@ std::string Core::web_line(const Line& l) {
     std::string f = opt("general", "timestamp");
     return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
            ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : l.badge_kind == 'n' ? ",\"bk\":\"n\"" : "") + "}";
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : l.badge_kind == 'n' || l.badge_kind == 'm' ? std::string(",\"bk\":\"") + l.badge_kind + "\"" : "") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";

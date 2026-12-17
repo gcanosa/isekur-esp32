@@ -1824,32 +1824,34 @@ void Core::tick() {
 bool Core::whois_reply(Server* s, const Msg& m, Buffer* to) {
     const std::string& cmd = m.cmd;
     auto lab = [](const char* l) { return std::string("\x03" "14") + l + "\x0f"; };
+    // 'm': monospaced in the webchat, or a proportional theme font (lounge) breaks the frame and the channel indent
+    auto row = [&](const std::string& t) { next_badge = 'm', print(to, LK::INFO, t); };
     auto boxed = [&](std::string t) {  // wrapped at ~60 columns (at a space, else hard, UTF-8 safe) so a long host keeps the frame
         const size_t W = 60;
         auto width = [](const std::string& x) { size_t w = 0; mirc_walk(x, {}, [&](uint32_t, const Style&) { w++; }); return w; };
         for (bool first = true;; first = false) {
             std::string pre = first ? "\u2502 " : "\u2502   ";
-            if (width(t) <= W) return print(to, LK::INFO, pre + t);
+            if (width(t) <= W) return row(pre + t);
             size_t cut = t.rfind(' ', W);
             if (cut == std::string::npos || cut < W / 3) {
                 cut = W;
                 while (cut && (t[cut] & 0xc0) == 0x80) cut--;
                 if (!cut) cut = W;  // not UTF-8 (a realname can be raw bytes): cut anyway, never loop on it
             }
-            print(to, LK::INFO, pre + t.substr(0, cut));
+            row(pre + t.substr(0, cut));
             t = t.substr(cut + (t[cut] == ' '));
         }
     };
     if (cmd == "311" && m.params.size() > 4) {  // "me nick user host * :real name"; some servers leave out the "*"
         s->whois = irc_lower(m.p(1));
-        print(to, LK::INFO, "\u250c\u2500 whois \x02" + m.p(1) + "\x02 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
+        row("\u250c\u2500 whois \x02" + m.p(1) + "\x02 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
         boxed("\x02" + m.p(1) + "\x02 (" + m.p(2) + "@" + m.p(3) + "): " + m.params.back());
         return true;
     }
     // Unreal's 275 has no nick parameter: "me :Nick is connected via SSL (secure link)"
     bool nonick = cmd == "275" && m.params.size() == 2 && m.p(1).find(' ') != std::string::npos && irc_lower(m.p(1).substr(0, m.p(1).find(' '))) == s->whois;
     if (s->whois.empty() || !((m.params.size() > 2 && irc_lower(m.p(1)) == s->whois) || nonick)) return false;
-    if (cmd == "318") return s->whois.clear(), print(to, LK::INFO, "\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"), true;
+    if (cmd == "318") return s->whois.clear(), row("\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"), true;
     if (cmd[0] == '4' || cmd[0] == '5') return false;  // every reply about this nick goes in the frame (275, 308, 310, 616...); errors don't
     std::string txt;
     if (cmd == "317") {  // nick idle signon :seconds idle, signon time
@@ -1867,7 +1869,7 @@ bool Core::whois_reply(Server* s, const Msg& m, Buffer* to) {
         size_t vis = 8;
         for (auto& c : split(m.p(2), ' ')) {
             if (c.empty()) continue;
-            if (vis > 9 && vis + 1 + c.size() > 60) print(to, LK::INFO, "\u2502 " + ln), ln = "        ", vis = 8;
+            if (vis > 9 && vis + 1 + c.size() > 60) row("\u2502 " + ln), ln = "        ", vis = 8;
             ln += " " + c, vis += 1 + c.size();
         }
         txt = ln;

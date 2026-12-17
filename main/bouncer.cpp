@@ -198,6 +198,8 @@ void Core::bnc_line(BncClient& c, const std::string& raw) {
         bool chan = !to.empty() && s->chantypes.find(to[0]) != std::string::npos, action = text.rfind("\1ACTION ", 0) == 0;
         Buffer* b = find(s, to);
         if (!b && !chan && bufs.size() < MAX_BUFS && to.find(',') == std::string::npos && !to.empty() && to[0] != '*') b = open(s, BT::QUERY, to);
+        // you wrote (not a CTCP reply the client sends by itself): autoaway, as iSekur's
+        if (text.empty() || text[0] != '\1' || action) spoke = true, key_at = moved_at = now_ms();
         // a chat of ours: as if typed here (shown everywhere, encrypted if it is); else as it came
         if (b && (b->type == BT::QUERY || b->joined) && (text.empty() || text[0] != '\1' || action) && s->state == SS::CONNECTED) {
             if (action) text = text.substr(8, text.size() - 8 - (text.back() == '\1'));

@@ -17,12 +17,14 @@ void Core::poke(bool move) {  // someone is here: a key (or only the mouse)
     }
 }
 
-// ---- autoaway: away with nobody attached, or after `idle` minutes without a key; back when you send something ----
+// ---- autoaway: away with nobody attached (console, webchat or bouncer), or after `idle` minutes without a key; back when you send something ----
 static void autoaway(Core& c) {
     long long now = c.now_ms();
-    if (c.attached()) c.gone_at = now;
+    // a bouncer client is somebody on too, as iSekur's
+    bool here = c.attached() || std::any_of(c.bncs.begin(), c.bncs.end(), [](auto& b) { return b->on && !b->done; });
+    if (here) c.gone_at = now;
     long idle = atol(c.opt("autoaway", "idle").c_str()) * 60000, limit = idle ? idle : atol(c.opt("autoaway", "grace").c_str()) * 1000;
-    bool want = c.on("autoaway", "enabled") && ((!c.attached() && now - c.gone_at >= limit) || (idle && now - (c.on("autoaway", "mouse") ? c.moved_at : c.key_at) >= idle));
+    bool want = c.on("autoaway", "enabled") && ((!here && now - c.gone_at >= limit) || (idle && now - (c.on("autoaway", "mouse") ? c.moved_at : c.key_at) >= idle));
     for (auto& s : c.servers) {
         if (s->state != SS::CONNECTED) continue;
         auto announce = [&](const char* key, const std::string& text) {  // "/me is away" in the channels

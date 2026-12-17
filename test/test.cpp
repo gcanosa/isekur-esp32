@@ -191,6 +191,18 @@ int main(int, char** argv) {
         assert(!has(typed("/set autoaway.grace 30"), "AWAY\r\n") && !has(typed("/help"), "AWAY\r\n"));  // settings and looking around send nothing
         assert(has(typed("hi"), "AWAY\r\n"));  // until you send something
         feed(":x 305 me_ :back\r\n");
+        c.cast = nullptr, c.screens = 0;
+        assert(has(run(40), "AWAY :Not here right now\r\n"));
+        feed(":x 306 me_ :away\r\n");
+        auto ph = std::make_shared<BncClient>();  // a bouncer client: attaching isn't sending, its message is
+        ph->on = true, ph->net = s->name;
+        int id = c.bnc_add(ph);
+        assert(!has(run(5), "AWAY"));
+        c.bnc_line(*ph, "PRIVMSG bob :\1VERSION x\1"), assert(!has(run(5), "AWAY\r\n"));  // its own CTCP reply doesn't count
+        c.bnc_line(*ph, "PRIVMSG bob :from the phone"), assert(has(run(5), "AWAY\r\n"));
+        feed(":x 305 me_ :back\r\n");
+        assert(!has(run(40), "AWAY"));  // still on the bouncer: not away again
+        c.bnc_drop(id);
         clock += 60000, c.exec(b, "/away mine"), feed(":x 306 me_ :away\r\n");
         assert(has(run(5), "AWAY :mine") && !has(run(5), "AWAY"));  // yours is left alone
         feed(":x 305 me_ :back\r\n"), c.exec(c.home, "/set autoaway.enabled off"), c.screens = left;
@@ -525,6 +537,7 @@ int main(int, char** argv) {
         {  // /whois framed, as iSekur shows it
             c.select(b);
             feed(":x 311 me_ bob ~bob 1.2.3.4 * :Bob B\r\n"), assert(has(b->lines[b->lines.size() - 2].text, "whois") && has(last(b), "(~bob@1.2.3.4): Bob B"));
+            assert(b->lines.back().badge_kind == 'm' && has(c.web_line(b->lines.back()), "\"bk\":\"m\""));  // monospaced in the webchat
             feed(":x 312 me_ bob tantalum.libera.chat :Amsterdam, NL\r\n"), assert(has(last(b), "tantalum.libera.chat") && has(last(b), "(Amsterdam, NL)"));
             feed(":x 317 me_ bob 3725 1700000000 :seconds idle, signon time\r\n"), assert(has(last(b), "1h2m5s") && has(last(b), "signed on"));
             feed(":x 318 me_ bob :End of /WHOIS list.\r\n"), assert(last(b).rfind("\u2514", 0) == 0 && s->whois.empty());

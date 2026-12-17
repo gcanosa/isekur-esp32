@@ -55,7 +55,7 @@ Later, from any console: `/wifi` says where the board is, `/wifi scan` lists the
 
 | | Turn on | What it does |
 |---|---|---|
-| autoaway | `/set autoaway.enabled on` | Away when no terminal or webchat is open for `autoaway.grace` seconds (30), or after `autoaway.idle` minutes without a key. Back when you return. |
+| autoaway | `/set autoaway.enabled on` | Away when no terminal, webchat or bouncer client is on for `autoaway.grace` seconds (30), or after `autoaway.idle` minutes without a key. Back when you send a message or command. |
 | preview | `/set preview.enabled on` | A card under links: with pictures and players in the webchat, as a line of text in the terminal. |
 | screensaver | `/plugin enable screensaver` | Matrix, particles or stars after `screensaver.idle` minutes (10) without anyone. `/screensaver [name]` starts one now; any key ends it. |
 | twilight | `/set twilight.enabled on` | Warmer colors at night. `/set twilight.location 52.52,13.40` follows the sun where you are, worked out on the board; without it, `twilight.start` to `twilight.end` in `general.timezone`. `/twilight preview` shows it. |
