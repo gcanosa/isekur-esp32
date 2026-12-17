@@ -14,7 +14,7 @@
 #include <string_view>
 #include <vector>
 
-#define ISEKUR_VERSION "0.1.0-esp32"
+#define ISEKUR_VERSION "0.1.1-esp32"
 
 // ---- text.cpp: lifted from iSekur ------------------------------------------
 using Ini = std::map<std::string, std::map<std::string, std::string>>;
