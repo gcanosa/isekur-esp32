@@ -166,6 +166,7 @@ struct Server {
     struct Multi { Msg open; std::string cmd = "PRIVMSG"; std::vector<std::string> lines; };
     std::map<std::string, Multi> multi;      // draft/multiline batches being received, by id
     int label_buf = 0, label_next = 1;       // labeled-response: a typed command is running for that tab: its lines get labels
+    unsigned long wrote = 0;  // lines sent that say or do something, not what the client asks by itself
     bool names_off() const { return caps.count("no-implicit-names") || caps.count("draft/no-implicit-names"); }  // no NAMES after a JOIN
     time_t join_hold = 0;                    // join_wait: the autojoin waits for 396 (the hidden host) until then
     int sts_port = 0;                        // STS: TLS on this port whatever the config says (an upgrade)
@@ -375,6 +376,7 @@ struct Core {
     // extra.cpp
     std::atomic<int> screens{0};                        // SSH terminals attached
     long long key_at = 0, moved_at = 0, gone_at = 0;    // the last key; the last sign of anyone; the last moment somebody was attached
+    bool spoke = false;                                 // you sent a message or command since autoaway last looked
     std::string saver, last_saver;                      // the screensaver running, "" none
     Saver web_saver;
     std::vector<Cell> web_shown;
@@ -525,6 +527,7 @@ struct Core {
     void info_note(Buffer* b, const std::string& text);  // an iSekur notice: its text behind an INFO badge
     char next_badge = 0;
     void exec(Buffer* b, const std::string& text);  // what was typed in tab b: a command or a message
+    void user_exec(Buffer* b, const std::string& line);  // exec() of what you did: `spoke` if it sent something (autoaway)
     void tick();                                    // ~10 times a second: timers, updates to the browsers
     // the network task
     void connected(Server* s);

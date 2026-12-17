@@ -17,7 +17,7 @@ void Core::poke(bool move) {  // someone is here: a key (or only the mouse)
     }
 }
 
-// ---- autoaway: away with nobody attached, or after `idle` minutes without a key; back when you are ----
+// ---- autoaway: away with nobody attached, or after `idle` minutes without a key; back when you send something ----
 static void autoaway(Core& c) {
     long long now = c.now_ms();
     if (c.attached()) c.gone_at = now;
@@ -30,8 +30,9 @@ static void autoaway(Core& c) {
                 for (auto& b : c.bufs) if (b->srv == s.get() && b->type == BT::CHANNEL && b->joined) c.say(b.get(), text, LK::ACTION);
         };
         if (want && !s->away && !s->auto_away) s->auto_away = true, c.send(s.get(), "AWAY :" + c.opt("autoaway", "message")), announce("announce_away", "is away: " + c.opt("autoaway", "message"));
-        else if (!want && s->auto_away) s->auto_away = false, c.send(s.get(), "AWAY"), announce("announce_back", "is back");
+        else if (!want && s->auto_away && (c.spoke || !c.on("autoaway", "enabled"))) s->auto_away = false, c.send(s.get(), "AWAY"), announce("announce_back", "is back");
     }
+    c.spoke = false;
 }
 
 // ---- twilight: warmer colors at night ------------------------------------------
@@ -417,7 +418,7 @@ std::string tz_rule(const std::string& zone) {
 // ---- /plugin: the four, as iSekur's plugin window shows them ----------------------------------
 const std::vector<Plugin> PLUGINS = [] {  // A to Z, wherever a list shows them (the webchat window, /plugin, the console window)
     std::vector<Plugin> v = {
-    {"autoaway", "Away when nobody is attached (no terminal, no webchat) or after a while without a key; back when you return. A /away of yours is left alone."},
+    {"autoaway", "Away when nobody is attached (no terminal, no webchat) or after a while without a key; back when you send a message or command. A /away of yours is left alone."},
     {"preview", "A card under links people post: title, description and picture in the webchat, a line of text in the terminal. The board fetches the pages (https only, never your network)."},
     {"screensaver", "After a while without a key or the mouse, the terminal and the webchat show digital rain, floating particles or drifting stars until you touch something."},
     {"twilight", "Warms the colors after dark, like Night Shift, in the terminal and the webchat. Night is sunset to sunrise where you are, worked out on the board, or the hours you pick."},

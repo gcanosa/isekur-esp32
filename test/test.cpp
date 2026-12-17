@@ -186,7 +186,10 @@ int main(int, char** argv) {
         c.exec(c.home, "/set autoaway.enabled on");
         assert(!has(run(20), "AWAY")), assert(has(run(20), "AWAY :Not here right now\r\n"));
         feed(":x 306 me_ :away\r\n"), assert(s->away && !has(run(5), "AWAY"));
-        c.screens = 1, assert(has(run(2), "AWAY\r\n"));
+        c.screens = 1, c.poke(), assert(!has(run(5), "AWAY"));  // here again, clicking around: still away
+        auto typed = [&](const char* l) { c.web_input("{\"t\":\"input\",\"buf\":" + std::to_string(b->id) + ",\"text\":\"" + l + "\"}"); return run(2); };
+        assert(!has(typed("/set autoaway.grace 30"), "AWAY\r\n") && !has(typed("/help"), "AWAY\r\n"));  // settings and looking around send nothing
+        assert(has(typed("hi"), "AWAY\r\n"));  // until you send something
         feed(":x 305 me_ :back\r\n");
         clock += 60000, c.exec(b, "/away mine"), feed(":x 306 me_ :away\r\n");
         assert(has(run(5), "AWAY :mine") && !has(run(5), "AWAY"));  // yours is left alone
@@ -1571,6 +1574,13 @@ int main(int, char** argv) {
         assert(old == 1 && b->added == n0 + 1 && s->hist.empty());
         c.exec(c.home, "/set server.ex.no_implicit_names off"), s->caps.erase("no-implicit-names"), s->caps.erase("draft/no-implicit-names"), s->caps.erase("znc.in/playback");
         c.disconnected(s, "t"), c.connected(s), feed(":x 001 me :hi\r\n"), sent();
+    }
+    {  // autoaway: closing a tab parts, and still isn't you sending something
+        feed(":" + s->nick + "!u@h JOIN #tmp\r\n");
+        Buffer* tmp = c.find(s, "#tmp"); assert(tmp);
+        auto was = s->wrote;
+        c.spoke = false, c.user_exec(tmp, "/close");
+        assert(!c.find(s, "#tmp") && s->wrote == was + 1 && !c.spoke);
     }
     c.exec(c.home, "/server rename ex two");
     assert(c.opt("server.two", "host") == "irc.example.org" && !c.cfg.count("server.ex"));

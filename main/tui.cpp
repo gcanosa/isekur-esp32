@@ -851,7 +851,7 @@ void Tui::key(uint32_t k) {
     if (!pasted.empty()) {  // paste_confirm: y sends them, anything else puts them back to edit
         std::vector<std::string> v;
         v.swap(pasted);
-        if (k == 'y' || k == 'Y') for (auto& l : v) c.exec(c.active, l);
+        if (k == 'y' || k == 'Y') for (auto& l : v) c.user_exec(c.active, l);
         else {
             for (auto& l : v) line += (line.empty() ? "" : PASTE_NL) + l;
             cur = line.size();
@@ -909,7 +909,7 @@ void Tui::enter_key() {
     std::string l;
     l.swap(line);
     cur = hist_at = 0, bottom = -1;
-    if (c.ask_buf == c.active && !c.ask_web) return c.exec(c.active, l);  // what was asked for: even empty (that cancels), never in the history
+    if (c.ask_buf == c.active && !c.ask_web) return c.user_exec(c.active, l);  // what was asked for: even empty (that cancels), never in the history
     if (trim(l).empty()) return;
     std::string t = trim(l);
     bool secret = t.rfind("/login", 0) == 0 || t.rfind("/passwd", 0) == 0 || t.rfind("/wifi", 0) == 0 || irc_lower(t).rfind("/e2e", 0) == 0 || t.rfind("/backup", 0) == 0 || t.rfind("/restore", 0) == 0 || t.find("pass") != std::string::npos || irc_lower(t).find("identify") != std::string::npos;
@@ -925,10 +925,10 @@ void Tui::enter_key() {
             if (e == std::string::npos) break;
             a = e + 3;
         }
-        if (c.plug_paste(c.active, v) || c.multi_paste(c.active, v)) return;  // pasteguard: a link instead, no question
+        if (c.plug_paste(c.active, v) || c.multi_paste(c.active, v)) { c.spoke = true; return; }  // pasteguard: a link instead, no question
         int max = atoi(c.opt("general", "paste_confirm").c_str());
         if (max > 0 && (int)v.size() > max) { pasted = v; return; }
-        for (auto& one : v) c.exec(c.active, one);
+        for (auto& one : v) c.user_exec(c.active, one);
         return;
     }
     if (irc_lower(trim(t)) == "/keys") { open_keys(); return; }
@@ -945,7 +945,7 @@ void Tui::enter_key() {
         for (size_t i = 0; i < PLUGINS.size(); i++) if (PLUGINS[i].name == w || PLUGINS[i].name == n) dlg = 2, of = PLUGINS[i].name, sel = 0;
         return;
     }
-    c.exec(c.active, l);
+    c.user_exec(c.active, l);
 }
 
 // what the line could become: commands with their usage while the first word is typed; settings with their value after "/set "
@@ -2371,7 +2371,7 @@ void Tui::ctx_run(int i) {
     if (cmd == "/keys") return open_keys();
     if (cmd == "/set" || cmd == "/servers") return open_settings(cmd == "/servers");
     if (cmd.back() == ' ' || cmd.back() == ':') { line = cmd, cur = line.size(); return; }  // you finish it
-    for (auto& l : split(cmd, '\n')) if (!l.empty()) c.exec(b, l);
+    for (auto& l : split(cmd, '\n')) if (!l.empty()) c.user_exec(b, l);
 }
 
 void Tui::ctx_key(const std::string& k) {

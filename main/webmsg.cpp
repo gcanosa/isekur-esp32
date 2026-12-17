@@ -222,7 +222,7 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     }
     Buffer* b = by_id(atoi(m["buf"].c_str()));
     if (!b) return {};
-    if (t == "input") poke(), from_web = true, exec(b, m["text"]), from_web = false;
+    if (t == "input") poke(), from_web = true, user_exec(b, m["text"]), from_web = false;
     else if (t == "lock") { if (lock_on()) set_lock(true); else print(b, LK::INFO, "No lock password yet: /lock sets one and locks"); }  // Alt+S
     else if (t == "fold") fold(b);
     else if (t == "bans") {  // the ban window: the list (mode b, e, I or q), or an add or a lift in it

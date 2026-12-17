@@ -207,7 +207,7 @@ const std::vector<Key> KEYS = {
     {"autoaway", "idle", "0", nullptr, false, "Away by itself when nobody is attached", "minutes without a key; 0: only when nothing is attached"},
     {"autoaway", "grace", "30", nullptr, false, "Away by itself when nobody is attached", "seconds with nothing attached before going away"},
     {"autoaway", "message", "Not here right now", nullptr, false, "Away by itself when nobody is attached", "the away message"},
-    {"autoaway", "mouse", "off", ONOFF, false, "Away by itself when nobody is attached", "moving the mouse counts too, not only typing, clicking and scrolling"},
+    {"autoaway", "mouse", "off", ONOFF, false, "Away by itself when nobody is attached", "moving the mouse keeps you from going away too, not only typing, clicking and scrolling"},
     {"autoaway", "announce_away", "off", ONOFF, false, "Away by itself when nobody is attached", "say \"/me is away: <message>\" in your channels (many dislike it)"},
     {"autoaway", "announce_back", "off", ONOFF, false, "Away by itself when nobody is attached", "say \"/me is back\" in your channels when you return"},
     {"preview", "enabled", "off", ONOFF, false, "A card under links"},
@@ -638,6 +638,9 @@ void Core::send(Server* s, std::string l) {
         if (s->labels.size() > 200) s->labels.erase(s->labels.begin());  // ponytail: an unanswered one goes eventually, not the oldest first
         l = "@label=" + id + " " + l;
     }
+    bool own = false;
+    for (const char* q : {"MARKREAD ", "CHATHISTORY ", "MONITOR ", "ISON "}) own |= l.find(q) != std::string::npos && l.find(q) < l.find(" :");
+    s->wrote += !own;
     s->sendq.push_back(l.substr(0, 510) + "\r\n");
 }
 std::vector<std::string> Core::take(Server* s) {
@@ -1302,6 +1305,14 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
     }
 }
 
+void Core::user_exec(Buffer* b, const std::string& line) {
+    auto wrote = [&] { unsigned long n = 0; for (auto& s : servers) n += s->wrote; return n; };
+    unsigned long was = wrote();
+    bool closing = line.rfind("/close", 0) == 0 || line.rfind("/wc", 0) == 0;  // closing a tab isn't, though it parts
+    bool paste = line.find('\n') != std::string::npos;  // pasteguard sends its link later
+    exec(b, line);
+    if (paste || (!closing && wrote() != was)) spoke = true;
+}
 void Core::exec(Buffer* b, const std::string& text) {
     if (b == ask_buf && from_web == ask_web) {  // the line asked for: never sent, shown or kept
         auto done = std::move(ask_done);
