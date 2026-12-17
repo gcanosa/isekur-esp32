@@ -7,7 +7,7 @@ page = (src / "web/index.html").read_text().replace("@ISEKUR_VERSION@", ver)
 hide = "<style>#plugtabs,#plugref,#plugcfg>.top,#pluglist .b>button:nth-child(3),#pluglist .b>button.del{display:none!important}</style>"
 assert page.count("</head>") == 1 and page.count('id="plugtabs"') == 1
 page = page.replace("</head>", hide + "</head>")
-logo = '<img src="/icon-192.png" alt="" width="96" height="96" style="display:block;margin:0 auto 6px;border-radius:22px">'
+logo = '<img src="/icon-192.png" alt="" width="96" height="96" style="display:block;margin:0 auto 6px">'
 assert page.count("<h1>iSekur</h1>") == 1
 page = page.replace("<h1>iSekur</h1>", logo + "<h1>iSekur</h1>")
 (out / "index.html.gz").write_bytes(gzip.compress(page.encode(), 9, mtime=0))
