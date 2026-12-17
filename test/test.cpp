@@ -1260,7 +1260,7 @@ int main(int, char** argv) {
         c.exec(c.home, "/set send_typing off"), c.select(b), t.render(), c.take(s);
         in("\x1b[200~one\r\ntwo\r\x1b[201~"), in("\r");
         assert(all(c.take(s)) == "PRIVMSG #auto :one\r\nPRIVMSG #auto :two\r\n");
-        clock += 10000, c.take(s), c.exec(c.home, "/set paste_confirm 1"), c.select(b);  // flood control: tokens back
+        clock += 10000, c.take(s), c.exec(c.home, "/set paste_confirm 1"), c.select(b), c.take(s);  // flood control: tokens back; select's MARKREAD goes (only when the real clock ticked)
         in("\x1b[200~a\nb\nc\x1b[201~\r"), assert(has(t.render(), "Send 3 lines") && c.take(s).empty());
         in("n"), assert(c.take(s).empty() && has(t.render(), "a\u2424b\u2424c")), in("\r"), assert(has(t.render(), "Send 3 lines"));
         in("y"), assert(all(c.take(s)) == "PRIVMSG #auto :a\r\nPRIVMSG #auto :b\r\nPRIVMSG #auto :c\r\n");
