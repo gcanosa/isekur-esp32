@@ -1223,6 +1223,14 @@ int main(int, char** argv) {
             p.input("\r", 1), assert(c.theme.name == "ocean");  // Enter on the catalog's: installed
             p.input("/theme\r", 7), p.input("\x1b[3~", 4), p.input("y", 1), assert(user_themes.empty() && c.theme.name == "default");
             p.resize(20, 6), p.render(), p.input("\x1b", 1);
+            // "/theme xx": the names containing it listed, the active one marked; Up and Enter take one
+            c.exec(c.home, "/set theme nord"), p.resize(100, 30), p.input("\x15/theme nor", 11);
+            std::string o = (p.resize(101, 30), p.render());
+            assert(has(o, "nord-light") && has(o, "(current)"));
+            p.input("\x1b[A", 3), p.input("\r", 1), p.input("\r", 1), assert(c.opt("general", "theme") == "nord-light");
+            p.input("/theme ", 7), p.resize(100, 30), assert(has(p.render(), " more"));
+            p.input("\t", 1), p.input("\r", 1), assert(c.opt("general", "theme") == theme_names()[0]);
+            p.input("\x15", 1);
             c.exec(c.home, "/set theme " + had);
         }
         // the webchat's picker: the catalog's themes, install and remove from it

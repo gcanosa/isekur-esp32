@@ -590,11 +590,14 @@ std::string Tui::render() {
     if (!dlg && !asked) {  // live suggestions while a command, or /set's setting, is being typed: Up/Down pick, Enter or Tab take
         auto sg = browsing() ? decltype(suggest()){} : suggest();
         if (sugg_sel >= (int)sg.size()) sugg_sel = -1;
-        for (size_t i = 0; i < sg.size() && (int)i < h - 4; i++) {
-            int y = h - 3 - (int)(sg.size() - 1 - i);
+        int sz = (int)sg.size(), n = std::min(sz, std::max(1, (h - 4) / 2));
+        int off = std::max(0, std::min(sugg_sel >= n - 1 ? sugg_sel - n + 2 : 0, sz - n));  // the highlight stays above "... more"
+        for (int row = 0; row < n; row++) {
+            int i = off + row, y = h - 2 - n + row;
             Style ss = over(T.get("status"), def), sh = over(T.get("status_hi"), ss);
-            if ((int)i == sugg_sel) ss.attr |= A_REV, sh.attr |= A_REV;
+            if (i == sugg_sel) ss.attr |= A_REV, sh.attr |= A_REV;
             fill(x0, y, x1, ss);
+            if (row == n - 1 && i < sz - 1) { put(x0 + 1, y, x1, "... " + std::to_string(sz - i) + " more", ss); break; }
             put(put(x0 + 1, y, x1, sg[i].first, sh) + 2, y, x1, sg[i].second, ss);
         }
     }
@@ -728,7 +731,7 @@ void Tui::sequence(const std::string& s) {
     else if (bound(spec_of(s))) return;
     else if (s == "\x7f" || s == "\b") { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); }  // Alt+Backspace: the word before
     else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // the suggestion list's while it shows, else history
-        if (auto sg = browsing() || (line.find(' ') != std::string::npos && !(line.rfind("/set ", 0) == 0 && line.find(' ', 5) == std::string::npos)) ? decltype(suggest()){} : suggest(); !sg.empty()) {  // after a command's name the line is just its usage: Up/Down stay history's
+        if (auto sg = browsing() || (line.find(' ') != std::string::npos && !(line.rfind("/set ", 0) == 0 && line.find(' ', 5) == std::string::npos) && !(line.rfind("/theme ", 0) == 0 && line.find(' ', 7) == std::string::npos)) ? decltype(suggest()){} : suggest(); !sg.empty()) {  // after a command's name the line is just its usage: Up/Down stay history's
             int n = (int)sg.size();
             sugg_sel = s[1] == 'A' ? (sugg_sel < 0 ? n - 1 : sugg_sel - 1) : std::min(sugg_sel + 1, n - 1);  // above the first: none
             return;
@@ -958,6 +961,10 @@ std::vector<std::pair<std::string, std::string>> Tui::suggest() const {
                 out.push_back({std::string(k.sec) + "." + k.key + " = " + (k.secret ? "***" : c.opt(k.sec, k.key)), k.help});
                 break;
             }
+    } else if (l.rfind("/theme ", 0) == 0 && l.find(' ', 7) == std::string::npos) {  // installed themes containing what's typed, as iSekur's
+        std::string w = l.substr(7);
+        for (auto& n : theme_names()) if (irc_lower(n).find(w) != std::string::npos) out.push_back({n, n == c.theme.name ? "(current)" : ""});
+        if (!w.empty() && std::string("update").rfind(w, 0) == 0) out.push_back({"update", "the catalog's themes you have, to their newest version"});
     } else {  // a command typed in full, and on through its arguments: what it takes and does stays shown
         std::string n = l.substr(1, sp - 1);
         for (auto& k : COMMANDS)
@@ -976,7 +983,7 @@ void Tui::sugg_take() {
     auto sg = suggest();
     int i = std::exchange(sugg_sel, -1);
     if (i < 0 || i >= (int)sg.size()) return;
-    size_t from = line.find(' ') == std::string::npos ? 0 : 5;  // a command, or "/set "'s setting
+    size_t from = line.rfind(' ') + 1;  // a command, "/set "'s setting or "/theme "'s name
     line = line.substr(0, from) + sg[i].first.substr(0, sg[i].first.find(' ')) + " ", cur = line.size();
 }
 
@@ -985,6 +992,11 @@ void Tui::complete() {
         size_t a = line.rfind(' ', cur ? cur - 1 : 0);
         a = a == std::string::npos || a >= cur ? 0 : a + 1;
         std::string w = irc_lower(line.substr(a, cur - a));
+        if (a == 7 && irc_lower(line).rfind("/theme ", 0) == 0) {  // the names listed, even before a letter of one
+            for (auto& s : suggest()) comp.push_back(s.first);
+            if (!comp.empty()) comp_head = line.substr(0, a), comp_tail.clear(), comp_at = 0, line = comp_head + comp[0], cur = line.size();
+            return;
+        }
         if (w.empty()) return;
         comp_head = line.substr(0, a), comp_tail = line.substr(cur), comp_at = 0;
         auto add = [&](const std::string& n, const std::string& end) { if (irc_lower(n).rfind(w, 0) == 0) comp.push_back(n + end); };
@@ -998,7 +1010,6 @@ void Tui::complete() {
         std::sort(ns.begin(), ns.end(), [&](auto& x, auto& y) { return key(x) < key(y); });
         for (auto& n : ns) add(n, a ? " " : sfx);
         for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv) add(b->name, " ");
-        if (line.rfind("/theme ", 0) == 0) for (auto& n : theme_names()) add(n, "");
         if (line.rfind("/set ", 0) == 0 && a == 5) for (auto& k : KEYS) if (strcmp(k.sec, "server")) {
             std::string n = std::string(k.sec) + "." + k.key;
             if (irc_lower(n).rfind(w, 0) == 0 || (!strcmp(k.sec, "general") && irc_lower(k.key).rfind(w, 0) == 0)) comp.push_back(n + " ");  // general's keys by their bare name too
