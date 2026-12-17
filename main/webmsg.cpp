@@ -16,7 +16,7 @@ std::string Core::web_line(const Line& l) {
     std::string f = opt("general", "timestamp");
     return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
            ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : "") + "}";
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : l.badge_kind == 'n' ? ",\"bk\":\"n\"" : "") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
@@ -231,11 +231,9 @@ std::vector<std::string> Core::web_input(const std::string& json) {
         else ban_list(b, mode);
     }
     else if (t == "font") {  // Alt+[ / Alt+] in the webchat: web_font_size a step
-        static const int SZ[] = {12, 13, 14, 15, 16, 18, 20, 22};
-        int was = atoi((opt("general", "web_font_size").empty() ? theme.lay("font_size", "14") : opt("general", "web_font_size")).c_str()), i = 0;
-        while (i < 7 && SZ[i] < was) i++;
-        i = std::clamp(i + (m["d"] == "-1" ? -1 : 1), 0, 7);
-        cfg["general"]["web_font_size"] = std::to_string(SZ[i]), save = true;
+        int was = atoi((opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")).c_str());
+        if (was < 8 || was > 40) was = 14;
+        cfg["general"]["web_font_size"] = std::to_string(std::clamp(was + (m["d"] == "-1" ? -1 : 1), 8, 40)), save = true;  // as iSekur's
         if (cast) cast(web_theme());
     }
     else if (t == "focus") { if (m["pick"] == "1" && b != active) select(b); }

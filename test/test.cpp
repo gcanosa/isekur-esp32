@@ -510,6 +510,7 @@ int main(int, char** argv) {
             feed(":x 333 me_ #auto bob!u@h 1700000000\r\n"), assert(has(last(b), "Topic set by bob (u@h) on 2023-11-"));
             feed(":x 221 me_ +iw\r\n"), assert(last(b) == "Your user mode is [+iw]");
             c.exec(b, "/names"), assert(has(b->lines[b->lines.size() - 2].text, "Users in #auto: ") && last(b)[0] == '[');
+            assert(has(c.web_lines(b, "lines", b->lines.size() - 1, b->lines.size()), "\"bk\":\"n\""));
             size_t n0 = b->lines.size();
             b->naming = true, c.take(s), clock += 60000, feed(":x 366 me_ #auto :End\r\n"), assert(has(all(c.take(s)), "WHO #auto\r\n"));  // the join's WHO
             assert(b->lines.size() == n0);  // and no table: only /names prints it
@@ -1142,6 +1143,8 @@ int main(int, char** argv) {
         c.exec(b, "/set general.web_tree_width 300"), c.exec(b, "/set general.web_tree_width 90"), assert(b->lines.back().kind == LK::ERROR);
         assert(has(c.web_theme(), "\"treew\":\"300\"") && has(c.web_theme(), "\"tsa\":\"left\""));
         c.web_input("{\"t\":\"font\",\"d\":\"1\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.opt("general", "web_font_size") == "15");
+        c.cfg["general"]["web_font_size"] = "22", c.web_input("{\"t\":\"font\",\"d\":\"1\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.opt("general", "web_font_size") == "23");
+        assert(!c.value_err("general", "web_font_size", "41").empty() && c.value_err("general", "web_font_size", "40").empty());
         // log_keep, check_updates
         assert(keep_days("30") == 30 && keep_days("2w") == 14 && keep_days("6m") == 180 && keep_days("1y") == 365 && keep_days("0") == 0);
         assert(keep_days("x") < 0 && keep_days("3q") < 0 && keep_days("12dd") < 0 && keep_days("") < 0);

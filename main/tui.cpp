@@ -120,6 +120,16 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
             cells.push_back({cp, a});
             if (cw == 2) cells.push_back({0, a});
         });
+        if (l.badge_kind == 'n') {  // /names: no marker; dim brackets, the rank mark and the nick as the nick list colors them
+            nick.clear();
+            for (size_t k = 0, at = 0; k < cells.size(); k++) {
+                Cell& ce = cells[k];
+                if (ce.ch == ' ') { at = 0; continue; }
+                bool edge = at++ == 0 || k + 1 == cells.size() || cells[k + 1].ch == ' ';
+                Style s = over(edge ? T.get("timestamp") : at != 2 ? T.get("nicklist") : T.get(ce.ch == '+' ? "nicklist_voice" : "nicklist_op", "nicklist"), def);
+                ce.st.fg = s.fg, ce.st.attr = s.attr;
+            }
+        }
         if (l.badge_kind == 'i') {  // iSekur's notices: INFO in its own colors, then the text
             std::vector<Cell> bd;
             Style bs = note_style(T);
@@ -163,14 +173,15 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         std::vector<std::pair<size_t, size_t>> rows;
         for (size_t at = 0; at < cells.size() || rows.empty();) {
             size_t e = std::min(cells.size(), at + room);
-            if (e < cells.size()) {
+            bool edge = l.badge_kind == 'n' && e < cells.size() && cells[e].ch == ' ';  // /names: a cell ending at the edge stays, or the columns break
+            if (e < cells.size() && !edge) {
                 size_t sp = e;
                 while (sp > at + room / 2 && cells[sp].ch != ' ') sp--;
                 if (cells[sp].ch == ' ' && sp > at) e = sp + 1;
                 else if (cells[e].ch == 0) e--;
             }
             rows.push_back({at, e});
-            at = e;
+            at = e + edge;
             if (cells.empty()) break;
         }
         for (size_t k = l.cards.size(); k-- > 0 && y > y0;) {  // a row for each preview

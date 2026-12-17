@@ -150,7 +150,7 @@ const std::vector<Key> KEYS = {
     {"general", "timestamp_align", "left", "left right", false, "Look", "the time at the left, or at the right edge of the chat (console and webchat)"},
     {"general", "typing_effect", "off", ONOFF, false, "Look", "other people's messages type themselves out, letter by letter (/typing)"},
     {"general", "web_font", "theme", "theme mono sans serif classic terminal humanist", false, "Webchat", "the webchat's font: the theme's, or one of these"},
-    {"general", "web_font_size", "", "12 13 14 15 16 18 20 22", false, "Webchat", "the webchat's text size in px (empty: the theme's; Alt+[ and Alt+] there)"},
+    {"general", "web_font_size", "", nullptr, false, "Webchat", "the webchat's text size in px (empty: the theme's; Alt+[ and Alt+] there)"},
     {"general", "web_tree_lines", "off", ONOFF, false, "Webchat", "faint lines join the webchat's channels to their network"},
     {"general", "web_tree_autohide", "off", ONOFF, false, "Webchat", "the webchat's tab list hides, and slides out at the left edge"},
     {"general", "web_tree_width", "220", nullptr, false, "Webchat", "the webchat's tab list width in px, 120 to 600"},
@@ -1692,7 +1692,7 @@ std::string Core::value_err(const std::string& sec, const std::string& k, const 
     if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return k + " is one of: " + i->choices;
     if (k == "port" && !v.empty() && !number(v, 1, 65535)) return "The port is 1 to 65535";
     if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return "scrollback is 50 to 1000 lines";
-    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"twilight", "day", 1000, 6500}, {"twilight", "ramp", 0, 240}, {"twilight", "fade", 0, 600}, {"preview", "max", 0, 10}, {"general", "web_tree_width", 120, 600}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}, {"general", "lock_idle", 0, 1440}};
+    static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"twilight", "day", 1000, 6500}, {"twilight", "ramp", 0, 240}, {"twilight", "fade", 0, 600}, {"preview", "max", 0, 10}, {"general", "web_tree_width", 120, 600}, {"general", "web_font_size", 8, 40}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}, {"general", "lock_idle", 0, 1440}};
     for (auto& r : RANGE) if (sec == r.sec && k == r.key && !v.empty() && !number(v, r.lo, r.hi)) return k + " is " + std::to_string(r.lo) + " to " + std::to_string(r.hi);
     if ((k == "cpu_levels" || k == "mem_levels") && !v.empty()) {
         int l[3], n = 0;
@@ -1894,7 +1894,7 @@ void Core::names_table(Buffer* to, Buffer* c) {
         grid += "]";
     }
     print(to, LK::INFO, "Users in " + c->name + ": " + std::to_string(v.size()));
-    if (!grid.empty()) print(to, LK::INFO, grid);
+    if (!grid.empty()) next_badge = 'n', print(to, LK::INFO, grid), next_badge = 0;
 }
 
 void Core::wifi_list(Buffer* b, bool show) {
