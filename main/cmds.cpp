@@ -607,15 +607,57 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         b->quiet = q, b->quiet_typing = false, changed(b);
         return info(q == 'a' ? "Quiet mode on: joins, parts, quits, nick changes and mode changes are hidden here" : q == 's' ? "Quiet mode smart: joins, parts, quits, nick changes and mode changes show only for people who spoke in the last 5 minutes" : "Quiet mode off: showing joins, parts, quits, nick changes and mode changes");
     }
-    if (cmd == "win" || cmd == "move") {
+    if (cmd == "win") {
         int n = atoi(args.c_str());
-        if (n < 1 || n > (int)bufs.size()) return cmd == "win" ? true : err("Usage: /move N, in a server, channel or query tab");  // as iSekur's: /win says nothing
-        if (cmd == "win") return select(bufs[n - 1].get()), true;
-        if (b == home || n == 1) return err("The home tab stays first");
-        auto it = std::find_if(bufs.begin(), bufs.end(), [&](auto& x) { return x.get() == b; });
-        auto keep = std::move(*it);
-        keep->placed = true;  // autosort leaves it where you put it
-        bufs.erase(it), bufs.insert(bufs.begin() + (n - 1), std::move(keep)), ver++;
+        if (n >= 1 && n <= (int)bufs.size()) select(bufs[n - 1].get());  // as iSekur's: says nothing when there is no such tab
+        return true;
+    }
+    if (cmd == "move") {  // as iSekur's: this tab to place N among its network's tabs, a network's tab (with its tabs) among the networks
+        int n = atoi(args.c_str());
+        if (n < 1 || !s) return err("Usage: /move N, in a server, channel or query tab");
+        if (b->type == BT::STATUS) {  // before the N'th other network, or after the last; kept as store.order servers
+            std::vector<std::unique_ptr<Buffer>> mine, rest;
+            for (auto& p : bufs) (p->srv == s ? mine : rest).push_back(std::move(p));
+            size_t pos = 0;
+            int seen = 0;
+            for (size_t i = 0; i < rest.size(); i++) {
+                if (rest[i]->srv && rest[i]->type == BT::STATUS && ++seen == n) { pos = i; break; }
+                if (rest[i]->srv || !pos) pos = i + 1;  // after the last network's tabs (the home tab stays first)
+            }
+            rest.insert(rest.begin() + (long)pos, std::make_move_iterator(mine.begin()), std::make_move_iterator(mine.end()));
+            bufs = std::move(rest);
+            std::vector<Server*> ord;
+            std::string v;
+            for (auto& p : bufs) if (p->srv && p->type == BT::STATUS) ord.push_back(p->srv), v += (v.empty() ? "" : ",") + p->srv->name;
+            auto rank = [&](auto& x) { return std::find(ord.begin(), ord.end(), x.get()) - ord.begin(); };
+            std::stable_sort(servers.begin(), servers.end(), [&](auto& x, auto& y) { return rank(x) < rank(y); });
+            if (opt("store.order", "servers") != v) cfg["store.order"]["servers"] = v, save = true;
+        } else {
+            auto it = std::find_if(bufs.begin(), bufs.end(), [&](auto& x) { return x.get() == b; });
+            auto keep = std::move(*it);
+            bufs.erase(it);
+            size_t pos = 0;  // after the N-1'th of its network's other tabs, or its last
+            int seen = 0;
+            for (size_t i = 0; i < bufs.size(); i++)
+                if (bufs[i]->srv == s && (bufs[i]->type == BT::STATUS || seen++ < n - 1)) pos = i + 1;
+            keep->placed = true;  // autosort leaves it where you put it
+            bufs.insert(bufs.begin() + (long)pos, std::move(keep));
+            // the autojoin list follows the tabs: the channels join in their order at the next start
+            std::string aj = opt(sec, "autojoin");
+            std::vector<std::string> l;
+            for (auto& x : split(aj, ',')) if (!trim(x).empty()) l.push_back(trim(x));
+            auto at = [&](const std::string& e) {
+                std::string chan;
+                for (size_t i = 0; i < bufs.size(); i++)
+                    if (bufs[i]->srv == s && bufs[i]->type == BT::CHANNEL && irc_lower(bufs[i]->name) == irc_lower(word(chan = e))) return i;
+                return bufs.size();
+            };
+            std::stable_sort(l.begin(), l.end(), [&](auto& x, auto& y) { return at(x) < at(y); });
+            std::string o;
+            for (auto& e : l) o += (o.empty() ? "" : ",") + e;
+            if (!l.empty() && o != aj) cfg[sec]["autojoin"] = o, save = true;
+        }
+        ver++;
         if (cast) cast(web_order());
         return true;
     }

@@ -261,9 +261,10 @@ int main(int, char** argv) {
         p.input("/plugin\r", 8);
         std::string o = p.render();
         assert(has(o, "Plugins") && has(o, "twilight") && !has(o, "?25h"));
-        p.input("\x1b[B ", 4), p.render(), assert(c.on("preview", "enabled"));  // Space on the second one
-        p.input(" ", 1), assert(!c.on("preview", "enabled"));
-        p.input("\x1b[B\x1b[B\r", 7), assert(has(p.render(), "Preview"));  // twilight's own page
+        bool was = c.on("autosort", "enabled");
+        p.input("\x1b[B ", 4), p.render(), assert(c.on("autosort", "enabled") != was);  // Space on the second one (A to Z)
+        p.input(" ", 1), assert(c.on("autosort", "enabled") == was);
+        p.input("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r", 37), assert(has(p.render(), "Preview"));  // twilight's own page, the last
         p.input("\x1b[B\r", 4), assert(c.opt("twilight", "mode") == "sun");  // a list goes round: always, then sun
         p.input("\x1b[B\r\x15", 5), p.input("48.85,2.35\r", 11), assert(c.opt("twilight", "location") == "48.85,2.35");
         p.input("\r\x15", 2), p.input("nowhere\r", 8), assert(c.opt("twilight", "location") == "48.85,2.35" && has(p.render(), "latitude,longitude"));
@@ -337,6 +338,16 @@ int main(int, char** argv) {
         std::string seen;
         c.power_apply = [&] { seen = c.opt("general", "power_save"); };
         c.exec(c.home, "/set power_save on"), assert(seen == "on");
+        {   // the webchat's leaf: told on a change, and to a page that connects
+            std::vector<std::string> told;
+            auto was = c.cast;
+            c.cast = [&](const std::string& m) { told.push_back(m); };
+            auto ps = [&](bool on) { for (auto& m : c.web_snapshot()) if (m == std::string("{\"t\":\"ps\",\"on\":") + (on ? "true}" : "false}")) return true; return false; };
+            c.exec(c.home, "/set power_save on"), assert(std::count(told.begin(), told.end(), "{\"t\":\"ps\",\"on\":true}") == 1 && ps(true) && !ps(false));
+            c.exec(c.home, "/set power_save off"), assert(std::count(told.begin(), told.end(), "{\"t\":\"ps\",\"on\":false}") == 1 && ps(false));
+            c.cast = was;
+            assert(std::is_sorted(PLUGINS.begin(), PLUGINS.end(), [](const Plugin& a, const Plugin& b) { return strcmp(a.name, b.name) < 0; }));  // the plugin list: A to Z
+        }
         c.exec(c.home, "/set power_save off"), assert(seen == "off");
         c.power_apply = nullptr;
     }
@@ -1328,7 +1339,15 @@ int main(int, char** argv) {
         // autosort: a network's tabs together, A to Z; a /moved one stays
         c.plug_tick();
         { std::vector<std::string> v; for (auto& x : c.bufs) if (x->srv == s && x.get() != s->status) v.push_back(irc_lower(x->name)); assert(c.bufs[1].get() == s->status && std::is_sorted(v.begin(), v.end())); }
-        c.exec(c.find(s, "zed"), "/move 3"), c.plug_tick(), assert(c.bufs[2]->name == "zed" && c.bufs[2]->placed);
+        c.exec(c.find(s, "zed"), "/move 1"), c.plug_tick(), assert(c.bufs[2]->name == "zed" && c.bufs[2]->placed);  // first among its network's tabs: right after its server tab
+        {   // /move N counts a network's own tabs (the webchat's drag sends that): never above its server tab, never past the network, 9999 is the end
+            Buffer* z = c.find(s, "zed");
+            size_t last = 0;
+            for (size_t i = 0; i < c.bufs.size(); i++) if (c.bufs[i]->srv == s) last = i;
+            c.exec(z, "/move 9999"), assert(c.bufs[0].get() == c.home && c.bufs[1].get() == s->status && c.bufs[last].get() == z);
+            c.exec(z, "/move 2"), assert(c.bufs[1].get() == s->status && c.bufs[3].get() == z);
+            c.exec(c.home, "/move 1"), assert(c.home->lines.back().kind == LK::ERROR && has(c.home->lines.back().text, "Usage: /move N") && c.bufs[0].get() == c.home);
+        }
         // awaylog and push: while the server has you away
         std::vector<std::string> urls;
         c.get_file = [&](const std::string& u, size_t, std::function<void(bool, const std::string&)> done) { urls.push_back(u), done(true, "{}"); };

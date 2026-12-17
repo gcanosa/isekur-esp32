@@ -477,9 +477,12 @@ void Core::init(const Ini& c) {
     print(home, LK::INFO, "\x03" "01,09" "\x02" " NEW HERE? " "\x0f" " Type " "\x03" "11" "\x02" "/guide" "\x0f" " for a quick tour of the first steps and features");
     bool none = std::none_of(cfg.begin(), cfg.end(), [](auto& x) { return x.first.rfind("server.", 0) == 0; });
     if (none && on("general", "show_guide")) guide_cmd(home, "1");  // the first start: the first steps are what you see
+    std::vector<std::string> nets;  // the networks, in the order /move left them (store.order), the rest after
+    for (auto& n : split(opt("store.order", "servers"), ',')) if (cfg.count("server." + n) && std::find(nets.begin(), nets.end(), n) == nets.end()) nets.push_back(n);
     for (auto& [sec, kv] : cfg)
-        if (sec.rfind("server.", 0) == 0)
-            if (Server* s = add_server(sec.substr(7))) s->want = on(sec, "autoconnect") && !opt(sec, "host").empty();
+        if (sec.rfind("server.", 0) == 0 && std::find(nets.begin(), nets.end(), sec.substr(7)) == nets.end()) nets.push_back(sec.substr(7));
+    for (auto& n : nets)
+        if (Server* s = add_server(n)) s->want = on("server." + n, "autoconnect") && !opt("server." + n, "host").empty();
     if (servers.empty()) print(home, LK::INFO, "No network yet: /server irc.example.org 6697 -tls -name example");
 }
 
@@ -1778,6 +1781,7 @@ void Core::set(Buffer* b, std::string args) {
     print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? "********" : v));
     if (sec == "web" && web_apply) web_apply();
     if (k == "power_save" && power_apply) power_apply();
+    if (k == "power_save" && cast) cast(std::string("{\"t\":\"ps\",\"on\":") + (on("general", "power_save") ? "true}" : "false}"));
     if (sec == "bnc" && bnc_apply) bnc_apply();
 }
 

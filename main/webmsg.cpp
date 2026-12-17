@@ -117,6 +117,7 @@ std::vector<std::string> Core::web_snapshot() {
     lines(active);
     for (auto& b : bufs) if (b.get() != active) lines(b.get());
     v.push_back("{\"t\":\"update\",\"ver\":" + json_str(update_ver) + "}");
+    v.push_back(std::string("{\"t\":\"ps\",\"on\":") + (on("general", "power_save") ? "true}" : "false}"));  // the leaf
     return v;
 }
 

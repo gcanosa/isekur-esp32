@@ -415,7 +415,8 @@ std::string tz_rule(const std::string& zone) {
 }
 
 // ---- /plugin: the four, as iSekur's plugin window shows them ----------------------------------
-const std::vector<Plugin> PLUGINS = {
+const std::vector<Plugin> PLUGINS = [] {  // A to Z, wherever a list shows them (the webchat window, /plugin, the console window)
+    std::vector<Plugin> v = {
     {"autoaway", "Away when nobody is attached (no terminal, no webchat) or after a while without a key; back when you return. A /away of yours is left alone."},
     {"preview", "A card under links people post: title, description and picture in the webchat, a line of text in the terminal. The board fetches the pages (https only, never your network)."},
     {"screensaver", "After a while without a key or the mouse, the terminal and the webchat show digital rain, floating particles or drifting stars until you touch something."},
@@ -430,7 +431,10 @@ const std::vector<Plugin> PLUGINS = {
     {"push", "Your highlights and private messages to your phone while you're away or nothing is attached: ntfy (no account) or a Telegram bot. /push test checks it."},
     {"eventshidemgr", "Runs of joins, parts, quits and other events folded into one row, \"3 joined, 2 left\", in the terminal (Alt+E opens them) and the webchat (a click). Logs keep every line."},
     {"dropzone", "Drop a file on the webchat (or paste a screenshot) and it goes to a file host: litterbox (the link lasts `expire`), else uguu. The link shows in your tab to copy, or is said there (action send). Up to 5 MB; whoever has the link can open the file."},
-};
+    };
+    std::sort(v.begin(), v.end(), [](const Plugin& a, const Plugin& b) { return strcmp(a.name, b.name) < 0; });
+    return v;
+}();
 static const Plugin* plugin(const std::string& n) {
     for (auto& p : PLUGINS) if (n == p.name) return &p;
     return nullptr;
