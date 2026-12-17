@@ -825,8 +825,11 @@ int main(int, char** argv) {
         c.ota_flash = [&](std::string i) { flashed.push_back(i); };
         c.ota_get = [&](const std::string&) { gets++; };
         c.ota_info = [] { return std::string("slot ota_0"); };
-        c.exec(c.home, "/update now"), assert(c.home->lines.back().kind == LK::ERROR && !gets);        // no update.url
-        c.exec(c.home, "/update https://example.org/x.bin"), assert(gets == 1 && c.ota_busy);
+        assert(c.opt("update", "url") == "https://github.com/gcanosa/isekur-esp32/releases/latest/download/isekur-esp32-n16r8.bin");  // this project's latest, unless set
+        c.exec(c.home, "/update now"), assert(c.ask_buf == c.home && !gets && !c.ota_busy);                // it asks first, with the risk
+        c.exec(c.home, "no"), assert(!gets && !c.ota_busy && has(c.home->lines.back().text, "Not updated"));
+        c.exec(c.home, "/update now"), c.exec(c.home, ""), assert(!gets && has(c.home->lines.back().text, "Cancelled"));
+        c.exec(c.home, "/update https://example.org/x.bin"), assert(!gets), c.exec(c.home, "YES"), assert(gets == 1 && c.ota_busy);
         c.exec(c.home, "/update now"), assert(has(c.home->lines.back().text, "under way") && gets == 1);
         c.update_got(img, hex(img), "x"), assert(flashed.size() == 1 && !c.ota_busy);
         memcpy(&img[48], ISEKUR_VERSION "\0", sizeof ISEKUR_VERSION);
@@ -1028,6 +1031,25 @@ int main(int, char** argv) {
             sg.input("/jo", 3), sg.input("\x1b[B", 3), sg.input("\t", 1), sg.resize(100, 30), assert(has(sg.render(), "/join    "));  // the line, the cursor after its space
             sg.input("\x15/zzold\r/se\r", 12);  // /se: /set, /server... would list
             sg.input("\x1b[A", 3), sg.input("\x1b[A", 3), sg.resize(100, 30), assert(has(sg.render(), "/zzold"));
+            // a bare setting name finds general's keys; a command typed in full, and its arguments, keep its usage shown
+            sg.input("\x15/set tab", 10), sg.resize(100, 30), assert(has(sg.render(), "general.tab_bar_position ="));
+            sg.input("\x15/part", 7), sg.resize(100, 30), assert(has(sg.render(), "Leave a channel"));
+            sg.input(" #x", 3), sg.resize(100, 30), assert(has(sg.render(), "[#channel] [message]"));
+            sg.input("\x15", 1);
+            // a right click: the console tab's menu, then a nick's; Esc closes, a click on an item runs it
+            c.select(b);
+            Tui rc(c);
+            rc.resize(100, 30), rc.render();
+            rc.input("\x1b[<2;3;2M", 9), assert(has(rc.render(), "Servers"));
+            rc.input("\x1b", 1), assert(!has(rc.render(), "Servers"));
+            bool nick_menu_shown = false;
+            for (int y = 3; y < 9 && !nick_menu_shown; y++) {
+                rc.input(("\x1b[<2;95;" + std::to_string(y) + "M").c_str(), 12);
+                nick_menu_shown = has(rc.render(), "Whois");
+                if (!nick_menu_shown) rc.input("\x1b", 1);
+            }
+            assert(nick_menu_shown);
+            rc.input("\x1b", 1), assert(!has(rc.render(), "Whois"));
             c.select(b);
         }
         feed(":carol!u@h PRIVMSG #auto :plain\r\n"), assert(!b->lines.back().typed_at);
@@ -1115,7 +1137,9 @@ int main(int, char** argv) {
         assert(ver_newer("0.2.0-esp32", "0.1.0-esp32") && ver_newer("0.10.0", "0.9.9") && !ver_newer("0.1.0-esp32", "0.1.0-esp32") && !ver_newer("junk", "0.1.0"));
         std::string peeked;
         c.ota_peek = [&](const std::string& u) { peeked = u; };
-        c.update_at = 0, c.update_tick(), assert(peeked.empty());  // no update.url
+        c.exec(c.home, "/set general.check_updates off"), c.update_at = 0, c.update_tick(), assert(peeked.empty());  // off: nothing is fetched
+        c.exec(c.home, "/set general.check_updates on"), c.update_tick();                                           // on, by default this project's release
+        assert(peeked == "https://github.com/gcanosa/isekur-esp32/releases/latest/download/isekur-esp32-n16r8.bin.version"), peeked.clear();
         c.exec(c.home, "/set update.url https://example.org/r/isekur-esp32-n16r8.bin"), clock += 200000, c.update_tick();
         assert(peeked == "https://example.org/r/isekur-esp32-n16r8.bin.version");
         peeked.clear(), c.update_tick(), assert(peeked.empty());  // once a day

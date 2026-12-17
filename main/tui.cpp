@@ -461,12 +461,15 @@ std::string Tui::render() {
             put(ex, y, tx + side, un, st);
         }
     }
+    nl_names.clear(), nl_x0 = nl_x1 = 0;
     if (right) {
         Style nl = T.get("nicklist"), bd = over(T.get("nicklist_border"), def);
         std::vector<const Nick*> v;
         for (auto& [k, e] : b->nicks) v.push_back(&e);
         auto rank = [&](const Nick* n) { return n->prefix.empty() ? 99 : (int)s->prefix_chars.find(n->prefix[0]); };
         std::stable_sort(v.begin(), v.end(), [&](auto x, auto y) { return rank(x) < rank(y); });
+        for (auto n : v) nl_names.push_back(n->nick);
+        nl_x0 = nl0, nl_x1 = nl0 + right, nl_y0 = yt;
         for (int y = yt; y < h - 2; y++) {
             fill(nl0, y, nl0 + right, nl);
             put(nl_left ? nl0 + right - 1 : nl0, y, nl0 + right, "│", bd);
@@ -599,6 +602,7 @@ std::string Tui::render() {
     if (dlg == 3) draw_settings(cx, cy);
     else if (dlg == 4) draw_keys(cx, cy);
     else if (dlg == 5) draw_logs(cx, cy);
+    else if (dlg == 6) draw_ctx();
     else if (dlg) draw_dialog(cx, cy);
     if (dlg && !(editing || (dlg == 3 && ssearch) || (dlg == 5 && lfocus == 2))) return pre + "\x1b[?25l" + flush(full);
 
@@ -699,14 +703,15 @@ void Tui::sequence(const std::string& s) {
         if (dlg == 3) return settings_mouse(bt, x - 1, y - 1);
         if (dlg == 4) return keys_mouse(bt, x - 1, y - 1);
         if (dlg == 5) return logs_mouse(bt, x - 1, y - 1);
+        if (dlg == 6) return ctx_mouse(bt, x - 1, y - 1);
         if (dlg) return;
+        if (bt == 2) return ctx_open(x, y);  // a right click: the nick's or the tab's menu
         if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + (pal_more ? 42 : 38) && y - 1 >= pal.y0 && y - 1 < pal.y0 + (pal_more ? 15 : 8)) return pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
         if (bt == 0 && pal_on()) pal_put();  // a click outside it: the pick goes in, then the click does what it does
         if (bt == 64) scroll(-1);
         else if (bt == 65) scroll(1);
         else if (bt == 0 && pane[2] && x - 1 >= pane[0] && x - 1 < pane[2] && y - 1 >= pane[1] && y - 1 < pane[3]) swap_panes();
-        else if (bt == 0 && y >= 2 && y < 2 + top_rows && !top_tabs.empty()) { for (auto& t : top_tabs) if (t[3] == y - 2 && x - 1 >= t[0] && x - 1 < t[1] && t[2] < (int)c.bufs.size()) c.select(c.bufs[t[2]].get()); }
-        else if (bt == 0 && x - 1 >= tabs_x && x - 1 < tabs_x + tabs_w && y - 2 >= 0 && y - 2 < h - 3 && tabs_from + y - 2 < (int)tab_rows.size() && tab_rows[tabs_from + y - 2] < (int)c.bufs.size()) c.select(c.bufs[tab_rows[tabs_from + y - 2]].get());
+        else if (Buffer* t = bt == 0 ? tab_at(x, y) : nullptr) c.select(t);
         return;
     }
     if (dlg && s != "[200~" && s != "[201~") return dialog("\x1b" + s);
@@ -721,7 +726,7 @@ void Tui::sequence(const std::string& s) {
     else if (bound(spec_of(s))) return;
     else if (s == "\x7f" || s == "\b") { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); }  // Alt+Backspace: the word before
     else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // the suggestion list's while it shows, else history
-        if (auto sg = browsing() ? decltype(suggest()){} : suggest(); !sg.empty()) {
+        if (auto sg = browsing() || (line.find(' ') != std::string::npos && !(line.rfind("/set ", 0) == 0 && line.find(' ', 5) == std::string::npos)) ? decltype(suggest()){} : suggest(); !sg.empty()) {  // after a command's name the line is just its usage: Up/Down stay history's
             int n = (int)sg.size();
             sugg_sel = s[1] == 'A' ? (sugg_sel < 0 ? n - 1 : sugg_sel - 1) : std::min(sugg_sel + 1, n - 1);  // above the first: none
             return;
@@ -913,8 +918,7 @@ void Tui::enter_key() {
     if (irc_lower(trim(t)) == "/keys") { open_keys(); return; }
     if (irc_lower(trim(t)) == "/logs" && !c.log_dir.empty()) { open_logs(); return; }
     if (std::string lt = irc_lower(trim(t)); lt == "/set" || lt == "/servers") {  // alone: the settings window (/servers: at the first network)
-        dlg = 3, scat.clear(), sq.clear(), ssearch = editing = false, sfocus = 1, sel = stop = sctop = 0, said.clear();
-        if (lt == "/servers" && !c.servers.empty()) scat = "server." + c.servers[0]->name;
+        open_settings(lt == "/servers");
         return;
     }
     if (irc_lower(t).rfind("/plugin", 0) == 0) {  // its window; what was asked, done first
@@ -942,10 +946,23 @@ std::vector<std::pair<std::string, std::string>> Tui::suggest() const {
         for (auto& k : KEYS) {
             if (!strcmp(k.sec, "server")) continue;  // server.<name>.*: /set server lists them
             std::string n = std::string(k.sec) + "." + k.key;
-            if (n.rfind(w, 0) == 0 && out.size() < 6) out.push_back({n + " = " + (k.secret ? "***" : c.opt(k.sec, k.key)), k.help});
+            if ((n.rfind(w, 0) == 0 || (!strcmp(k.sec, "general") && std::string(k.key).rfind(w, 0) == 0)) && out.size() < 6) out.push_back({n + " = " + (k.secret ? "***" : c.opt(k.sec, k.key)), k.help});
         }
+    } else if (l.rfind("/set ", 0) == 0) {  // "/set key value": that setting stays shown
+        std::string w = l.substr(5, l.find(' ', 5) - 5);
+        for (auto& k : KEYS)
+            if (strcmp(k.sec, "server") && (std::string(k.sec) + "." + k.key == w || (!strcmp(k.sec, "general") && w == k.key))) {
+                out.push_back({std::string(k.sec) + "." + k.key + " = " + (k.secret ? "***" : c.opt(k.sec, k.key)), k.help});
+                break;
+            }
+    } else {  // a command typed in full, and on through its arguments: what it takes and does stays shown
+        std::string n = l.substr(1, sp - 1);
+        for (auto& k : COMMANDS)
+            if (n == k.name || (" " + std::string(k.aliases) + " ").find(" " + n + " ") != std::string::npos) {
+                out.push_back({"/" + std::string(k.name) + " " + k.usage, k.summary});
+                break;
+            }
     }
-    if (out.size() == 1 && irc_lower(out[0].first.substr(0, out[0].first.find(' '))) == trim(l)) out.clear();  // typed in full already
     return out;
 }
 
@@ -979,7 +996,10 @@ void Tui::complete() {
         for (auto& n : ns) add(n, a ? " " : sfx);
         for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv) add(b->name, " ");
         if (line.rfind("/theme ", 0) == 0) for (auto& n : theme_names()) add(n, "");
-        if (line.rfind("/set ", 0) == 0 && a == 5) for (auto& k : KEYS) if (strcmp(k.sec, "server")) add(std::string(k.sec) + "." + k.key, " ");
+        if (line.rfind("/set ", 0) == 0 && a == 5) for (auto& k : KEYS) if (strcmp(k.sec, "server")) {
+            std::string n = std::string(k.sec) + "." + k.key;
+            if (irc_lower(n).rfind(w, 0) == 0 || (!strcmp(k.sec, "general") && irc_lower(k.key).rfind(w, 0) == 0)) comp.push_back(n + " ");  // general's keys by their bare name too
+        }
         if (comp.empty()) return;
     } else comp_at = (comp_at + 1) % comp.size();
     line = comp_head + clean(comp[comp_at]), cur = line.size(), line += comp_tail;
@@ -1001,6 +1021,7 @@ void Tui::dialog(const std::string& k) {  // a key: a character, or "\x1b" and i
     if (dlg == 3) return settings_key(k);
     if (dlg == 4) return keys_key(k);
     if (dlg == 5) return logs_key(k);
+    if (dlg == 6) return ctx_key(k);
     auto ks = keys();
     size_t n = dlg == 1 ? PLUGINS.size() : ks.size();
     bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB", enter = k == "\r" || k == "\n";
@@ -2076,5 +2097,104 @@ void Tui::pal_mouse(int x, int y) {
     else if (r == sr && cx >= 0 && cx < 9) {
         bool* t[3] = {&pal.b, &pal.u, &pal.i};
         *t[cx / 3] = !*t[cx / 3];
+    }
+}
+
+// ---- right click: the nick list's and the tabs' menus (dlg 6) --------------------------------------------------
+Buffer* Tui::tab_at(int x, int y) const {
+    if (y >= 2 && y < 2 + top_rows && !top_tabs.empty()) {
+        Buffer* r = nullptr;
+        for (auto& t : top_tabs) if (t[3] == y - 2 && x - 1 >= t[0] && x - 1 < t[1] && t[2] < (int)c.bufs.size()) r = c.bufs[t[2]].get();
+        return r;
+    }
+    if (x - 1 >= tabs_x && x - 1 < tabs_x + tabs_w && y - 2 >= 0 && y - 2 < h - 3 && tabs_from + y - 2 < (int)tab_rows.size() && tab_rows[tabs_from + y - 2] < (int)c.bufs.size())
+        return c.bufs[tab_rows[tabs_from + y - 2]].get();
+    return nullptr;
+}
+
+void Tui::open_settings(bool servers) {
+    dlg = 3, scat.clear(), sq.clear(), ssearch = editing = false, sfocus = 1, sel = stop = sctop = 0, said.clear();
+    if (servers && !c.servers.empty()) scat = "server." + c.servers[0]->name;
+}
+
+void Tui::ctx_open(int x, int y) {
+    int px = x - 1, py = y - 1;
+    cm = Ctx();
+    if (nl_x1 > nl_x0 && px >= nl_x0 && px < nl_x1 && py > nl_y0 && py < h - 2) {
+        size_t i = py - nl_y0 - 1;
+        if (i < nl_names.size() && !(py == h - 3 && nl_names.size() > i + 1)) cm.buf = c.active, cm.head = nl_names[i], cm.items = c.nick_menu(c.active, nl_names[i]);
+    } else if (Buffer* t = tab_at(x, y)) cm.buf = t, cm.head = t->type == BT::STATUS && t->srv ? t->srv->name : t->name, cm.items = c.tab_menu(t);
+    if (cm.items.empty()) return;
+    cm.head = clean(cm.head), cm.x = px, cm.y = py, dlg = 6;
+    while (cm.sel < (int)cm.items.size() && cm.items[cm.sel].first.empty()) cm.sel++;
+}
+
+// the item's command, as the webchat runs it: "?question\ncommands" asks first, one ending in a space or ':' waits in the line, the rest go now
+void Tui::ctx_run(int i) {
+    if (i < 0 || i >= (int)cm.items.size() || cm.items[i].first.empty()) return;
+    std::string cmd = cm.items[i].second;
+    Buffer* b = cm.buf;
+    bool live = false, was_ask = cm.ask;
+    for (auto& x : c.bufs) live |= x.get() == b;  // the tab may have closed meanwhile
+    dlg = 0;
+    if (!live || cmd.empty()) return;
+    if (cmd[0] == '?' && !was_ask) {
+        size_t nl = cmd.find('\n');
+        if (nl == std::string::npos) return;
+        cm.head = clean(cmd.substr(1, nl - 1)), cm.items = {{"Yes", cmd.substr(nl + 1)}, {"No", ""}}, cm.ask = true, cm.sel = 1, dlg = 6;
+        return;
+    }
+    if (cmd == "/keys") return open_keys();
+    if (cmd == "/set" || cmd == "/servers") return open_settings(cmd == "/servers");
+    if (cmd.back() == ' ' || cmd.back() == ':') { line = cmd, cur = line.size(); return; }  // you finish it
+    for (auto& l : split(cmd, '\n')) if (!l.empty()) c.exec(b, l);
+}
+
+void Tui::ctx_key(const std::string& k) {
+    int n = (int)cm.items.size();
+    bool up = k == "\x1b[A" || k == "\x1bOA", down = k == "\x1b[B" || k == "\x1bOB";
+    auto step = [&](int d) { for (int i = cm.sel + d; i >= 0 && i < n; i += d) if (!cm.items[i].first.empty()) { cm.sel = i; return; } };
+    if (up) step(-1);
+    else if (down) step(1);
+    else if (k == "\r" || k == "\n" || k == " ") ctx_run(cm.sel);
+    else if (cm.ask && (k == "y" || k == "Y")) ctx_run(0);
+    else if (k == "\x1b" || k == "\x03" || k == "q" || k == "\x1b[D" || (cm.ask && (k == "n" || k == "N"))) dlg = 0;
+}
+
+void Tui::ctx_mouse(int bt, int x, int y) {  // the wheel moves; a click on an item runs it, anywhere else closes
+    if (bt == 64 || bt == 65) return ctx_key(bt == 64 ? "\x1b[A" : "\x1b[B");
+    if (bt != 0 && bt != 2) return;
+    int i = y - cm.geo[1] - 1;
+    if (x > cm.geo[0] && x < cm.geo[0] + cm.geo[2] - 1 && i >= 0 && i < (int)cm.items.size()) {
+        if (bt == 0) ctx_run(i);
+        return;
+    }
+    dlg = 0;
+}
+
+void Tui::draw_ctx() {
+    const Theme& T = c.theme;
+    Style def = T.get("default"), bs = over(T.get("menu", "nicklist"), def), ls = over(T.get("menu_border", "separator"), bs), hi = over(T.get("menu_sel", "tab_active"), bs), hd = bs;
+    ls.bg = bs.bg, hd.attr |= A_BOLD;
+    if (hi == bs) hi.attr |= A_REV;
+    int n = (int)cm.items.size(), iw = ucols(cm.head) + 2;
+    for (auto& it : cm.items) iw = std::max(iw, ucols(it.first));
+    int bw = std::min(w, iw + 4), bh = std::min(h, n + 2);
+    int x0 = std::clamp(cm.x, 0, w - bw), y0 = std::clamp(cm.y, 0, h - bh), x1 = x0 + bw;
+    cm.geo[0] = x0, cm.geo[1] = y0, cm.geo[2] = bw, cm.geo[3] = bh;
+    for (int yy = y0; yy < y0 + bh; yy++) fill(x0, yy, x1, bs), put(x0, yy, x1, "\u2502", ls), put(x1 - 1, yy, x1, "\u2502", ls);
+    for (int xx = x0; xx < x1; xx++) put(xx, y0, x1, "\u2500", ls), put(xx, y0 + bh - 1, x1, "\u2500", ls);
+    put(x0, y0, x1, "\u250c", ls), put(x1 - 1, y0, x1, "\u2510", ls), put(x0, y0 + bh - 1, x1, "\u2514", ls), put(x1 - 1, y0 + bh - 1, x1, "\u2518", ls);
+    put(x0 + 2, y0, x1 - 1, " " + cm.head + " ", hd);
+    for (int i = 0; i < n && 1 + i < bh - 1; i++) {
+        int y = y0 + 1 + i;
+        if (cm.items[i].first.empty()) {
+            for (int xx = x0 + 1; xx < x1 - 1; xx++) put(xx, y, x1, "\u2500", ls);
+            put(x0, y, x1, "\u251c", ls), put(x1 - 1, y, x1, "\u2524", ls);
+            continue;
+        }
+        Style st = i == cm.sel ? hi : bs;
+        fill(x0 + 1, y, x1 - 1, st);
+        put(x0 + 2, y, x1 - 1, clean(cm.items[i].first), st);
     }
 }

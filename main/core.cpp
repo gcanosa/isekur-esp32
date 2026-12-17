@@ -278,7 +278,7 @@ const std::vector<Key> KEYS = {
     {"twilight", "fade", "60", nullptr, false, "Warmer colors at night", "seconds that switching it on or off or a change takes: never a jump (0 to 600)"},
     {"twilight", "where", "both", "both terminal web", false, "Warmer colors at night", "which screens are tinted"},
     {"twilight", "media", "on", ONOFF, false, "Warmer colors at night", "tint the webchat's pictures and videos too; off to see a picture's real colors"},
-    {"update", "url", "", nullptr, false, "Updates", "where /update gets the firmware: a release's isekur-esp32-n16r8.bin (its .sha256 beside it)"},
+    {"update", "url", "https://github.com/gcanosa/isekur-esp32/releases/latest/download/isekur-esp32-n16r8.bin", nullptr, false, "Updates", "where /update gets the firmware: a release's isekur-esp32-n16r8.bin (its .sha256 beside it); by default this project's latest"},
     {"sysinfo", "parts", "host os cpu load uptime memory flash sd wifi temp", nullptr, false, "/sysinfo", "what it shows, in this order"},
     {"sysinfo", "separator", " | ", nullptr, false, "/sysinfo", "between the parts; in quotes to keep spaces: \" / \""},
     {"server", "host", "", nullptr, false, "Connection"},

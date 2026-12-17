@@ -147,12 +147,12 @@ The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server
 
 ## Updates over the network
 
-    /set update.url https://github.com/<owner>/isekur-esp32/releases/latest/download/isekur-esp32-n16r8.bin
-    /update now          # gets it and its .sha256, checks them, writes it, starts it
+    /update now          # asks "yes" (what happens, and the risk), then gets the latest release and its .sha256, checks them, writes it, starts it
+    /set update.url https://.../isekur-esp32-n16r8.bin   # another place; the default is this project's latest release
     /update              # what is running, and from which slot
     /update rollback     # back to the firmware before
 
-With `general.check_updates` on (it is), the board fetches `<update.url>.version` once a day and says in the first tab, `/about` and the webchat when a newer release is out; nothing is fetched while `update.url` is empty.
+With `general.check_updates` on (it is), the board fetches `<update.url>.version` once a day and says in the first tab, `/about` and the webchat when a newer release is out; turn it off with `/set check_updates off` (nothing is fetched while `update.url` is empty, either).
 
 Or open `https://<board>/update` (logged in to the webchat) and send the `.bin` from there. Before a byte is written the board checks the sha256, that it is an ESP32-S3 image and that it is isekur-esp32's; a firmware it already runs needs `/update force`. The new one goes to the other slot; it is kept once it has run a minute, and if it resets before that the board starts the old one again. Settings stay as they are. The first install, and `new-board.bin`, are still by cable (see above).
 

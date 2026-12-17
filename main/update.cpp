@@ -29,9 +29,8 @@ void Core::update_cmd(Buffer* b, const std::string& args) {
     if (!ota_flash) return print(b, LK::ERROR, "Updates are the board's");
     if (a.empty() || a == "status") {
         print(b, LK::INFO, "Running iSekur " ISEKUR_VERSION ", " + ota_info());
-        return print(b, LK::INFO, url.empty() ? "No update.url yet: /set update.url https://github.com/<owner>/isekur-esp32/releases/latest/download/isekur-esp32-n16r8.bin, "
-                                                "then /update now; or send a firmware to https://<board>/update"
-                                              : "/update now gets " + url + " (and its .sha256); /update rollback goes back to the one before");
+        return print(b, LK::INFO, url.empty() ? "No update.url: /set update.url https://.../isekur-esp32-n16r8.bin, or send a firmware to https://<board>/update"
+                                              : "/update now asks, then gets " + url + " (and its .sha256); /update rollback goes back to the one before");
     }
     if (a == "rollback") {
         std::string e = ota_rollback();
@@ -41,9 +40,19 @@ void Core::update_cmd(Buffer* b, const std::string& args) {
     if (ota_busy) return print(b, LK::ERROR, "An update is under way already");
     if (url.empty()) return print(b, LK::ERROR, "Set update.url first (/update says how), or give the address: /update https://.../isekur-esp32-n16r8.bin");
     if (url.rfind("https://", 0) != 0) return print(b, LK::ERROR, "update.url must be https://");
-    ota_busy = true, ota_force = a == "force";
-    print(b, LK::INFO, "Getting " + url + " ...");
-    ota_get(url);
+    // ponytail: asked before the download, so the same box works in the console and the webchat; the version is said once it is here
+    bool force = a == "force";
+    ask(b, "confirmation (yes)", [this, url, force](const std::string& yes) {
+        if (irc_lower(yes) != "yes") return print(home, LK::INFO, "Not updated");
+        if (ota_busy) return print(home, LK::ERROR, "An update is under way already");
+        ota_busy = true, ota_force = force;
+        print(home, LK::INFO, "Getting " + url + " ...");
+        ota_get(url);
+    }, false, "Update the firmware?",
+    {"From " + url,
+     "It is downloaded, checked (sha256, chip, project), written to the other slot, and the board restarts: you are off the networks for a minute. What you set stays.",
+     "If the new firmware doesn't run for a minute, the board goes back to this one by itself (/update rollback does it by hand).",
+     "!Don't switch the board off while it writes. A firmware runs with all your passwords: the sha256 catches a damaged download, not a bad source."});
 }
 
 // the image is here (from update.url or the page): checked, then to flash; from: where it came from

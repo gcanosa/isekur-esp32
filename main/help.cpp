@@ -195,7 +195,7 @@ static const std::vector<HelpInfo> HELP = {
                         "and https://<board>/backup.isebak until the board restarts. The same format as iSekur's.", "/backup a passphrase I won't forget"},
     {"restore", "Board", "Puts a backup back and restarts: the file sent to https://<board>/restore.isebak, else the SD card's newest (or the one named). "
                          "An iSekur backup works too; the board keeps its own login and Wi-Fi when the backup has none.", "/restore a passphrase I won't forget\n/restore my passphrase isekur-20261215-101500.isebak"},
-    {"update", "Board", "A new firmware: from update.url (a release's .bin with its .sha256), or sent to https://<board>/update. The sha256, the chip and the project are checked "
+    {"update", "Board", "A new firmware: from update.url (this project's latest release unless you set another; its .bin with its .sha256), or sent to https://<board>/update. It asks first, and says the risk. The sha256, the chip and the project are checked "
                         "before it's written to the other slot; it's kept once it has run a minute, else the board goes back. rollback goes back by hand.",
      "/update\n/update now\n/update rollback"},
     {"reboot", "Board", "Restarts the board; the networks connect again by themselves.", "/reboot"},
@@ -349,7 +349,7 @@ static const std::vector<std::vector<const char*>> PAGES = {
      "    /restore a passphrase   puts it back (also a desktop iSekur's backup)",
      "    /update now             a new firmware, checked, with a way back",
      "",
-     "Set update.url once (/update says how)."},
+     "/update asks \"yes\" first, and goes back by itself if the new one fails."},
     {"Safe, and when something goes wrong",
      "Use a long password for the login: SSH and the webchat lock out wrong guesses",
      "for a while. /e2e nick password encrypts a private chat with another iSekur.",

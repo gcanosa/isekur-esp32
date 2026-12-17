@@ -654,6 +654,17 @@ private:
     std::vector<std::array<int, 2>> kbx;   // the buttons' columns
     std::string kact, kdesc, kmsg;         // learning: the action, what it does, what went wrong
     std::vector<std::string> kgot;         // the key (or two) pressed so far
+    // right click on a tab or a nick (dlg 6): Core::tab_menu / nick_menu, as the webchat's; "?question\ncommands" asks Yes/No first
+    struct Ctx { std::string head; std::vector<std::pair<std::string, std::string>> items; Buffer* buf = nullptr; int x = 0, y = 0, sel = 0, geo[4] = {}; bool ask = false; } cm;
+    std::vector<std::string> nl_names;     // the nick list as drawn, top to bottom
+    int nl_x0 = 0, nl_x1 = 0, nl_y0 = 0;   // its columns and its title row (nl_x1 == nl_x0: none)
+    Buffer* tab_at(int x, int y) const;    // the tab under a click (1-based, as reported)
+    void open_settings(bool servers);
+    void ctx_open(int x, int y);
+    void ctx_run(int i);
+    void ctx_key(const std::string& k);
+    void ctx_mouse(int bt, int x, int y);
+    void draw_ctx();
     // /logs: the log browser (dlg 5), as iSekur's: networks, chats and days at the left, the day (or the search's hits) at the right
     struct LNode { int lvl; std::string net, name, day; int n; size_t file; };  // lvl 0 network, 1 chat, 2 day; n: what is under it
     std::vector<LogFile> lfiles;
