@@ -47,8 +47,8 @@ static const std::vector<HelpInfo> HELP = {
                          "A mask asks for fewer; sort name or users orders them (twice: the other way); filter keeps the rows with that text. "
                          "Text typed in *channels filters it; /join takes you to one.",
      "/list\n/list *linux*\n/list sort name\n/list filter rust"},
-    {"autojoin", "Channels", "The channels joined at every connect, kept in the settings. snap keeps the channels you are in now; add and del change the list.",
-     "/autojoin\n/autojoin add #isekur\n/autojoin del #old\n/autojoin snap"},
+    {"autojoin", "Channels", "The channels joined at every connect, kept in the settings. snap keeps the channels you are in now; add and del change the list. auto on|off says whether this network's list follows your tabs (/set autojoin_sync is every network's).",
+     "/autojoin\n/autojoin add #isekur\n/autojoin del #old\n/autojoin snap\n/autojoin auto off"},
     {"chanstats", "Channels", "Users, ops, halfops, voices, modes and topic of this channel.", "/chanstats"},
     {"topicrotate", "Channels", "Changes the topic every so many minutes, through topics split by |; off stops it.", "/topicrotate 30 Welcome! | Rules: be nice | Logs at example.org\n/topicrotate off"},
     // ---- Operators

@@ -51,6 +51,13 @@ int main(int, char** argv) {
     assert(c.opt("server.ex", "autojoin") == "#auto,#key secret");  // already in: unchanged
     feed(":me_!u@h JOIN #new\r\n"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret,#new");  // autojoin_sync
     c.exec(c.find(s, "#new"), "/part"), feed(":me_!u@h PART #new\r\n"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret");
+    {  // /autojoin auto: this network only; on puts the open channels in
+        c.exec(s->status, "/autojoin auto off"), assert(c.opt("server.ex", "autojoin_sync") == "off");
+        feed(":me_!u@h JOIN #sy\r\n"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret");
+        c.exec(s->status, "/autojoin auto on"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret,#sy");
+        c.exec(c.find(s, "#sy"), "/part"), feed(":me_!u@h PART #sy\r\n"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret");
+        c.cfg["server.ex"].erase("autojoin_sync"), c.take(s);
+    }
     c.exec(c.home, "/autojoin add #x"), assert(c.home->lines.back().kind == LK::ERROR);  // the console has no network
     c.exec(s->status, "/autojoin add #x k1"), c.exec(s->status, "/autojoin add #X"), assert(c.opt("server.ex", "autojoin") == "#auto,#key secret,#x k1");
     c.exec(s->status, "/autojoin del #x"), c.exec(s->status, "/autojoin del #x"), assert(s->status->lines.back().kind == LK::ERROR);

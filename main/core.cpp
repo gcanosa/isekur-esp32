@@ -49,7 +49,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"connect", "[name]", "Connect to a network", ""},
     {"disconnect", "[name]", "Disconnect from a network", ""},
     {"reconnect", "[name]", "Connect again", ""},
-    {"autojoin", "[add|del [#channel [key]]] | snap [here]", "The channels joined at every connect (kept in the settings)", ""},
+    {"autojoin", "[add|del [#channel [key]]] | snap [here] | auto [on|off]", "The channels joined at every connect (kept in the settings)", ""},
     {"set", "[section.key [value]]", "Show or change a setting (\"\" clears it)", ""},
     {"theme", "[name] | available | install name | update [name] | remove name", "Show or change the theme; more from the community catalog", ""},
     {"clear", "", "Empty this tab", ""},
@@ -310,6 +310,7 @@ const std::vector<Key> KEYS = {
     {"server", "mute", "", nullptr, false, "Chat", "muted tabs (/mute)"},
     {"server", "e2e_keys", "", nullptr, true, "On connect"},
     {"server", "pm_allowed", "", nullptr, false, "On connect", "pmguard: nicks let through here, separated by spaces (/pmguard edits it)"},
+    {"server", "autojoin_sync", "", ONOFF, false, "Channels", "this network's; empty: general's"},
     {"server", "rejoin_on_kick", "", ONOFF, false, "Channels", "this network's; empty: general's"},
     {"server", "invite_join", "", ONOFF, false, "Channels", "this network's; empty: general's"},
     {"server", "join_filter", "", "off smart all", false, "Channels", "this network's; empty: general's"},
@@ -838,7 +839,7 @@ void Core::line(Server* s, const Msg& m) {
             else if (asked) select(b);  // a tab kept after /part, joined again by hand
             b->joined = b->want = true, b->nicks.clear(), b->names_got = false;
             if (s->names_off()) b->nicks[irc_lower(m.nick)] = Nick(m.nick, "");  // no NAMES comes: us, and who joins from now on, until the tab is opened or /names asks
-            if (on("general", "autojoin_sync")) autojoin_edit(s, b->name, b->key, true);
+            if (son(s, "autojoin_sync")) autojoin_edit(s, b->name, b->key, true);
             print(b, LK::JOIN, "You have joined " + b->name, m.nick, true);
             b->join_id = b->lines.back().id;
             send(s, "MODE " + b->name);
@@ -1416,7 +1417,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     } else if (cmd == "part") {
         std::string ch = chan(trim(args)) ? word(args) : b->name;
         if (!chan(ch)) return usage();
-        if (on("general", "autojoin_sync")) autojoin_edit(s, ch, "", false);
+        if (son(s, "autojoin_sync")) autojoin_edit(s, ch, "", false);
         std::string msg = args.empty() ? opt("general", "part_message") : args;
         Buffer* cb = find(s, ch);
         if (!cb || !cb->joined) return send(s, "PART " + ch + " :" + msg), cb ? close(cb) : void();
@@ -1426,7 +1427,7 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         if (b == home) return err("The home tab stays");
         if (b->type == BT::STATUS) return err("/disconnect leaves this network, /server del " + s->name + " removes it");
         if (b->joined) send(s, "PART " + b->name + " :" + opt("general", "part_message")), print(s->status, LK::INFO, "You left " + b->name);
-        if (b->type == BT::CHANNEL && on("general", "autojoin_sync")) autojoin_edit(s, b->name, "", false);
+        if (b->type == BT::CHANNEL && son(s, "autojoin_sync")) autojoin_edit(s, b->name, "", false);
         close(b);
     } else if (is({"msg", "notice", "query"})) {
         std::string to = word(args);
@@ -1518,6 +1519,14 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             return;
         }
         if (!s) return err("Go to a network's tab first");
+        if (w == "auto") {  // this network's autojoin_sync; on puts the open channels in and takes none out
+            std::string v = trim(args);
+            if (!v.empty() && v != "on" && v != "off") return usage();
+            if (!v.empty()) cfg["server." + s->name]["autojoin_sync"] = v, save = true;
+            if (v == "on")
+                for (auto& t : bufs) if (t->srv == s && t->type == BT::CHANNEL) autojoin_edit(s, t->name, t->key, true);
+            return print(b, LK::INFO, std::string("Autojoin auto is ") + (son(s, "autojoin_sync") ? "on" : "off") + " on " + s->name + (v.empty() ? " (/autojoin auto on|off)" : " (saved)"));
+        }
         if (w == "add" || w == "del") {
             std::string ch = word(args);
             if (ch.empty()) ch = b->type == BT::CHANNEL ? b->name : "";
