@@ -136,9 +136,11 @@ bool Core::alias_run(Buffer* b, const std::string& name, const std::string& args
     }
     if (!used && !args.empty()) o += " " + args;
     alias_depth++;
+    int id = b->id;
     for (size_t at = 0; at <= o.size();) {  // "/a && /b"
         size_t e = o.find("&&", at);
         std::string c = trim(o.substr(at, e == std::string::npos ? std::string::npos : e - at));
+        if (!c.empty() && !(b = by_id(id))) break;  // "/close && ...": the tab is gone, and the rest was meant for it
         if (!c.empty()) exec(b, c[0] == '/' ? c : "/" + c);
         if (e == std::string::npos) break;
         at = e + 2;
@@ -882,19 +884,20 @@ void Core::split_cmd(Buffer* b, const std::string& args) {
 // ponytail: a nick renamed since is ranked under its old name only, so it goes by name until it speaks again
 std::map<std::string, long long> nick_rank(const Buffer& b) {
     std::map<std::string, long long> r;
-    auto put = [&](const std::string& n, long long tier, long long age) { r.emplace(irc_lower(n), tier * 1000000000LL + age); };  // newest seen first: emplace keeps it
-    for (int tier = 0; tier < 3; tier++) {  // a nick takes its best tier: tier 0 is put first
-        long long age = 0;
-        for (auto it = b.lines.rbegin(); it != b.lines.rend(); ++it, age++) {
-            const Line& l = *it;
-            if (l.kind != LK::MSG && l.kind != LK::ACTION) continue;
-            if (tier == 0 && l.self) {  // "alice: hi", "thanks bob": every word of yours that could be a nick
-                std::string w;
-                for (char ch : l.text + " ")
-                    if (isalnum((unsigned char)ch) || (ch && strchr("[]\\`_^{|}-", ch))) w += ch;
-                    else if (!w.empty()) put(w, 0, age), w.clear();
-            } else if (!l.self && (tier == 2 || (tier == 1 && l.hilight))) put(l.nick, tier, age);
-        }
+    long long age = 0;
+    auto put = [&](const std::string& n, long long tier) {  // a nick keeps its best: the lowest tier, then the newest line
+        long long v = tier * 1000000000LL + age;
+        auto [it, fresh] = r.try_emplace(irc_lower(n), v);
+        if (!fresh) it->second = std::min(it->second, v);
+    };
+    for (auto it = b.lines.rbegin(); it != b.lines.rend(); ++it, age++) {
+        const Line& l = *it;
+        if (l.kind != LK::MSG && l.kind != LK::ACTION) continue;
+        if (!l.self) { put(l.nick, l.hilight ? 1 : 2); continue; }
+        std::string w;  // "alice: hi", "thanks bob": every word of yours that could be a nick
+        for (char ch : l.text + " ")
+            if (isalnum((unsigned char)ch) || (ch && strchr("[]\\`_^{|}-", ch))) w += ch;
+            else if (!w.empty()) put(w, 0), w.clear();
     }
     return r;
 }
@@ -944,8 +947,10 @@ void Core::serve_cmd(Buffer* b, const std::string& w, std::string args) {
             Buffer* x = by_id(id) ? by_id(id) : home;
             if (pw.size() < 10 || pw.size() > 128) return print(x, LK::ERROR, "The password needs 10 to 128 characters: nothing changed");
             if (!hash_pw) return print(x, LK::ERROR, "No login here");
-            cfg["bnc"]["password_hash"] = hash_pw(pw), save = true;
-            print(x, LK::INFO, "Saved: IRC clients log in to the bouncer as " + opt("login", "user") + "/network:that password now; SSH and the webchat keep the board's");
+            run([h = hash_pw, pw] { return h(pw); }, [this, id](const std::string& hash) {
+                cfg["bnc"]["password_hash"] = hash, save = true;
+                print(by_id(id) ? by_id(id) : home, LK::INFO, "Saved: IRC clients log in to the bouncer as " + opt("login", "user") + "/network:that password now; SSH and the webchat keep the board's");
+            });
         });
     }
     if (!a.empty() && a != "status") return print(b, LK::ERROR, "Usage: /" + w + (web ? " [status|start|stop|restart]" : " [status|start|stop|restart|password]"));
@@ -968,6 +973,7 @@ void Core::serve_cmd(Buffer* b, const std::string& w, std::string args) {
 using Entry = std::map<std::string, std::string>;
 static std::map<std::string, Entry> catalog;  // name -> its index.json entry
 static long long catalog_at = -1;
+static std::map<std::string, std::string> catalog_newer;  // name -> sha256: the right file, yet with keys this iSekur doesn't read, so made for a newer one
 static int catalog_st = 0;  // the pickers': 0 not asked yet, 1 have it, 2 it couldn't be reached
 static std::map<std::string, std::string> mine() {  // the installed ones: name -> the file as it came
     std::map<std::string, std::string> m;
@@ -1016,6 +1022,24 @@ static std::map<std::string, Entry> parse_index(const std::string& j) {  // an a
     return out;
 }
 
+// a key of a theme that this iSekur doesn't read, "" none; the lists are iSekur's (src/themes.cpp)
+static std::string theme_unknown(const std::string& body) {
+    static const std::map<std::string, std::string> KNOWN = {
+        {"colors", " default topic tabbar tab_active tab_server tab_home tab_msg tab_hilight tab_data tab_quiet tab_quiet_act status status_hi status_info status_ok status_warn status_high status_crit "
+                   "status_bat input input_prompt set_key set_value timestamp separator nicklist nicklist_title nicklist_border nicklist_op nicklist_voice msg_self event_marker event_marker_mid nick_bracket "
+                   "nick_bracket_self marker day hilight note hilight_text hilight_line join part quit notice action info event error menu menu_border menu_sel link plugin "},
+        {"nicks", ""},  // any
+        {"formats", " join topic topic_set created "},
+        {"layout", " nicklist_width tab_bar_width nick_width font_size frame_radius frame_gap nicklist tabbar topicbar mirc_colors frame_shadow crt tab_bar_position window nick_brackets event_marker separator "
+                   "timestamp font "}};
+    for (auto& [sec, kv] : ini_parse(body, true)) {
+        auto k = KNOWN.find(sec);
+        if (k == KNOWN.end()) return "[" + sec + "]";
+        if (!k->second.empty()) for (auto& [key, v] : kv) if (k->second.find(" " + key + " ") == std::string::npos) return "[" + sec + "] " + key;
+    }
+    return "";
+}
+
 void Core::theme_cmd(Buffer* b, std::string args) {
     std::string w = word(args), n = word(args);
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
@@ -1052,11 +1076,17 @@ void Core::theme_cmd(Buffer* b, std::string args) {
             if (!ok) return print(x, LK::ERROR, name + ": the catalog couldn't be reached");
             if (hexs(sha256(body)) != want) return print(x, LK::ERROR, name + ": refused, its checksum doesn't match the catalog's");
             if (body.rfind("%%", 0) == 0 || body.find("\n%%") != std::string::npos) return print(x, LK::ERROR, name + ": refused, a line starts with %%");
+            if (std::string bad = theme_unknown(body); !bad.empty()) {
+                catalog_newer[name] = catalog[name]["sha256"];
+                if (cast) cast(web_themecat());
+                return print(x, LK::ERROR, name + " needs a newer iSekur than this one: /update, then try again (" + bad + ")");
+            }
             auto m = mine();
             m[name] = body;
             size_t total = 0;
             for (auto& [k, t] : m) total += k.size() + t.size() + 4;
-            if (total > (40 << 10)) return print(x, LK::ERROR, name + ": no room, the catalog's themes here are up to 40 KB together (/theme remove one)");
+            // the flash has 64 KB for everything, and writes a changed blob beside the old one
+            if (total > (24 << 10) && total > user_themes.size()) return print(x, LK::ERROR, name + ": no room, the catalog's themes here are up to 24 KB together (/theme remove one)");
             mine_put(m), themes_save = true;
             Theme t;
             if (!load_theme(name, t)) return print(x, LK::ERROR, name + ": not a theme iSekur can read");
@@ -1126,6 +1156,7 @@ ThemeCat Core::theme_cat() const {
         c.own.push_back(n);
         if (catalog.count(n) && hexs(sha256(t)) != catalog[n]["sha256"]) c.upd.push_back(n);
     }
+    for (auto& [n, sha] : catalog_newer) if (catalog.count(n) && catalog[n]["sha256"] == sha) c.newer.push_back(n);  // not once there is another version
     for (auto& [n, e] : catalog) {
         c.info[n] = e;
         if (std::find(have.begin(), have.end(), n) == have.end()) c.avail.push_back(n);
@@ -1153,7 +1184,7 @@ std::string Core::web_themecat() {
     std::string base = opt("general", "theme_url");
     if (!base.empty() && base.back() != '/') base += "/";
     return "{\"t\":\"themecat\",\"themes\":" + arr(theme_names()) + ",\"mine\":" + arr(c.own) + ",\"rm\":{" + rm + "},\"avail\":" + arr(c.avail) + ",\"info\":{" + info +
-           "},\"cat\":" + arr(cat) + ",\"upd\":" + arr(c.upd) + ",\"newer\":[],\"shots\":" + json_str(base.rfind("https://", 0) == 0 ? base + "screenshots/" : "") +
+           "},\"cat\":" + arr(cat) + ",\"upd\":" + arr(c.upd) + ",\"newer\":" + arr(c.newer) + ",\"shots\":" + json_str(base.rfind("https://", 0) == 0 ? base + "screenshots/" : "") +
            ",\"st\":\"" + (c.st == 1 ? "ok" : c.st == 2 ? "off" : "loading") + "\"}";
 }
 
@@ -1164,14 +1195,15 @@ void Core::fold(Buffer* st) {
 }
 
 // ---- /lock ------------------------------------------------------------------------------------------------------------
-static std::string lock_hash(Core& c, const std::string& p) {
-    if (c.hash_pw && c.check_pw) return c.hash_pw(p);  // the board's pair, else both here
+using HashPw = std::function<std::string(const std::string&)>;
+using CheckPw = std::function<bool(const std::string&, const std::string&)>;
+static std::string lock_hash(const HashPw& hash, const CheckPw& check, const std::string& p) {  // off the lock: nothing of the Core's
+    if (hash && check) return hash(p);  // the board's pair, else both here
     std::string salt = hexs(rnd_bytes(16));
     return "pbkdf2$sha256$10000$" + salt + "$" + hexs(pbkdf2_sha256(p, salt, 10000));
 }
-static bool lock_check(Core& c, const std::string& pass) {  // ponytail: ~1 s on the board, under the one lock (as /login)
-    std::string h = c.opt("general", "lock_password_hash");
-    if (c.check_pw) return c.check_pw(pass, h);
+static bool lock_check(const CheckPw& check, const std::string& pass, const std::string& h) {
+    if (check) return check(pass, h);
     auto p = split(h, '$');
     if (p.size() != 5 || p[4].size() != 64 || pass.size() > 256) return false;
     std::string got = hexs(pbkdf2_sha256(pass, p[3], (uint32_t)atoi(p[2].c_str())));
@@ -1181,13 +1213,18 @@ static bool lock_check(Core& c, const std::string& pass) {  // ponytail: ~1 s on
 }
 bool Core::lock_on() const { return on("general", "lock") && !opt("general", "lock_password_hash").empty(); }
 
-std::string Core::lock_try(const std::string& pass, const std::string& then) {  // 3 wrong in a row wait 60 s
+void Core::lock_try(const std::string& pass, const std::string& then, std::function<void(const std::string&)> done) {  // 3 wrong in a row wait 60 s
     long long now = now_ms ? now_ms() : 0;
-    if (now < lock_wait) return "Too many tries: wait " + std::to_string((lock_wait - now) / 1000 + 1) + "s";
-    if (lock_check(*this, pass)) { lock_fails = 0; return ""; }
-    if (++lock_fails < 3) return "Wrong password" + (then.empty() ? "" : ": " + then);
-    lock_fails = 0, lock_wait = now + 60000;
-    return "Wrong password. Too many tries: wait 60s";
+    if (now < lock_wait) return done("Too many tries: wait " + std::to_string((lock_wait - now) / 1000 + 1) + "s");
+    if (lock_busy) return done("Still checking the last password");  // one at a time: the count of wrong ones holds
+    lock_busy = true;
+    run([check = check_pw, pass, h = opt("general", "lock_password_hash")] { return std::string(lock_check(check, pass, h) ? "1" : ""); }, [this, then, done](const std::string& ok) {
+        lock_busy = false;
+        if (!ok.empty()) { lock_fails = 0; return done(""); }
+        if (++lock_fails < 3) return done("Wrong password" + (then.empty() ? "" : ": " + then));
+        lock_fails = 0, lock_wait = (now_ms ? now_ms() : 0) + 60000;
+        done("Wrong password. Too many tries: wait 60s");
+    });
 }
 std::string Core::lock_json() const {
     return std::string("{\"t\":\"lock\",\"on\":") + (locked ? "true" : "false") + ",\"bio\":false,\"msg\":" + json_str(lock_msg) + ",\"peek\":30}";
@@ -1203,10 +1240,12 @@ void Core::set_lock(bool on, bool saver) {
 void Core::unlock(const std::string& pass) {
     if (!locked || pass.empty()) return;
     poke();
-    std::string e = lock_try(pass, "");
-    if (e.empty()) return set_lock(false);
-    lock_msg = e, ver++, lock_anim = 'f', lock_anim_at = now_ms ? now_ms() : 0;
-    if (cast) cast(lock_json());
+    lock_try(pass, "", [this](const std::string& e) {
+        if (!locked) return;
+        if (e.empty()) return set_lock(false);
+        lock_msg = e, ver++, lock_anim = 'f', lock_anim_at = now_ms ? now_ms() : 0;
+        if (cast) cast(lock_json());
+    });
 }
 void Core::lock_tick() {  // lock_idle minutes without a key; nobody on for 30 s
     if (locked || !lock_on() || !now_ms) return;
@@ -1228,25 +1267,31 @@ void Core::lock_cmd(Buffer* b, const std::string& args) {
                 ask(x, "password again", [this, id, now, p1](const std::string& p2) {
                     Buffer* x = by_id(id) ? by_id(id) : home;
                     if (p1 != p2) return print(x, LK::ERROR, std::string("The passwords don't match: ") + (now ? "/lock" : "/lock on") + " to try again");
-                    cfg["general"]["lock"] = "on", cfg["general"]["lock_password_hash"] = lock_hash(*this, p1), save = true;
-                    print(x, LK::INFO, "Locking on: iSekur asks for this password at startup, on every attach and after /lock");
-                    if (now) set_lock(true);
+                    run([h = hash_pw, k = check_pw, p1] { return lock_hash(h, k, p1); }, [this, id, now](const std::string& hash) {
+                        cfg["general"]["lock"] = "on", cfg["general"]["lock_password_hash"] = hash, save = true;
+                        print(by_id(id) ? by_id(id) : home, LK::INFO, "Locking on: iSekur asks for this password at startup, on every attach and after /lock");
+                        if (now) set_lock(true);
+                    });
                 }, true, "Lock password", {"Type it again"});
             }, true, "Lock password", {now ? "Locks the terminal and the webchat now, and at startup and on attach" : "Asked at startup, on attach and after /lock"});
         };
         if (!lock_on()) return set_new();
         return ask(b, "current password", [this, id, set_new](const std::string& p) {
-            if (auto e = lock_try(p, "it stays as it was"); !e.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, e);
-            set_new();
+            lock_try(p, "it stays as it was", [this, id, set_new](const std::string& e) {
+                if (!e.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, e);
+                set_new();
+            });
         }, true, "Lock password", {"Changing it: the current one first"});
     }
     if (args == "off") {
         if (!lock_on()) return print(b, LK::INFO, "Locking is already off");
         return ask(b, "password", [this, id](const std::string& p) {
-            Buffer* x = by_id(id) ? by_id(id) : home;
-            if (auto e = lock_try(p, "locking stays on"); !e.empty()) return print(x, LK::ERROR, e);
-            cfg["general"].erase("lock"), cfg["general"].erase("lock_password_hash"), save = true;
-            print(x, LK::INFO, "Locking off");
+            lock_try(p, "locking stays on", [this, id](const std::string& e) {
+                Buffer* x = by_id(id) ? by_id(id) : home;
+                if (!e.empty()) return print(x, LK::ERROR, e);
+                cfg["general"].erase("lock"), cfg["general"].erase("lock_password_hash"), save = true;
+                print(x, LK::INFO, "Locking off");
+            });
         }, true, "Lock password", {"The current one, to turn locking off"});
     }
     if (args == "status") return print(b, LK::INFO, std::string("Locking is ") + (lock_on() ? "on" : "off") + (atoi(opt("general", "lock_idle").c_str()) > 0 ? ", and after " + opt("general", "lock_idle") + " minutes without a key" : ""));
@@ -1273,8 +1318,10 @@ void Core::exit_cmd(Buffer* b, const std::string& cmd, std::string args) {
     };
     if (!lock_on()) return go();
     ask(b, "lock password", [this, id, cmd, go](const std::string& p) {
-        if (auto e = lock_try(p, cmd == "restart" ? "the board keeps running" : "nothing was closed"); !e.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, e);
-        go();
+        lock_try(p, cmd == "restart" ? "the board keeps running" : "nothing was closed", [this, id, go](const std::string& e) {
+            if (!e.empty()) return print(by_id(id) ? by_id(id) : home, LK::ERROR, e);
+            go();
+        });
     });
 }
 

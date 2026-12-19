@@ -535,3 +535,12 @@ std::string to_legacy(const std::string& in, const std::string& cs) {
     }
     return o;
 }
+
+Day day_of(time_t t) {
+    tm lt;
+    localtime_r(&t, &lt);
+    char buf[32];
+    std::string name = strftime(buf, sizeof buf, "%a %d %b", &lt) ? buf : "";
+    lt.tm_hour = lt.tm_min = lt.tm_sec = 0, lt.tm_isdst = -1, lt.tm_mday++;
+    return {mktime(&lt), name};
+}

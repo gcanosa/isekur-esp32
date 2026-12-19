@@ -1,4 +1,4 @@
-# 16 MB flash. Two firmware slots: the second is kept for updates over Wi-Fi (not written yet), because
+# 16 MB flash. Two firmware slots: the second is kept for updates over Wi-Fi (/update), because
 # changing this table later would mean a new start by cable for everybody.
 # Name,   Type, SubType, Offset,   Size
 nvs,      data, nvs,     0x9000,   0x10000

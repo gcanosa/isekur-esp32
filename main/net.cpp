@@ -15,6 +15,7 @@ static void nap(int ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 static bool put(esp_tls_t* t, const std::string& d) {
     long long until = core.now_ms() + 15000;
     for (size_t at = 0; at < d.size();) {
+        errno = 0;
         ssize_t n = esp_tls_conn_write(t, d.data() + at, d.size() - at);
         if (n > 0) at += n;
         else if ((n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE || (n < 0 && errno == EAGAIN)) && core.now_ms() < until) nap(20);
@@ -44,6 +45,7 @@ static std::string talk(esp_tls_t* t, int fd, Server* s, unsigned gen) {
             timeval tv = {0, 100000};
             if (select(fd + 1, &r, nullptr, nullptr, &tv) <= 0) continue;
         }
+        errno = 0;  // mbedtls says what went wrong in n: an old EAGAIN would keep a dead connection
         ssize_t n = esp_tls_conn_read(t, buf.get(), N);
         if (n > 0) {
             std::lock_guard<std::recursive_mutex> l(core.mu);

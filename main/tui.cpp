@@ -67,14 +67,39 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
     int ef = unfold ? 0 : c.fold_flags();
     auto folds = [&](long long n) { int k = fold_kind(b->lines[n - first]); return k >= 0 && (ef & (16 << k)) ? k : -1; };
     static const char* WORD[][2] = {{"joined", "joined"}, {"left", "left"}, {"renamed", "renamed"}, {"", ""}, {"mode set", "modes set"}, {"kicked", "kicked"}, {"topic changed", "topics changed"}};
+    // at each midnight "end of Thu 10 Dec" under the day's last line and "start of Fri 11 Dec" over what comes next, as soon
+    // as a later line or the clock is past it. Days only go forward: a line stamped before the ones above it is of their day
+    const bool days = !bare && b->name.rfind("*", 0) != 0 && time(nullptr) > 1700000000;
+    Day last{0, ""};
+    auto day_at = [&](time_t t) -> const Day& { if (t >= last.end || t < last.end - 82800) last = day_of(t); return last; };  // mostly the same one: mktime is slow here (23 h: a day the clock changes)
+    std::vector<time_t> upto;
+    if (days) for (auto& l : b->lines) upto.push_back(std::max(l.ts, upto.empty() ? 0 : upto.back()));
+    time_t below = bottom < 0 || !days ? time(nullptr) : upto[bottom + 1 - first];
+    auto rule = [&](const std::string& label) {
+        if (y <= y0) return;
+        int cols = (int)label.size() + 2, lead = std::max(0, (x1 - x - cols) / 2);
+        std::string bar;
+        for (int k = 0; k < lead; k++) bar += "─";
+        bar += " " + label + " ";
+        for (int k = lead + cols; k < x1 - x; k++) bar += "─";
+        put(x, --y, x1, bar, over(T.get("day", "timestamp"), def));
+    };
     for (long long n = bottom < 0 ? b->added - 1 : bottom; n >= first && y > y0; n--, drawn++) {
+        time_t day = 0;  // the midnight this line's day ends at
+        if (days) {
+            Day d = day_at(upto[n - first]);
+            if (below >= d.end) rule("start of " + day_of(below).name), rule("end of " + d.name);
+            if (y <= y0) break;
+            below = upto[n - first], day = d.end;
+        }
+        auto same = [&](long long m) { return !days || day_at(upto[m - first]).end == day; };  // a fold doesn't cross midnight
         const Line* lp = &b->lines[n - first];
         Line run;  // eventshidemgr: two or more events in a row are one line
-        if (ef && folds(n) >= 0 && n > first && folds(n - 1) >= 0) {
+        if (ef && folds(n) >= 0 && n > first && folds(n - 1) >= 0 && same(n - 1)) {
             int cnt[7] = {};
             std::vector<std::string> who[7];
             long long m = n;
-            for (; m >= first && folds(m) >= 0; m--) {
+            for (; m >= first && folds(m) >= 0 && same(m); m--) {
                 int k = folds(m);
                 const Line& e = b->lines[m - first];
                 cnt[k]++;
@@ -92,6 +117,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
             }
             run = Line{lp->ts, LK::NICK, "", t + " ›"};
             lp = &run, n = m + 1;
+            if (days) below = upto[n - first];
         }
         const Line& l = *lp;
         std::string ts = bare ? "" : fmt_time(l.ts, tf), nick = bare ? "" : l.nick, text = l.text;
@@ -742,7 +768,7 @@ void Tui::sequence(const std::string& s) {
     else if (bound(spec_of(s))) return;
     else if (s == "\x7f" || s == "\b") { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); }  // Alt+Backspace: the word before
     else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // the suggestion list's while it shows, else history
-        if (auto sg = browsing() || (line.find(' ') != std::string::npos && !(line.rfind("/set ", 0) == 0 && line.find(' ', 5) == std::string::npos) && !(line.rfind("/theme ", 0) == 0 && line.find(' ', 7) == std::string::npos)) ? decltype(suggest()){} : suggest(); !sg.empty()) {  // after a command's name the line is just its usage: Up/Down stay history's
+        if (auto sg = browsing() || (line.find(' ') != std::string::npos && !emoji_word() && !(line.rfind("/set ", 0) == 0 && line.find(' ', 5) == std::string::npos) && !(line.rfind("/theme ", 0) == 0 && line.find(' ', 7) == std::string::npos)) ? decltype(suggest()){} : suggest(); !sg.empty()) {  // after a command's name the line is just its usage: Up/Down stay history's
             int n = (int)sg.size();
             sugg_sel = s[1] == 'A' ? (sugg_sel < 0 ? n - 1 : sugg_sel - 1) : std::min(sugg_sel + 1, n - 1);  // above the first: none
             return;
@@ -859,6 +885,7 @@ void Tui::key(uint32_t k) {
         return;
     }
     if (k != 9) comp.clear();
+    if (k == 9 && sugg_sel < 0 && chord.empty() && emoji_word()) sugg_sel = 0;  // Tab: the first
     if (sugg_sel >= 0 && !paste && chord.empty() && (k == '\r' || k == '\n' || k == 9)) return sugg_take();
     sugg_sel = -1;
     if (!chord.empty() && !paste) {  // the second of two keys: a letter, or Ctrl and one
@@ -949,8 +976,16 @@ void Tui::enter_key() {
 }
 
 // what the line could become: commands with their usage while the first word is typed; settings with their value after "/set "
+// ":smi" being typed in a message, or in the text of /me, /msg, /topic...: emoji shortcodes
+bool Tui::emoji_word() const {
+    size_t at = line.rfind(' ') + 1;
+    if (paste || cur != line.size() || c.ask_buf == c.active || line.size() < at + 3 || line[at] != ':') return false;
+    if (line[0] == '/' && line.rfind("//", 0) != 0 && (!at || std::string(" me say msg notice topic reply react away quit part kick ").find(" " + irc_lower(line.substr(1, line.find(' ') - 1)) + " ") == std::string::npos)) return false;
+    return !emoji_match(line.substr(at)).empty();
+}
 std::vector<std::pair<std::string, std::string>> Tui::suggest() const {
     std::vector<std::pair<std::string, std::string>> out;
+    if (emoji_word()) return emoji_match(line.substr(line.rfind(' ') + 1));
     if (line.empty() || line[0] != '/' || cur != line.size() || paste) return out;
     std::string l = irc_lower(line);
     size_t sp = l.find(' ');
@@ -1632,7 +1667,7 @@ void Tui::open_themes() {
 Tui::~Tui() {
     std::lock_guard<std::recursive_mutex> l(c.mu);
     if (dlg == 7) theme_show(torig);  // gone with the picker open: the theme it had
-    c.screens--;
+    c.screens--, alive.reset();
 }
 
 std::vector<Tui::ThemeRow> Tui::theme_list(const ThemeCat& cat) const {
@@ -1798,7 +1833,8 @@ void Tui::draw_themes(int& cx, int& cy) {
     if (cur >= 0) {  // three lines about it: the description, who made it, where and when
         const std::string& name = l[cur].name;
         bool own = l[cur].kind == 'i' && has(cat.own, name);
-        if (l[cur].kind == 'a') hint = "Enter install · Esc back";
+        bool newer = l[cur].kind == 'a' && has(cat.newer, name);
+        if (l[cur].kind == 'a') hint = newer ? "↑↓ preview · Esc back" : "Enter install · Esc back";
         else if (own) hint = std::string(has(cat.upd, name) ? "F5 update · " : "") + "Enter keep · Del uninstall · Esc back";
         std::map<std::string, std::string> info;
         if ((l[cur].kind == 'a' || own) && cat.info.count(name)) info = cat.info[name];
@@ -1806,6 +1842,7 @@ void Tui::draw_themes(int& cx, int& cy) {
         std::string about = info["description"], by = join(info["author"].empty() ? "" : "by " + info["author"], info["contact"]),
                     at = join(info["github"].empty() ? "" : "@" + info["github"], info["added"].empty() ? "" : "added " + info["added"]);
         if (info.empty() && l[cur].kind == 'i') about = own ? "From the catalog" : "Comes with the firmware";
+        if (newer) about = "Needs a newer iSekur: update it, then install";
         int y = y0 + bh - 5;
         for (auto& s : {about, by, at}) put(x0 + 2, y, x1 - 2, s, y == y0 + bh - 5 ? bs : dim), y++;
     }
@@ -2019,10 +2056,13 @@ void Tui::logs_key(const std::string& k) {
         if (k != "y" && k != "Y") return;
         if (!c.lock_on()) return logs_delete();
         dlg = 0;
-        c.ask(c.active, "lock password", [this](const std::string& p) {
-            if (p.empty()) return;
-            if (auto e = c.lock_try(p, "nothing was deleted"); !e.empty()) return c.print(c.active, LK::ERROR, e);
-            logs_delete(), open_logs(), lmsg = "Deleted", c.ver++;
+        c.ask(c.active, "lock password", [this, w = std::weak_ptr<bool>(alive)](const std::string& p) {
+            if (p.empty() || w.expired()) return;  // expired: this console left before the answer
+            c.lock_try(p, "nothing was deleted", [this, w](const std::string& e) {
+                if (w.expired()) return;
+                if (!e.empty()) return c.print(c.active, LK::ERROR, e);
+                logs_delete(), open_logs(), lmsg = "Deleted", c.ver++;
+            });
         }, true, "Delete logs", {"Locking is on: the lock password deletes logs"});
         return;
     }

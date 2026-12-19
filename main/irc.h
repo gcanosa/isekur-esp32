@@ -110,7 +110,10 @@ struct Buffer {
     bool joined = false, want = false;  // want: ours to rejoin after a reconnect
     bool naming = false;                // a NAMES list is coming in
     bool names_got = false, names_show = false;  // no_implicit_names: this join's member list was asked for; show it when it's in
-    bool web_dirty = false, web_nicks = false;
+    bool web_dirty = false, web_nicks = false;  // web_nicks: the whole nick list goes; web_nk: just these (irc_lower)
+    std::set<std::string> web_nk;
+    time_t joined_at = 0, log_end = 0;  // log_end: the midnight that ends the day of log_file
+    std::string log_file;               // the log "--- Log opened" went to
     bool muted = false;  // /mute: nothing lights up
     std::map<std::string, long long> typing;  // +typing: irc_lower(nick) -> until when (ms)
     time_t read_sent = 0;                     // draft/read-marker: the last MARKREAD we sent
@@ -152,6 +155,8 @@ struct Server {
     struct BanList { std::string chan, err; char mode = 'b'; std::vector<BanEntry> v; bool loading = false; time_t at = 0; };
     BanList bl;  // the list the webchat's ban window asked for last
     std::string whois;  // irc_lower(nick) between its 311 and 318: the lines get a frame
+    int cap_wait = 0;       // CAP REQ lines not answered yet
+    std::string statusmsg;  // 005 STATUSMSG: the prefixes a message to part of a channel may have (@#chan)
     std::set<std::string> who_auto;  // channels whose WHO (after our join) is coming: its replies aren't shown
     int ctcp_buf = 0;   // the tab the last /ctcp was typed in: its replies show there
     std::string self_ctcp;  // the last CTCP we got from ourselves, and when: its second copy is dropped
@@ -221,6 +226,10 @@ extern const std::vector<Plugin> PLUGINS;
 // nick completion's order, as iSekur's: irc_lower(nick) -> rank, smaller first. Those you named in your messages, newest first,
 // then those who highlighted you, then the others who spoke; a nick not in it goes after them, by name. The webchat's nickRank is the same
 std::map<std::string, long long> nick_rank(const Buffer& b);
+void emoji_each(const std::function<void(std::string_view name, std::string_view emoji)>& f);  // emoji.cpp
+std::vector<std::pair<std::string, std::string>> emoji_match(const std::string& word);
+struct Day { time_t end; std::string name; };  // the local day a time is in: the midnight that ends it, "Thu 10 Dec"
+Day day_of(time_t t);
 int fold_kind(const Line& l);  // eventshidemgr: 0 joined, 1 left, 2 renamed, 3 host or name changed, 4 mode set, 5 kicked, 6 topic changed; -1 none
 inline constexpr size_t MAX_BUFS = 40;  // private messages can't open tabs (memory) without end
 struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket, all of it under Core::mu
@@ -231,7 +240,7 @@ struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket
     bool sasl = false, authed = false;  // logging in by SASL PLAIN; the login was right
     int fails = 0;
     std::deque<std::string> out;  // lines for it, without \r\n
-    size_t out_bytes = 0;
+    size_t out_bytes = 0, room = 256 * 1024;  // room: more waiting than that and it goes; the welcome may take more (bnc_login)
 };
 struct WifiNet { std::string ssid; int rssi = 0; bool open = false; };
 struct Upload { int buf = 0; std::string name, data, services, expire, field; std::string url = {}, err = {}, host = {}; };  // dropzone: a file to a host; url or err come back
@@ -257,7 +266,7 @@ std::vector<Line> log_read(const std::string& path, bool* cut);
 struct Pl;
 // the theme pickers' list: the catalog's state (0 loading, 1 here, 2 unreachable), its themes not installed here, the installed
 // ones that came from it (they can go), those with a newer version there, and each entry's author, description...
-struct ThemeCat { int st = 0; std::vector<std::string> avail, own, upd; std::map<std::string, std::map<std::string, std::string>> info; };
+struct ThemeCat { int st = 0; std::vector<std::string> avail, own, upd, newer; std::map<std::string, std::map<std::string, std::string>> info; };
 struct Panel { std::vector<std::string> lines; double sky = -1; std::vector<std::pair<std::string, std::string>> actions; };  // on its page: how it is, and buttons (label, /plugin <name> args)
 
 struct Core {
@@ -288,7 +297,11 @@ struct Core {
     bool lock_on() const;
     void set_lock(bool on, bool saver = true);  // saver: screensaver.on_lock starts one behind the box
     void unlock(const std::string& pass);
-    std::string lock_try(const std::string& pass, const std::string& then);  // "" right, else the line to show
+    bool lock_busy = false;  // a password is being checked
+    void lock_try(const std::string& pass, const std::string& then, std::function<void(const std::string&)> done);  // done(""): right, else the line to show
+    // slow sums (a second of PBKDF2): the job in a task of the board's, off mu, then done(its result) under mu; unset, or no memory for the task (false): at once
+    std::function<bool(std::function<std::string()> job, std::function<void(const std::string&)> done)> work;
+    void run(const std::function<std::string()>& job, const std::function<void(const std::string&)>& done) { if (!work || !work(job, done)) done(job()); }
     std::string lock_json() const;
     void lock_cmd(Buffer* b, const std::string& args);
     void lock_tick();
@@ -302,7 +315,8 @@ struct Core {
     std::string value_err(const std::string& sec, const std::string& k, const std::string& v) const;  // /set refuses it, /checkconf lists it; "" fine
     void conf_cmd(Buffer* b, const std::string& cmd);  // /save, /reload, /checkconf
     std::function<void(std::function<void(const std::vector<WifiNet>&)>)> wifi_scan;  // the board scans, then done(list) under mu
-    std::string set_login(const std::string& user, const std::string& pass);  // "" or what is wrong
+    std::string login_check(const std::string& user, const std::string& pass) const;  // "" or what is wrong
+    void set_login(const std::string& user, const std::string& hash);
     // SSH keys that log in without the password ([login] ssh_keys: "type base64 comment" entries, commas between);
     // ssh-copy-id adds them, /login keys lists and removes them
     std::string ssh_key_add(const std::string& line);  // "" or why not
@@ -466,7 +480,9 @@ struct Core {
     std::function<void()> sd_apply;               // sd.pins changed
     std::function<std::string()> sd_status;
     void log_line(Buffer* b, const Line& l);
+    void nick_changed(Buffer* b, const std::string& nick) { b->web_nk.insert(irc_lower(nick)), ver++; }  // one came, left or is different
     void log_flush();
+    void log_close(Buffer* b);  // "--- Log closed ..."; its next line opens it again
     void card_in(const std::string& dir);
     void card_gone(const std::string& why);
     std::vector<LogFile> log_files() const;
@@ -552,12 +568,14 @@ private:
     int next_id = 1;
     long long next_line = 1;
     time_t line_ts = 0;  // the server-time of the line being read
+    long long stat_at = 0;
     std::string last_stat;
     void line(Server* s, const Msg& m);
     void numeric(Server* s, const Msg& m);
     void mode(Server* s, Buffer* b, const Msg& m);
     void message(Server* s, const Msg& m);
     void command(Buffer* b, const std::string& cmd, std::string args);
+    void command_run(Buffer* b, const CmdInfo& info, const std::string& given, std::string args);
     void set(Buffer* b, std::string args);
     void server_cmd(Buffer* b, std::string args);
     Server* add_server(const std::string& name);
@@ -578,6 +596,7 @@ std::pair<std::string, std::string> chord_split(const std::string& spec);
 // ---- tui.cpp: one SSH terminal ---------------------------------------------
 struct Tui {
     Core& c;
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);  // what waits for an answer looks whether this console is still here
     int w = 80, h = 24;
     bool quit = false;
     explicit Tui(Core& core) : c(core), bells_seen(core.bells), exits_seen(core.exits) { c.screens++; }
@@ -606,6 +625,7 @@ private:
     void sequence(const std::string& s);
     void enter_key();
     void complete();
+    bool emoji_word() const;
     std::vector<std::pair<std::string, std::string>> suggest() const;
     int sugg_sel = -1;      // Up/Down's highlight in that list, -1 none; Enter or Tab puts it in the line
     bool browsing() const;  // the line is the history entry Up/Down brought back, unedited: no list then (Up/Down are history's)

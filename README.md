@@ -5,7 +5,7 @@ A small iSekur IRC client that lives on the board and stays connected. You use i
 - **SSH**: `ssh <user>@<board>` opens the client in your terminal.
 - **Webchat**: `https://<board>` serves iSekur's own webchat page.
 
-All 46 iSekur themes are in the firmware, and the community catalog's ([isekur-themes](https://github.com/gcanosa/isekur-themes)) can be added: `/theme available` lists them, `/theme install amoled` puts one on (checked against the catalog's sha256, kept in flash, up to 40 KB together), `/theme update` gets their newer versions, `/theme remove amoled` takes one off. The webchat's theme picker shows the catalog's too, with their screenshots, and installs, updates and removes them. `general.theme_url` points at another catalog. There is no plugin system, but twelve of iSekur's plugins are built in (below).
+All 46 iSekur themes are in the firmware, and the community catalog's ([isekur-themes](https://github.com/gcanosa/isekur-themes)) can be added: `/theme available` lists them, `/theme install amoled` puts one on (checked against the catalog's sha256, kept in flash, up to 24 KB together), `/theme update` gets their newer versions, `/theme remove amoled` takes one off. The webchat's theme picker shows the catalog's too, with their screenshots, and installs, updates and removes them. `general.theme_url` points at another catalog. There is no plugin system, but fourteen of iSekur's plugins are built in (below).
 
 ## The board
 
@@ -186,7 +186,7 @@ Per network: `server.<net>.cap off` skips CAP negotiation, `auto_identify off` l
 - Wi-Fi, IRC and key secrets are in the flash unencrypted (the login password is stored as a hash). Whoever has the board can read them, unless you turn on ESP-IDF's flash and NVS encryption.
 - It is meant for your own network. If you need it from outside, use a VPN.
 - `/set power_save on`: the CPU drops to 80 MHz when idle and the Wi-Fi sleeps between beacons. Less power and heat; replies can come a few tenths of a second later. Off by default.
-- Limits: 4 networks, 40 tabs, 3 SSH sessions. Lines are kept in memory only: a restart clears them.
+- Limits: 6 networks, 40 tabs, 3 SSH sessions. Lines are kept in memory only: a restart clears them.
 
 ## Tests
 

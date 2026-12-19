@@ -2277,6 +2277,13 @@ function onMsg(ev) {
     if (m.id === active) { renderTopic(); if (fresh || !old || !old.nc !== !m.nc) later(renderNicks); quietClass($("#msgs"), m.q, m.ef); if (refold) renderMsgs(); } else renderStatus();
     if (m.id === split && (fresh || !old || !old.nc !== !m.nc)) later(renderNicks2);
     if (m.id === split && refold) renderPane2();
+  } else if (m.t === "nk") {  // nicks that came, left or changed: the rest of the list stays
+    const b = bufs.get(m.id); if (!b || !b.nickmap) return;
+    for (const n of m.del) b.nickmap.delete(ircLower(n));
+    for (const e of m.set) b.nickmap.set(ircLower(e[1]), e);
+    b.nicks = [...b.nickmap].sort((x, y) => x[0] < y[0] ? -1 : 1).map(e => e[1]);
+    if (m.id === active) renderTopic(), later(renderNicks);
+    if (m.id === split) later(renderNicks2);
   } else if (m.t === "lines") {
     const b = bufs.get(m.buf); if (b) b.lines = m.lines, b.first = m.first, b.noMore = b.loading = false, later(renderSide);  // its unread count is made of them
     if (m.buf === active) renderMsgs(); else if (m.buf === split) renderPane2();
@@ -4657,6 +4664,7 @@ palbtn.onmousedown = ev => {
 };
 document.addEventListener("selectionchange", () => { if (document.activeElement === line) renderPal(); });
 if (vv) for (const e of ["resize", "scroll"]) vv.addEventListener(e, () => { if (pal.open) renderPal(); });  // the keyboard came up: over the line where it is now (after fitView moved #app)
+new ResizeObserver(() => { if (pal.open) renderPal(); }).observe($("#app"));  // and where the page itself changes size
 // +typing: iSekur says "active" at most every 3s and "done" when the line empties; tell it when that may have changed
 let typedAt = 0, typedText = false;
 function sendTyping() {

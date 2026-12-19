@@ -82,10 +82,10 @@ static bool open_ok(httpd_req_t* r) { return authed(r) && !core.locked; }  // /l
 // browsers send Origin on WebSocket and POST: it must be this page (no other site may use the login)
 static bool same_origin(httpd_req_t* r) { std::string o = header(r, "Origin"); return !o.empty() && o == "https://" + header(r, "Host"); }
 
-static esp_err_t answer(httpd_req_t* r, const char* status, const char* type, const void* d, size_t n) {
+static esp_err_t answer(httpd_req_t* r, const char* status, const char* type, const void* d, size_t n, const char* cache = "no-store") {
     httpd_resp_set_status(r, status);
     httpd_resp_set_type(r, type);
-    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(r, "Cache-Control", cache);
     httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
     httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
@@ -147,12 +147,15 @@ static esp_err_t post_setup(httpd_req_t* r) {
         at += n;
     }
     auto m = json_flat(body);
-    std::string e;
-    {
+    std::string e, hash;
+    for (int turn = 0; turn < 2 && e.empty(); turn++) {  // looked at, then (hashed off the lock, it takes a second) looked at again and set
+        if (turn) hash = hash_password(m["pass"]);
         std::lock_guard<std::recursive_mutex> l(core.mu);
         if (!core.cfg["login"]["hash"].empty()) e = "The login is set already";
         else if (!m["ssid"].empty()) e = Core::wifi_check(m["ssid"], m["wpass"]);
-        if (e.empty()) e = core.set_login(m["user"], m["pass"]);
+        if (e.empty()) e = core.login_check(m["user"], m["pass"]);
+        if (!turn || !e.empty()) continue;
+        core.set_login(m["user"], hash);
         if (e.empty() && !m["ssid"].empty()) e = core.set_wifi(m["ssid"], m["wpass"]);
         if (e.empty()) core.print(core.home, LK::INFO, "The setup page set the login (" + m["user"] + ")" + (m["ssid"].empty() ? "" : " and the Wi-Fi (" + m["ssid"] + ")"));
     }
@@ -166,8 +169,11 @@ static esp_err_t get_page(httpd_req_t* r) {
         if (!via_setup_net(httpd_req_to_sockfd(r))) return answer(r, "403 Forbidden", "text/plain", NO, sizeof NO - 1);
         return answer(r, "200 OK", "text/html; charset=utf-8", SETUP_PAGE, sizeof SETUP_PAGE - 1);
     }
+    static const std::string tag = "\"" + b64(sha256(std::string((const char*)page_start, page_end - page_start)).substr(0, 12)) + "\"";
+    httpd_resp_set_hdr(r, "ETag", tag.c_str());
+    if (header(r, "If-None-Match").find(tag) != std::string::npos) return answer(r, "304 Not Modified", "text/html; charset=utf-8", "", 0, "no-cache");  // the browser has this very page
     httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
-    return answer(r, "200 OK", "text/html; charset=utf-8", page_start, page_end - page_start);
+    return answer(r, "200 OK", "text/html; charset=utf-8", page_start, page_end - page_start, "no-cache");
 }
 static esp_err_t get_favicon(httpd_req_t* r) { return answer(r, "200 OK", "image/png", fav_start, fav_end - fav_start); }
 static esp_err_t get_icon(httpd_req_t* r) { return answer(r, "200 OK", "image/png", icon_start, icon_end - icon_start); }
@@ -647,7 +653,7 @@ void web_start(bool on) {
     httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
     c.servercert = (const uint8_t*)crt.c_str(), c.servercert_len = crt.size() + 1;
     c.prvtkey_pem = (const uint8_t*)key.c_str(), c.prvtkey_len = key.size() + 1;
-    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 26, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 12288;
+    c.port_secure = port, c.httpd.max_open_sockets = 7, c.httpd.max_uri_handlers = 26, c.httpd.max_resp_headers = 10, c.httpd.stack_size = 16384;
     c.httpd.close_fn = on_close, c.httpd.keep_alive_enable = true, c.httpd.keep_alive_idle = 30, c.httpd.keep_alive_interval = 10, c.httpd.keep_alive_count = 4;
     // ponytail: one task serves everybody, so a client that connects and says nothing holds the rest up for these 2 s; a task per connection if that ever hurts
     c.httpd.recv_wait_timeout = 2, c.tls_handshake_timeout_ms = 1500;

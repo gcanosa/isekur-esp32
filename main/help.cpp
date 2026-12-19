@@ -16,7 +16,7 @@ struct HelpInfo { const char *name, *group, *details, *examples; };  // examples
 
 static const std::vector<HelpInfo> HELP = {
     // ---- Chat
-    {"msg", "Chat", "Sends text to a nick or a channel without going to its tab. A private chat opens for a nick.", "/msg bob see you at 8\n/msg #help is anyone here?"},
+    {"msg", "Chat", "Sends text to a nick or a channel without going to its tab. A private chat opens for a nick. @#channel reaches only its operators and +#channel its voiced and up, where the server allows it (STATUSMSG, /notice too); such messages show in #channel marked [@#channel].", "/msg bob see you at 8\n/msg #help is anyone here?"},
     {"query", "Chat", "Opens a private chat tab with that nick, and sends the text if there is some.", "/query alice\n/query alice hi there"},
     {"me", "Chat", "An action: shown as \"* you waves\".", "/me waves"},
     {"notice", "Chat", "A notice: it never opens a chat on the other side, and bots never answer one.", "/notice bob the build is done"},
@@ -152,7 +152,7 @@ static const std::vector<HelpInfo> HELP = {
     {"theme", "Settings", "Alone: the themes and the one in use. A name: uses it, in the console and the webchat. "
                           "available lists the community catalog's (github.com/gcanosa/isekur-themes, or general.theme_url): install puts one on the board and uses it, "
                           "update gets the catalog's newer version of the ones installed (or of the one named), remove takes one off. Each file is checked against the catalog's sha256; "
-                          "they are kept in the board's flash (up to 40 KB together) and stay through an /update.",
+                          "they are kept in the board's flash (up to 24 KB together) and stay through an /update.",
      "/theme\n/theme nord\n/theme available\n/theme install amoled\n/theme update\n/theme remove amoled"},
     {"plugin", "Settings", "iSekur's plugins that are built in here: autoaway, preview (link previews), screensaver, twilight, autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push and more. Alone: a window with them; "
                            "enable and disable switch one; set changes its settings.",

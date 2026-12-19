@@ -12,12 +12,147 @@
 static std::string all(const std::vector<std::string>& v) { std::string o; for (auto& s : v) o += s; return o; }
 static bool has(const std::string& s, const std::string& x) { return s.find(x) != std::string::npos; }
 
+// what the December audit found: each of these failed before
+static void audit() {
+    long long clock = 1000000;
+    Core c;
+    c.now_ms = [&] { return clock; };
+    c.init(ini_parse("[general]\nnick = me\n", false));
+    c.exec(c.home, "/server irc.example.org 6697 -tls -name ex -nick me");
+    Server* s = c.servers.at(0).get();
+    c.exec(c.home, "/set server.ex.sasl_pass x"), c.exec(c.home, "/set server.ex.autojoin #k key1,#b,#a");
+    auto feed = [&](const std::string& t) { c.feed(s, t.data(), t.size()); };
+    auto sent = [&] {  // all that waits, the flood limit aside
+        std::vector<std::string> o;
+        for (size_t n = 1; n; ) { clock += 60000; auto v = c.take(s); n = v.size(), o.insert(o.end(), v.begin(), v.end()); }
+        return o;
+    };
+    auto shown = [&](const std::string& x) { for (auto& b : c.bufs) for (auto& l : b->lines) if (has(l.text, x)) return true; return false; };
+    c.connected(s), sent();
+    {  // CAP REQ in lines that fit, SASL only when the last one is answered, a refused line doesn't lose the others
+        feed(":x CAP * LS * :sasl server-time multi-prefix away-notify znc.in/self-message echo-message message-tags batch draft/chathistory draft/message-redaction draft/read-marker setname draft/pre-away\r\n"
+             ":x CAP * LS :draft/account-registration account-notify extended-join chghost userhost-in-names invite-notify account-tag cap-notify standard-replies draft/channel-rename labeled-response "
+             "draft/event-playback draft/multiline extended-monitor draft/metadata-2 draft/no-implicit-names draft/extended-isupport draft/search draft/netsplit znc.in/playback soju.im/bouncer-networks\r\n");
+        auto v = sent();
+        std::vector<std::string> req;
+        for (auto& l : v) if (l.rfind("CAP REQ :", 0) == 0) assert(l.size() <= 420), req.push_back(l.substr(9, l.size() - 11));
+        assert(req.size() >= 2 && s->cap_wait == (int)req.size());
+        for (size_t i = 0; i < req.size(); i++) {
+            feed(":x CAP * " + std::string(i ? "ACK" : "NAK") + " :" + req[i] + "\r\n");
+            auto o = all(sent());
+            assert((has(o, "AUTHENTICATE") || has(o, "CAP END")) == (i + 1 == req.size()));
+        }
+        assert(!s->caps.empty());
+    }
+    feed(":x 001 me :Welcome\r\n:x 005 me PREFIX=(ov)@+ STATUSMSG=@+ WHOX :x\r\n:me!u@h JOIN #a\r\n:x 353 me = #a :@bob me\r\n:x 366 me #a :End\r\n");
+    Buffer* b = c.find(s, "#a");
+    assert(b && b->joined), sent();
+    c.exec(s->status, "/autojoin"), assert(has(s->status->lines.back().text, "#k (key), #b, #a"));
+    feed(":bob!u@h PRIVMSG @#a :ops only\r\n"), assert(has(b->lines.back().text, "[@#a]") && has(b->lines.back().text, "ops only"));
+    feed(":bob!u@h PRIVMSG #a :all\r\n"), assert(b->lines.back().text == "all");
+    s->caps.insert("message-tags"), feed("@+typing=active :bob!u@h TAGMSG #a\r\n"), assert(b->typing.size() == 1);
+    feed(":bob!u@h PART #a\r\n"), assert(b->typing.empty());
+    feed(":x 443 me #a :is already on channel\r\n"), assert(!shown("is already on channel"));
+    feed(":x 443 me zoe #a :is already on channel\r\n"), assert(shown("is already on channel"));
+    // a joiner's account, on a server with no extended-join
+    s->caps.insert("account-notify"), s->caps.erase("extended-join"), sent();
+    feed(":zed!u@h JOIN #a\r\n"), assert(has(all(sent()), "WHO zed %tuhnfar,778"));
+    feed(":x 354 me 778 u h zed G zacc :Zed Z\r\n:x 315 me zed :End\r\n"), assert(b->nicks["zed"].account == "zacc" && b->nicks["zed"].away && b->nicks["zed"].realname == "Zed Z");
+    // 510 bytes, never half a character, tags apart
+    std::string t = "TOPIC #a :";
+    while (t.size() < 509) t += "a";
+    c.exec(b, "/raw " + t + "\u00e9\u00e9");
+    auto v = sent();
+    assert(v.size() == 1 && v[0].size() == 511 && v[0][508] == 'a');
+    {  // the nick list: one join is one nick, not the list
+        std::string n;
+        for (int i = 0; i < 400; i++) n += " user" + std::to_string(i);
+        for (size_t i = 0; i < n.size(); i += 400) feed(":x 353 me = #a :" + n.substr(i, 400) + "\r\n");
+        std::vector<std::string> web;
+        c.cast = [&](const std::string& j) { web.push_back(j); };
+        c.select(b), clock += 2000, c.tick(), clock += 2000, c.tick(), web.clear();
+        feed(":newbie!u@h JOIN #a\r\n:zed!u@h PART #a\r\n"), clock += 100, c.tick();
+        std::string o = all(web);
+        assert(has(o, "\"t\":\"nk\"") && has(o, "\"newbie\"") && has(o, "\"del\":[\"zed\"]") && o.size() < 3000);
+        c.cast = nullptr, c.tick();
+    }
+    {  // the bouncer's welcome: long replays are cut to fit, the client isn't dropped, and later the usual room holds
+        c.cfg["bnc"]["replay"] = "300";
+        for (int k = 0; k < 12; k++) {
+            std::string ch = "#c" + std::to_string(k);
+            feed(":me!u@h JOIN " + ch + "\r\n");
+            for (int i = 0; i < 300; i++) feed(":bob!u@h PRIVMSG " + ch + " :" + std::to_string(i) + std::string(80, 'x') + "\r\n");
+        }
+        auto p = std::make_shared<BncClient>();
+        p->ip = "1.2.3.4", c.bnc_add(p), c.bnc_line(*p, "PASS u/ex:pw"), c.bnc_line(*p, "NICK me"), c.bnc_line(*p, "USER u 0 * :u"), c.bnc_login(*p, true);
+        assert(p->on && !p->done && p->out_bytes > 100000 && p->out_bytes < 400000 && p->room == p->out_bytes + 256 * 1024);
+        std::string o;
+        for (auto& l : p->out) o += l;
+        for (int k = 0; k < 12; k++) assert(has(o, "PRIVMSG #c" + std::to_string(k) + " :299x"));  // each chat its newest
+    }
+    {  // passwords are checked off the lock: one at a time, and the answer may come after its tab is gone
+        std::function<void()> later;
+        c.hash_pw = [](const std::string& p) { return "h:" + p; }, c.check_pw = [](const std::string& p, const std::string& h) { return h == "h:" + p; };
+        c.cfg["general"]["lock"] = "on", c.cfg["general"]["lock_password_hash"] = "h:right";
+        c.work = [&](std::function<std::string()> job, std::function<void(const std::string&)> done) { later = [job, done] { done(job()); }; return true; };
+        std::string got = "-", second;
+        c.lock_try("wrong", "", [&](const std::string& e) { got = e; }), c.lock_try("right", "", [&](const std::string& e) { second = e; });
+        assert(got == "-" && has(second, "Still checking")), later(), assert(got == "Wrong password" && !c.lock_busy);
+        c.lock_try("right", "", [&](const std::string& e) { got = e; }), later(), assert(got.empty() && !c.lock_fails);
+        c.work = [](auto, auto) { return false; };  // no memory for the task: here and now
+        c.lock_try("right", "", [&](const std::string&) { got = "done"; }), assert(got == "done");
+        c.work = nullptr, c.cfg["general"].erase("lock"), c.cfg["general"].erase("lock_password_hash");
+    }
+    {  // emoji: prefix first, the whole name, not under two letters; the terminal's Tab
+        auto m = emoji_match(":smi");
+        assert(m.size() > 3 && m.size() <= 30 && m[0].second.rfind(":smi", 0) == 0 && emoji_match(":s").empty() && emoji_match("smi").empty());
+        assert(emoji_match(":smile:").size() == 1 && emoji_match(":smile:")[0].first == "\U0001F604");
+        c.select(b);
+        Tui u(c);
+        u.resize(100, 30), u.input("hi :smile:", 10), assert(has(u.render(), "\U0001F604"));
+        u.input("\t", 1), sent(), u.input("\r", 1), assert(has(all(sent()), "PRIVMSG #a :hi \U0001F604"));
+    }
+    {  // midnights in the terminal, and a fold that stops at one
+        Buffer* d = c.find(s, "#c0");
+        time_t now = time(nullptr), old = day_of(now).end - 3 * 86400;
+        for (auto& l : d->lines) l.ts = old;
+        d->lines.back().ts = now, c.select(d);
+        Tui u(c);
+        u.resize(100, 30);
+        std::string fr = u.render();
+        assert(has(fr, "end of " + day_of(old).name) && has(fr, "start of " + day_of(now).name) && !has(fr, "end of " + day_of(now).name));
+    }
+    {  // logs: opened and closed
+        char tmp[] = "/tmp/isekur-log-XXXXXX";
+        assert(mkdtemp(tmp));
+        c.cfg["general"]["log"] = "on", c.card_in(tmp);
+        feed(":bob!u@h PRIVMSG #a :logged\r\n"), c.exec(b, "/close"), c.log_flush();
+        auto fl = c.log_files();
+        assert(fl.size() >= 1);
+        std::ifstream in(fl[0].path);
+        std::string o((std::istreambuf_iterator<char>(in)), {});
+        size_t x = o.find("--- Log opened "), y = o.find("logged"), z = o.find("--- Log closed ");
+        assert(x == 0 && y < z && z != std::string::npos && o.find("--- Log opened ", 1) == std::string::npos);
+        for (auto& l : c.log_files()) remove(l.path.c_str()), rmdir(l.path.substr(0, l.path.rfind('/')).c_str());
+        c.card_gone(""), rmdir(tmp);
+    }
+    {  // a reminder that came due while the board was off says so, even when the clock is set only after some ticks
+        c.exec(c.home, "/plugin enable remind"), c.clock_ok = false, c.plug_tick(), c.clock_ok = true;
+        c.cfg["store.remind"]["r7"] = std::to_string(time(nullptr) - 7200) + "\tex\t#c0\ttea", c.plug_tick();
+        assert(shown("Reminder: tea (it was due "));
+    }
+    // an alias that closes its tab stops there
+    Buffer* q = c.find(s, "#c1");
+    c.exec(q, "/alias bye /close && /me waves"), c.exec(q, "/bye"), assert(!c.find(s, "#c1") && !has(all(sent()), "waves"));
+}
+
 int main(int, char** argv) {
     std::ifstream f(argv[1]);
     std::string themes((std::istreambuf_iterator<char>(f)), {});
     themes_blob = themes;
     for (auto& n : theme_names()) { Theme t; assert(load_theme(n, t) && !t.el.empty()); }
     assert(theme_names().size() == 46);
+    audit();
 
     long long clock = 1000000;
     Core c;
@@ -318,8 +453,9 @@ int main(int, char** argv) {
         c.exec(c.home, "/wifi \"My Net\" short"), assert(c.home->lines.back().kind == LK::ERROR && !applied);
         c.exec(c.home, "/wifi \"My Net\" \"long enough\""), assert(applied == 1 && c.cfg["wifi"]["ssid"] == "My Net" && c.cfg["wifi"]["password"] == "long enough");
         c.exec(c.home, "/wifi open-cafe"), assert(applied == 2 && c.cfg["wifi"]["password"].empty());
-        assert(c.set_wifi(std::string(33, 'x'), "") != "" && c.set_login("a b", "0123456789") != "" && c.set_login("me", "short") != "");
-        assert(c.set_login("me.2", "0123456789") == "" && c.cfg["login"]["hash"] == "h:0123456789");
+        assert(c.set_wifi(std::string(33, 'x'), "") != "" && c.login_check("a b", "0123456789") != "" && c.login_check("me", "short") != "");
+        c.set_login("me.2", c.hash_pw("0123456789"));
+        assert(c.login_check("me.2", "0123456789") == "" && c.cfg["login"]["hash"] == "h:0123456789");
         // SSH keys (ssh-copy-id): kept once, checked by type and key, listed and removed with /login keys
         std::string k1 = "AAAAC3NzaC1lZDI1NTE5AAAAIOn6dV4o1wEXAMPLEkeyEXAMPLEkeyEXAMPLEkey01";
         assert(c.ssh_key_add("ssh-ed25519 " + k1 + " me@laptop, home") == "" && c.ssh_key_add("ssh-ed25519 " + k1 + " again") == "");
@@ -1235,6 +1371,14 @@ int main(int, char** argv) {
         ocean += "[layout]\nnick_width = 10\n", net["https://cat.example/themes/ocean.theme"] = ocean;
         net["https://cat.example/index.json"] = "[{\"name\":\"ocean\",\"sha256\":\"" + hx(sha256(ocean)) + "\"}]";
         clock += 400000, c.exec(c.home, "/theme update"), assert(has(c.home->lines.back().text, "ocean is updated") && c.theme.lay("nick_width", "") == "10");
+        {  // made for a newer iSekur: said, and the theme you have stays
+            std::string was = user_themes, newer = ocean + "[layout]\nhologram = on\n";
+            net["https://cat.example/themes/ocean.theme"] = newer, net["https://cat.example/index.json"] = "[{\"name\":\"ocean\",\"sha256\":\"" + hx(sha256(newer)) + "\"}]";
+            clock += 400000, c.exec(c.home, "/theme update");
+            assert(has(c.home->lines.back().text, "needs a newer iSekur") && user_themes == was && has(c.web_themecat(), "\"newer\":[\"ocean\"]"));
+            net["https://cat.example/themes/ocean.theme"] = ocean, net["https://cat.example/index.json"] = "[{\"name\":\"ocean\",\"sha256\":\"" + hx(sha256(ocean)) + "\"}]";
+            clock += 400000, c.exec(c.home, "/theme update");
+        }
         c.exec(c.home, "/theme remove ocean"), assert(user_themes.empty() && c.theme.name == "default" && theme_names().size() == 46);
         c.exec(c.home, "/theme remove nord"), assert(c.home->lines.back().kind == LK::ERROR);
         {  // /theme alone in a terminal: the picker; arrows preview, Esc goes back, Enter keeps

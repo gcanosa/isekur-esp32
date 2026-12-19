@@ -19,6 +19,7 @@ static std::string crt, key;  // set before the first listen, then never again
 static bool put(esp_tls_t* t, const std::string& d) {
     long long until = core.now_ms() + 15000;
     for (size_t at = 0; at < d.size();) {
+        errno = 0;
         ssize_t n = esp_tls_conn_write(t, d.data() + at, d.size() - at);
         if (n > 0) at += n;
         else if ((n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE || errno == EAGAIN) && core.now_ms() < until) vTaskDelay(pdMS_TO_TICKS(20));
@@ -57,7 +58,7 @@ static void client(void* a) {
             {
                 std::lock_guard<std::recursive_mutex> l(core.mu);
                 for (auto& x : bc->out) out += x + "\r\n";
-                bc->out.clear(), bc->out_bytes = 0;
+                bc->out.clear(), bc->out_bytes = 0, bc->room = 256 * 1024;
                 alive = !bc->done && (bc->on || core.now_ms() - start < 30000);  // 30 s to log in
             }
             if (!out.empty() && !put(tls, out)) break;
@@ -69,6 +70,7 @@ static void client(void* a) {
                 timeval tv = {0, 100000};
                 if (select(c.fd + 1, &r, nullptr, nullptr, &tv) <= 0) continue;
             }
+            errno = 0;  // as net.cpp
             ssize_t n = esp_tls_conn_read(tls, buf, sizeof buf);
             if (n == 0) break;
             if (n < 0) {

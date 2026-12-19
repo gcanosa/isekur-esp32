@@ -525,6 +525,7 @@ void Core::close(Buffer* b) {
     int id = b->id;
     if (split_buf == b) split_buf = nullptr;
     if (ask_buf == b) ask_buf = nullptr, ask_done = nullptr;
+    log_close(b);
     bufs.erase(bufs.begin() + i);
     ver++;
     if (cast) cast("{\"t\":\"close\",\"buf\":" + std::to_string(id) + "}"), cast(web_order());
@@ -593,13 +594,14 @@ Server* Core::by_name(const std::string& name) {
     for (auto& s : servers) if (irc_lower(s->name) == irc_lower(name)) return s.get();
     return nullptr;
 }
-std::string Core::set_login(const std::string& u, const std::string& p) {
+std::string Core::login_check(const std::string& u, const std::string& p) const {
     if (!name_ok(u)) return "A user name is letters, digits, ., - and _ (up to 32)";
     if (p.size() < 10 || p.size() > 128) return "The password needs 10 to 128 characters";
-    if (!hash_pw) return "No login here";
-    cfg["login"]["user"] = u, cfg["login"]["hash"] = hash_pw(p), save = true;
+    return hash_pw ? "" : "No login here";
+}
+void Core::set_login(const std::string& u, const std::string& hash) {
+    cfg["login"]["user"] = u, cfg["login"]["hash"] = hash, save = true;
     if (login_changed) login_changed();
-    return "";
 }
 std::string Core::wifi_check(const std::string& n, const std::string& p) {
     if (n.empty() || n.size() > 32) return "A network's name has 1 to 32 bytes";
@@ -642,7 +644,12 @@ void Core::send(Server* s, std::string l) {
     bool own = false;
     for (const char* q : {"MARKREAD ", "CHATHISTORY ", "MONITOR ", "ISON "}) own |= l.find(q) != std::string::npos && l.find(q) < l.find(" :");
     s->wrote += !own;
-    s->sendq.push_back(l.substr(0, 510) + "\r\n");
+    size_t max = 510 + (l[0] == '@' ? l.find(' ') + 1 : 0);  // the tags have room of their own
+    if (l.size() > max) {
+        while (max && ((unsigned char)l[max] & 0xc0) == 0x80) max--;  // not half a character
+        l.resize(max);
+    }
+    s->sendq.push_back(l + "\r\n");
 }
 std::vector<std::string> Core::take(Server* s) {
     long long now = now_ms();
@@ -666,6 +673,8 @@ void Core::connected(Server* s) {
     s->markread_off = false, s->umodes.clear(), s->away = s->auto_away = false, s->lag_ms = 0, s->ping_at = 0, s->rx_at = now_ms(), s->tokens = 5, s->tokens_at = now_ms();
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
     s->join_hold = 0, s->utf8only = false;
+    s->cap_wait = 0, s->cap_vals.clear(), s->statusmsg.clear(), s->monitor = s->whox = s->listing = false, s->tagdeny.clear(), s->botflag.clear(), s->hist_max = 0;
+    s->multi.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear();  // what the last connection was waiting for
     if (on(sec, "cap")) send(s, "CAP LS 302");
     if (!pass.empty()) send(s, "PASS :" + pass);
     send(s, "NICK " + s->nick);
@@ -755,7 +764,7 @@ static void each_nick(Core& c, Server* s, const std::string& nick, const std::fu
     for (auto& b : c.bufs) {
         if (b->srv != s) continue;
         auto it = b->nicks.find(irc_lower(nick));
-        if (it != b->nicks.end() && fn(it->second)) b->web_dirty = b->web_nicks = true, c.ver++;
+        if (it != b->nicks.end() && fn(it->second)) c.nick_changed(b.get(), nick);
     }
 }
 static std::string host_of(const Msg& m) {  // user@host of the prefix
@@ -807,18 +816,22 @@ void Core::line(Server* s, const Msg& m) {
             for (auto& w : WANT_CAPS)
                 if (cap_wanted(*this, s, w) && s->caps_ls.count(w) && (w != "sasl" || !sasl_pick(s).empty())) req += (req.empty() ? "" : " ") + w;
             if (req.empty()) cap_end(*this, s);
-            else send(s, "CAP REQ :" + req);
-        } else if (m.p(1) == "ACK") {
+            else  // in lines that fit: every server cuts at 510 bytes, and one cut name refuses them all
+                for (size_t at = 0; at < req.size(); s->cap_wait++) {
+                    size_t e = req.size() - at <= 400 ? req.size() : req.rfind(' ', at + 400);
+                    send(s, "CAP REQ :" + req.substr(at, e - at)), at = e + 1;
+                }
+        } else if (m.p(1) == "ACK" || m.p(1) == "NAK") {
             bool sasl_acked = false;
-            for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps.insert(w), sasl_acked |= w == "sasl";
+            if (m.p(1) == "ACK") for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps.insert(w), sasl_acked |= w == "sasl";
+            if (s->cap_wait && --s->cap_wait) return;  // the answers to the other lines first
             if (s->state == SS::CONNECTED && !sasl_acked) return;  // cap-notify's late ones: nothing to start again
             // pre_away: connecting with nobody attached (back after a drop): away from the start; cleared when someone attaches
             if (s->caps.count("draft/pre-away") && !s->pre_away && !attached() && s->state != SS::CONNECTED && son(s, "pre_away")) send(s, "AWAY *"), s->pre_away = true;
             s->sasl_mech = s->caps.count("sasl") ? sasl_pick(s) : "", s->scram_bare.clear(), s->scram_server_sig.clear();
             if (s->sasl_mech.empty()) cap_end(*this, s);
             else send(s, "AUTHENTICATE " + s->sasl_mech);
-        } else if (m.p(1) == "NAK") cap_end(*this, s);
-        else if (m.p(1) == "NEW") {  // cap-notify: something came after we connected (SASL when services return): ask for what we want
+        } else if (m.p(1) == "NEW") {  // cap-notify: something came after we connected (SASL when services return): ask for what we want
             std::string req;
             for (auto& w : split(m.last(), ' ')) {
                 std::string k = w.substr(0, w.find('='));
@@ -837,7 +850,7 @@ void Core::line(Server* s, const Msg& m) {
             bool asked = s->join_focus.erase(irc_lower(m.p(0)));
             if (!b) select(b = open(s, BT::CHANNEL, m.p(0)));
             else if (asked) select(b);  // a tab kept after /part, joined again by hand
-            b->joined = b->want = true, b->nicks.clear(), b->names_got = false;
+            b->joined = b->want = true, b->nicks.clear(), b->names_got = false, b->joined_at = time(nullptr);
             if (s->names_off()) b->nicks[irc_lower(m.nick)] = Nick(m.nick, "");  // no NAMES comes: us, and who joins from now on, until the tab is opened or /names asks
             if (son(s, "autojoin_sync")) autojoin_edit(s, b->name, b->key, true);
             print(b, LK::JOIN, "You have joined " + b->name, m.nick, true);
@@ -847,12 +860,15 @@ void Core::line(Server* s, const Msg& m) {
         } else if (b) {
             std::string acct = s->caps.count("extended-join") && m.p(1) != "*" && !m.p(1).empty() ? " [" + m.p(1) + "]" : "";  // JOIN #chan account :real name
             if (!hidej) print(b, LK::JOIN, m.nick + host + acct + " has joined " + b->name, m.nick);
+            if (s->caps.count("account-notify") && !s->caps.count("extended-join") && s->whox && b->nicks.size() <= 500)  // ask for their account (778 below)
+                send(s, "WHO " + m.nick + " %tuhnfar,778"), s->who_auto.insert(irc_lower(m.nick));
         }
         if (b) {
             Nick& e = b->nicks[irc_lower(m.nick)] = {m.nick, ""};
             e.host = host_of(m);
             if (s->caps.count("extended-join") && !me) e.account = m.p(1) == "*" ? "" : m.p(1), e.realname = m.p(2);
-            changed(b, true);
+            if (me) changed(b, true);
+            else nick_changed(b, m.nick);
         }
     } else if (c == "PART" || c == "KICK") {
         Buffer* b = find(s, m.p(0));
@@ -861,9 +877,9 @@ void Core::line(Server* s, const Msg& m) {
         std::string who = kick ? m.p(1) : m.nick;
         bool mine = irc_lower(who) == irc_lower(s->nick);
         if (!hidej || kick) print(b, LK::PART, kick ? who + " was kicked by " + m.nick + because(2) : mine ? "You have left " + b->name : who + host + " has left " + b->name + because(1), who, mine);
-        b->nicks.erase(irc_lower(who));
-        if (mine) b->joined = b->want = false, b->nicks.clear();
-        changed(b, true);
+        b->nicks.erase(irc_lower(who)), nick_changed(b, who);
+        if (b->typing.erase(irc_lower(who))) changed(b);
+        if (mine) b->joined = b->want = false, b->nicks.clear(), changed(b, true);
         if (kick && mine && son(s, "rejoin_on_kick")) {  // a ban makes it fail once (474): no loop
             std::string key = b->key;
             for (auto& x : split(opt(sec, "autojoin"), ',')) { std::string r = trim(x), ch = word(r); if (irc_lower(ch) == irc_lower(b->name) && !trim(r).empty()) key = trim(r); }
@@ -882,11 +898,11 @@ void Core::line(Server* s, const Msg& m) {
             if ((it != b->nicks.end() || pm) && !hidej) print(b, nick ? LK::NICK : LK::QUIT, m.nick + (nick ? " is now known as " + to : host + " has quit" + because(0)), m.nick, me);
             if (it != b->nicks.end()) {
                 Nick e = it->second;
-                b->nicks.erase(it), e.nick = to;
-                if (nick) b->nicks[irc_lower(to)] = e;
+                b->nicks.erase(it), e.nick = to, nick_changed(b, m.nick);
+                if (nick) b->nicks[irc_lower(to)] = e, nick_changed(b, to);
             }
+            if (b->typing.erase(irc_lower(m.nick)) || me || pm) changed(b);
             if (nick && pm && !find(s, to)) b->name = to;
-            changed(b, true);
         }
     } else if (c == "MODE") {
         Buffer* b = find(s, m.p(0));
@@ -909,7 +925,7 @@ void Core::line(Server* s, const Msg& m) {
     } else if (c == "AWAY") {
         for (auto& b : bufs)
             if (b->srv == s)
-                if (auto it = b->nicks.find(irc_lower(m.nick)); it != b->nicks.end()) it->second.away = !m.params.empty(), changed(b.get(), true);
+                if (auto it = b->nicks.find(irc_lower(m.nick)); it != b->nicks.end()) it->second.away = !m.params.empty(), nick_changed(b.get(), m.nick);
     } else if (c == "INVITE") {
         Buffer* to = active->srv == s ? active : s->status;
         if (ignore_types(s, m.prefix).find('i') != std::string::npos) return;
@@ -985,6 +1001,7 @@ void Core::mode(Server* s, Buffer* b, const Msg& m) {
             p.erase(std::remove(p.begin(), p.end(), pc), p.end());
             if (add) p += pc;
             std::sort(p.begin(), p.end(), [&](char x, char y) { return s->prefix_chars.find(x) < s->prefix_chars.find(y); });
+            nick_changed(b, it->second.nick);
             continue;
         }
         if (kinds[0].find(ch) != std::string::npos) { arg++; continue; }  // a list: bans and such
@@ -995,12 +1012,14 @@ void Core::mode(Server* s, Buffer* b, const Msg& m) {
         b->modes.erase(std::remove(b->modes.begin(), b->modes.end(), ch), b->modes.end());
         if (add) b->modes += ch;
     }
-    print(b, LK::MODE, "mode/" + b->name + " [" + all + "] by " + m.nick, m.nick, irc_lower(m.nick) == irc_lower(s->nick)), changed(b, true);
+    print(b, LK::MODE, "mode/" + b->name + " [" + all + "] by " + m.nick, m.nick, irc_lower(m.nick) == irc_lower(s->nick)), changed(b);
 }
 
 void Core::message(Server* s, const Msg& m) {
     std::string to = m.p(0), text = m.p(1);
-    while (!to.empty() && s->prefix_chars.find(to[0]) != std::string::npos) to.erase(0, 1);  // @#channel: to its operators
+    const std::string& ranks = s->statusmsg.empty() ? s->prefix_chars : s->statusmsg;
+    while (to.size() > 1 && ranks.find(to[0]) != std::string::npos && (ranks.find(to[1]) != std::string::npos || s->chantypes.find(to[1]) != std::string::npos)) to.erase(0, 1);  // @#channel: to its operators
+    std::string only = to == m.p(0) ? "" : "\x02[" + m.p(0) + "]\x02 ";  // the line says so, or it reads as said to everyone
     bool notice = m.cmd == "NOTICE", chan = !to.empty() && s->chantypes.find(to[0]) != std::string::npos;
     bool server = m.prefix.find('!') == std::string::npos && (m.prefix.find('.') != std::string::npos || m.prefix.empty());
     LK k = notice ? LK::NOTICE : LK::MSG;
@@ -1054,7 +1073,7 @@ void Core::message(Server* s, const Msg& m) {
         if (auto r = m.tags.find(t); r != m.tags.end()) { text = quote_of(b, r->second) + text; break; }
     next_e2e = locked;
     long long before = b->added;
-    print(b, k, text, m.nick.empty() ? s->name : m.nick, self);
+    print(b, k, only + text, m.nick.empty() ? s->name : m.nick, self);
     if (b->added > before && !self) plug_msg(s, b, m, text, k, chan, b->lines.back().hilight || (b->type == BT::QUERY && k != LK::NOTICE && !b->muted));
 }
 
@@ -1131,6 +1150,7 @@ void Core::numeric(Server* s, const Msg& m) {
             if (k == "NETWORK") s->network = v;
             else if (k == "MONITOR") s->monitor = true;
             else if (k == "WHOX") s->whox = true;
+            else if (k == "STATUSMSG") s->statusmsg = v;
             else if (k == "BOT") s->botflag = v;
             else if (k == "UTF8ONLY") s->utf8only = true;
             else if (k == "CHATHISTORY") s->hist_max = atoi(v.c_str());
@@ -1159,7 +1179,16 @@ void Core::numeric(Server* s, const Msg& m) {
             return;
         }
         break;
-    case 354:  // WHOX after our join, "me 777 #chan user host nick flags account :realname": accounts, real names, away and bots for the nick list
+    case 354:
+        if (m.p(1) == "778" && m.params.size() >= 8) {  // a joiner's: me 778 user host nick flags account :realname
+            each_nick(*this, s, m.p(4), [&](Nick& e) {
+                e.host = m.p(2) + "@" + m.p(3), e.away = !m.p(5).empty() && m.p(5)[0] == 'G', e.account = m.p(6) == "0" ? "" : m.p(6), e.realname = m.last();
+                e.bot = !s->botflag.empty() && m.p(5).find(s->botflag[0]) != std::string::npos;
+                return true;
+            });
+            return;
+        }
+        // WHOX after our join, "me 777 #chan user host nick flags account :realname": accounts, real names, away and bots for the nick list
         if (m.p(1) == "777" && m.params.size() >= 9) {
             if (b = find(s, m.p(2)); b)
                 if (auto it = b->nicks.find(irc_lower(m.p(5))); it != b->nicks.end()) {
@@ -1219,6 +1248,9 @@ void Core::numeric(Server* s, const Msg& m) {
             changed(b, true);
             return;
         }
+        break;
+    case 443:  // autojoin met the server's own JOINs (an always-on session, NickServ AJOIN). Not a typed /join's answer, nor an /invite's (it names the nick: 4 parameters)
+        if (m.params.size() == 3 && !s->label_tab && b && b->joined && time(nullptr) < b->joined_at + 60) return;
         break;
     case 432: case 433: case 436: case 437:
         if (s->state == SS::REGISTERING && s->nick_tries < 8) {
@@ -1395,6 +1427,15 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     }
     std::string cmd = ci->name;
     if (plug_command(b, cmd, args)) return;
+    if (cmd == "server") return server_cmd(b, args);  // it runs /servers
+    command_run(b, *ci, given, args);
+}
+// the built-in ones. Its frame is 4.6 KB of the caller's stack, so what runs other commands (aliases, /server) is done above, before it
+__attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info, const std::string& given, std::string args) {
+    const CmdInfo* ci = &info;
+    const std::string cmd = ci->name;
+    Server* s = b->srv;
+    auto err = [&](const std::string& e) { print(b, LK::ERROR, e); };
     auto usage = [&] { err("Usage: /" + cmd + " " + ci->usage); };
     auto is = [&](std::initializer_list<const char*> l) { return std::any_of(l.begin(), l.end(), [&](const char* x) { return cmd == x; }); };
     auto chan = [&](const std::string& t) { return s && !t.empty() && s->chantypes.find(t[0]) != std::string::npos; };
@@ -1491,7 +1532,6 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
         send(s, "INVITE " + n + " " + ch);
     }
     // ---- networks and settings
-    else if (cmd == "server") server_cmd(b, args);
     else if (is({"connect", "disconnect", "reconnect"})) {
         if (Server* named = by_name(args.substr(0, args.find(' '))); named && !args.empty()) s = named, word(args);  // a network's name; else this one, and what follows is the quit message
         if (!s) return err("Not a server's tab: /" + cmd + " name");
@@ -1536,10 +1576,8 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
             return print(b, did ? LK::INFO : LK::ERROR, ch + (did ? w == "add" ? " is joined at every connect now" : " is out of the autojoin" : w == "add" ? " was already in the autojoin" : " wasn't in the autojoin"));
         }
         if (!w.empty()) return usage();
-        std::string v = opt("server." + s->name, "autojoin"), chans = v.substr(0, v.find(' ')), l;  // "#a,#b keyA": as iSekur, "#a (key), #b"
-        auto keys = split(v.find(' ') == std::string::npos ? "" : v.substr(v.find(' ') + 1), ',');
-        size_t i = 0;
-        for (auto& c : split(chans, ',')) if (!c.empty()) l += (l.empty() ? "" : ", ") + c + (i < keys.size() && !keys[i].empty() ? " (key)" : ""), i++;
+        std::string v = opt("server." + s->name, "autojoin"), l;  // "#a keyA,#b": as iSekur, "#a (key), #b"
+        for (auto& x : split(v, ',')) { std::string r = x, c = word(r); if (!c.empty()) l += (l.empty() ? "" : ", ") + c + (r.empty() ? "" : " (key)"); }
         print(b, LK::INFO, l.empty() ? "No autojoin channels on " + s->name : "Autojoin on " + s->name + ": " + l);
     } else if (cmd == "set") set(b, args);
     else if (cmd == "theme") theme_cmd(b, args);
@@ -1614,8 +1652,11 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     else if (cmd == "login") {
         std::string u = word(args), p = word(args);
         if (u.empty() || p.empty()) return usage();
-        if (std::string e = set_login(u, p); !e.empty()) return err(e);
-        print(b, LK::INFO, "Saved: SSH and the webchat take " + u + " and that password now");
+        if (std::string e = login_check(u, p); !e.empty()) return err(e);
+        run([h = hash_pw, p] { return h(p); }, [this, id = b->id, u](const std::string& hash) {
+            set_login(u, hash);
+            print(by_id(id) ? by_id(id) : home, LK::INFO, "Saved: SSH and the webchat take " + u + " and that password now");
+        });
     } else if (cmd == "wifi") {
         std::string n = word(args), p = word(args);
         if (n.empty()) {
@@ -1687,7 +1728,7 @@ void Core::server_cmd(Buffer* b, std::string args) {
     if (connect) s->want = true, s->gen++, s->fails = 0, s->retry_at = 0, select(s->status);
 }
 
-bool Core::autojoin_edit(Server* s, const std::string& chan, const std::string& key, bool add) {  // [server.x] autojoin: "#a,#b key"; false: nothing changed
+bool Core::autojoin_edit(Server* s, const std::string& chan, const std::string& key, bool add) {  // [server.x] autojoin: "#a keyA,#b"; false: nothing changed
     std::string& v = cfg["server." + s->name]["autojoin"];
     std::vector<std::pair<std::string, std::string>> l;  // channel, key
     for (auto& x : split(v, ',')) { std::string r = trim(x), ch = word(r); if (!ch.empty()) l.push_back({ch, trim(r)}); }

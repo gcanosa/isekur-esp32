@@ -8,6 +8,8 @@
 #include <cstring>
 #ifdef ESP_PLATFORM
 #include "esp_random.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "psa/crypto.h"
 #else
 #include <openssl/evp.h>
@@ -59,13 +61,32 @@ std::string sha256(const std::string& msg) {
 #endif
     return std::string((char*)out, 32);
 }
-std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter) {  // one 32-byte block, as SCRAM wants
+std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint32_t iter) {  // one 32-byte block, as SCRAM wants; "" if it failed
+#ifdef ESP_PLATFORM
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;  // the key goes in once, not every round
+    psa_set_key_type(&a, PSA_KEY_TYPE_HMAC), psa_set_key_usage_flags(&a, PSA_KEY_USAGE_SIGN_MESSAGE), psa_set_key_algorithm(&a, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+    psa_key_id_t id = 0;
+    if (pass.empty() || psa_import_key(&a, (const uint8_t*)pass.data(), pass.size(), &id) != PSA_SUCCESS) return "";
+    std::string in = salt + std::string("\0\0\0\1", 4), out(32, '\0');
+    uint8_t d[32];
+    size_t n;
+    bool ok = true;
+    for (uint32_t i = 0; i < iter && ok; i++) {
+        ok = psa_mac_compute(id, PSA_ALG_HMAC(PSA_ALG_SHA_256), (const uint8_t*)in.data(), in.size(), d, sizeof d, &n) == PSA_SUCCESS;
+        in.assign((char*)d, 32);
+        for (int k = 0; k < 32; k++) out[k] ^= d[k];
+        if (i % 1000 == 999) vTaskDelay(1);
+    }
+    psa_destroy_key(id);
+    return ok ? out : "";
+#else
     std::string u = hmac(pass, salt + std::string("\0\0\0\1", 4)), t = u;
     for (uint32_t i = 1; i < iter && !u.empty(); i++) {
         u = hmac(pass, u);
         for (size_t k = 0; k < u.size(); k++) t[k] ^= u[k];
     }
     return u.empty() ? "" : t;
+#endif
 }
 static bool gcm(bool seal, const std::string& key, const std::string& nonce, const std::string& aad, const std::string& in, std::string& out) {  // seal: in -> ct|tag; else ct|tag -> plain
     if (key.size() != 32 || (!seal && in.size() < 16)) return false;
@@ -219,7 +240,11 @@ static void ctcp(Core& c, Server* s, const std::string& nick, const std::string&
 
 void Core::make_key(Server* s, const std::string& pass, const std::string& salt, std::function<void(Server*, const std::string&)> then) {
     std::string name = s->name;
-    auto done = [this, name, then](const std::string& key) { if (Server* x = by_name(name)) then(x, key); };  // it may be gone by then
+    auto done = [this, name, then](const std::string& key) {
+        Server* x = by_name(name);  // it may be gone by then
+        if (x && key.empty()) print(x->status, LK::ERROR, "Couldn't make the key: no memory for it right now. Try again");
+        if (x) then(x, key);
+    };
     if (kdf) kdf(pass, salt, done);
     else done(e2e_key(pass, salt));
 }
@@ -260,7 +285,7 @@ void Core::e2e_cmd(Buffer* b, std::string args) {  // /e2e | nick password | #ch
     } else {
         if (s->state != SS::CONNECTED) return err("Not connected");
         if (irc_lower(w) == irc_lower(s->nick)) return err("/e2e takes a nick or a channel");
-        if (bufs.size() >= 40 && !find(s, w)) return err("Too many tabs: /close some");
+        if (bufs.size() >= MAX_BUFS && !find(s, w)) return err("Too many tabs: /close some");
         t = find(s, w) ? find(s, w) : open(s, BT::QUERY, w);
     }
     select(t);

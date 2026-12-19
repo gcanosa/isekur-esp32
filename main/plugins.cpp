@@ -255,7 +255,7 @@ static void remind_tick(Core& c) {
         c.cfg["store.remind"].erase("r" + std::to_string(r.id)), c.save = true;
         remind_show(c, r, !p.started && now - r.due > 60);
     }
-    p.started = true;
+    p.started |= c.clock_ok;  // before the time is known nothing looks due: what is at its first tick came due while the board was off
 }
 
 // ---- pmguard ------------------------------------------------------------------

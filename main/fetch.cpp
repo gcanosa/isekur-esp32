@@ -21,6 +21,8 @@ static esp_err_t on_event(esp_http_client_event_t* e) {
 }
 
 static void get(Fetch& f, size_t cap = CAP, bool any = false, int secs = 20) {  // any: whatever the type, the whole of it (up to cap)
+    // certificates have dates: just after a boot the clock is waited for
+    for (long long by = core.now_ms() + 15000; time(nullptr) < 1700000000 && core.now_ms() < by;) vTaskDelay(pdMS_TO_TICKS(200));
     long long until = core.now_ms() + secs * 1000LL;
     for (int hop = 0; hop < 5 && core.now_ms() < until; hop++) {
         std::string host = url_host(f.url);

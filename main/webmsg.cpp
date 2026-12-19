@@ -10,12 +10,10 @@ std::string net_label(const Server* s) { return s->network.empty() ? s->name : s
 
 std::string Core::web_line(const Line& l) {
     static const char* KIND[] = {"msg", "action", "notice", "join", "part", "quit", "nick", "mode", "topic", "info", "error", "host"};
-    tm lt;
-    localtime_r(&l.ts, &lt);
-    lt.tm_hour = lt.tm_min = lt.tm_sec = 0, lt.tm_isdst = -1, lt.tm_mday++;  // its day ends at the next midnight
+    Day d = day_of(l.ts);
     std::string f = opt("general", "timestamp");
-    return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(fmt_time(l.ts, "%a %d %b")) +
-           ",\"de\":" + num(mktime(&lt)) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
+    return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(d.name) +
+           ",\"de\":" + num(d.end) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
            ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : l.badge_kind == 'n' || l.badge_kind == 'm' ? std::string(",\"bk\":\"") + l.badge_kind + "\"" : "") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
@@ -31,6 +29,10 @@ static std::string typing_json(Buffer* b) {
     }
     return o;
 }
+static std::string nick_json(const Nick& e) {  // [prefix, nick, away, bot, account, real name]: the last two when known
+    return "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + "," + (e.bot ? "1" : "0") +
+           (e.account.empty() && e.realname.empty() ? "" : "," + json_str(e.account) + "," + json_str(e.realname)) + "]";
+}
 std::string Core::web_buf(Buffer* b, bool nicks) {
     static const char* TYPE[] = {"status", "channel", "query"};
     static const char* STATE[] = {"disconnected", "connecting", "registering", "connected"};
@@ -41,8 +43,7 @@ std::string Core::web_buf(Buffer* b, bool nicks) {
                     ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":" + std::string(plug_paste_on(b) ? "0" : "5") + "," + (ask_buf == b && ask_web ? "\"ask\":{\"title\":" + json_str(ask_title) + ",\"label\":" + json_str(ask_label) + ",\"hidden\":" + (ask_hidden ? "true" : "false") + ",\"info\":[" + ask_infos() + "]}," : std::string()) + "\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
     if (nicks) {
         o += ",\"nicks\":[";
-        for (auto& [k, e] : b->nicks) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + "," + (e.bot ? "1" : "0") +
-                                                                                (e.account.empty() && e.realname.empty() ? "" : "," + json_str(e.account) + "," + json_str(e.realname)) + "]";  // [prefix, nick, away, bot, account, real name]: the last two when known
+        for (auto& [k, e] : b->nicks) o += (o.back() == '[' ? "" : ",") + nick_json(e);
         o += "]";
     }
     return o + "}";
@@ -259,7 +260,11 @@ std::vector<std::string> Core::web_input(const std::string& json) {
         for (int i : typed) o += std::string(o.back() == '[' ? "" : ",") + std::to_string(i);
         return {o + "]}"};
     }
-    else if (t == "emoji") return {"{\"t\":\"emoji\",\"list\":[]}"};
+    else if (t == "emoji") {  // ":smi" completion: [name, emoji] rows, asked for the first time one is typed
+        std::string o = "{\"t\":\"emoji\",\"list\":[";
+        emoji_each([&](std::string_view k, std::string_view e) { o += std::string(o.back() == '[' ? "" : ",") + "[\"" + std::string(k) + "\",\"" + std::string(e) + "\"]"; });
+        return {o + "]}"};
+    }
     else if (t == "plugins") return {plugins_json(b)};
     else if (t == "logs" || t == "logread" || t == "logfind" || t == "logrm") return web_logs(t, m, b);
     else if (t == "menu") {  // the right-click nick (or, without one, tab) menu, for this browser only
@@ -273,10 +278,20 @@ std::vector<std::string> Core::web_input(const std::string& json) {
 // tabs that changed (nick lists, activity), once each however much happened
 void Core::web_flush() {
     for (auto& b : bufs) {
-        if (b->web_dirty && cast) cast(web_buf(b.get(), b->web_nicks));
-        b->web_dirty = b->web_nicks = false;
+        bool all = b->web_nicks || b->web_nk.size() > 20 + b->nicks.size() / 2;
+        if (cast && (b->web_dirty || all)) cast(web_buf(b.get(), all));
+        if (cast && !all && !b->web_nk.empty()) {  // who came, left or changed: a big channel's whole list is tens of KB
+            std::string set, del;
+            for (auto& k : b->web_nk)
+                if (auto it = b->nicks.find(k); it != b->nicks.end()) set += (set.empty() ? "" : ",") + nick_json(it->second);
+                else del += (del.empty() ? "" : ",") + json_str(k);
+            cast("{\"t\":\"nk\",\"id\":" + num(b->id) + ",\"set\":[" + set + "],\"del\":[" + del + "]}");
+        }
+        b->web_dirty = b->web_nicks = false, b->web_nk.clear();
     }
     if (!cast) { last_stat.clear(); return; }
+    if (long long now = now_ms(); !last_stat.empty() && now - stat_at < 1000) return;
+    else stat_at = now;
     if (std::string s = web_stat(); s != last_stat) cast(s), last_stat = s;
 }
 
@@ -370,7 +385,7 @@ std::vector<std::pair<std::string, std::string>> Core::tab_menu(Buffer* b) {
     }
     if (b->type != BT::CHANNEL) return m;
     bool in_aj = false;
-    for (auto& e : split(opt(sec, "autojoin").substr(0, opt(sec, "autojoin").find(' ')), ',')) in_aj |= !e.empty() && irc_lower(e) == irc_lower(b->name);
+    for (auto& e : split(opt(sec, "autojoin"), ',')) { std::string r = e; in_aj |= irc_lower(word(r)) == irc_lower(b->name); }
     // one item, stepping off -> all -> smart -> off: the menu keeps its length
     m.push_back(b->quiet == 's' ? std::make_pair("Quiet mode off", "/quiet off") : b->quiet ? std::make_pair("Quiet mode smart", "/quiet smart") : std::make_pair("Quiet mode on", "/quiet all"));
     m.push_back({b->muted ? "Unmute channel" : "Mute channel", b->muted ? "/mute off" : "/mute on"});

@@ -20,9 +20,22 @@ static std::string log_fmt(const Line& l) {
 }
 
 void Core::log_line(Buffer* b, const Line& l) {
-    if (no_log || b->name[0] == '*' || log_dir.empty() || !b->srv || b->type == BT::STATUS || !on("general", "log") || l.ts < 1700000000) return;  // ponytail: lines from before the clock was set aren't logged
+    if (!on("general", "log")) return log_close(b);
+    if (no_log || b->name[0] == '*' || log_dir.empty() || !b->srv || b->type == BT::STATUS || l.ts < 1700000000) return;  // ponytail: lines from before the clock was set aren't logged
     std::string dir = log_dir + "/" + safe_name(b->srv->name);
-    log_q[dir + "/" + safe_name(b->name) + "." + fmt_time(l.ts, "%Y-%m-%d") + ".log"] += log_fmt(l);
+    std::string path = dir + "/" + safe_name(b->name) + "." + fmt_time(l.ts, "%Y-%m-%d") + ".log";
+    time_t now = time(nullptr);
+    if (Day d = day_of(now); path != b->log_file && day_of(l.ts).end == d.end) {  // its "---" lines are for whoever reads the file: one opened and never closed is a crash. An older day's line (a replay) opens nothing
+        log_close(b);
+        b->log_file = path, b->log_end = d.end;
+        log_q[path] += "--- Log opened " + fmt_time(now, "%Y-%m-%d %H:%M:%S %z") + "\n";
+    }
+    log_q[path] += log_fmt(l);
+}
+void Core::log_close(Buffer* b) {
+    if (b->log_file.empty()) return;
+    if (!log_dir.empty()) log_q[b->log_file] += "--- Log closed " + fmt_time(std::min(time(nullptr), b->log_end), "%Y-%m-%d %H:%M:%S %z") + "\n";  // a day that's over: at its midnight
+    b->log_file.clear();
 }
 void Core::log_flush() {  // once a second: each file opened once for what came
     if (log_q.empty()) return;
@@ -56,15 +69,17 @@ void Core::card_in(const std::string& dir) {
 void Core::card_gone(const std::string& why) {
     if (log_dir.empty()) return;
     log_dir.clear(), log_q.clear(), ver++;
+    for (auto& b : bufs) b->log_file.clear();
     if (on("general", "log")) print(home, LK::ERROR, why);
     if (cast) cast(web_theme());
 }
 
 int Core::log_remove(const std::string& net, const std::string& name, const std::string& day) {
+    auto gone = [&](const std::string& path) { for (auto& b : bufs) if (b->log_file == path) b->log_file.clear(); return true; };
     log_flush();  // what waits to be written goes first, so it isn't written into a hole
     int n = 0;
     for (auto& f : log_files())
-        if ((net.empty() || f.net == net) && (name.empty() || f.name == name) && (day.empty() || f.day == day) && !remove(f.path.c_str())) n++;
+        if ((net.empty() || f.net == net) && (name.empty() || f.name == name) && (day.empty() || f.day == day) && !remove(f.path.c_str()) && gone(f.path)) n++;
     return n;
 }
 
@@ -224,10 +239,8 @@ std::vector<std::string> Core::web_logs(const std::string& t, std::map<std::stri
         return {};
     }
     if (t == "logrm") {  // a day, a channel's, a network's, or (net "") all
-        log_flush();
-        int n = 0;
-        for (auto& f : files)
-            if (m["net"].empty() || (f.net == m["net"] && (m["name"].empty() || (f.name == m["name"] && (m["day"].empty() || f.day == m["day"]))))) n += !remove(f.path.c_str());
+        bool net = !m["net"].empty(), name = net && !m["name"].empty();  // a name counts with its network, a day with its name
+        int n = log_remove(m["net"], name ? m["name"] : "", name ? m["day"] : "");
         return {"{\"t\":\"logrm\",\"n\":" + std::to_string(n) + "}"};
     }
     bool more = false;

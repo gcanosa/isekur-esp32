@@ -81,10 +81,24 @@ bool ver_newer(const std::string& a, const std::string& b) { auto x = ver_nums(a
 void Core::update_tick() {
     long long now = now_ms();
     std::string url = opt("update", "url");
-    if (!ota_peek || ota_busy || !on("general", "check_updates") || url.rfind("https://", 0) != 0 || now < update_at) return;
+    bool fw = ota_peek && url.rfind("https://", 0) == 0, themes = get_file && !user_themes.empty();
+    if (ota_busy || !on("general", "check_updates") || !(fw || themes) || now < update_at) return;
     if (!update_at && now < 120000) { update_at = 120000; return; }
     update_at = now + 24 * 3600 * 1000LL;
-    ota_peek(url + ".version");
+    if (fw) ota_peek(url + ".version");
+    if (themes) theme_catalog([this](bool ok) {  // the catalog's themes you have: said once for each new version
+        std::string all, list;
+        bool fresh = false;
+        ThemeCat c = theme_cat();
+        for (auto& n : c.upd) {
+            std::string key = n + ":" + c.info[n]["sha256"].substr(0, 12);
+            fresh |= (" " + opt("store.themes", "told") + " ").find(" " + key + " ") == std::string::npos;
+            all += (all.empty() ? "" : " ") + key, list += (list.empty() ? "" : ", ") + n;
+        }
+        if (!ok || !fresh) return;
+        cfg["store.themes"]["told"] = all, save = true;
+        info_note(home, "\x02\u2191 Theme update" + std::string(c.upd.size() > 1 ? "s" : "") + ":\x02 " + list + " \u00b7 /theme update");
+    });
 }
 void Core::update_seen(const std::string& got) {
     std::string v = trim(got.substr(0, got.find('\n')));

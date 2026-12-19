@@ -120,7 +120,7 @@ bool Core::v3_line(Server* s, const Msg& m) {
         } else if (ref[0] == '-') {
             if (auto h = s->hist.find(id); h != s->hist.end()) {
                 Server::Hist x = std::move(h->second);
-                s->hist.erase(h);
+                s->hist.erase(h), hist_into = nullptr;  // a batch that ends inside itself: its lines are gone
                 hist_merge(*this, s, std::move(x));
             }
             if (auto mu = s->multi.find(id); mu != s->multi.end()) {  // draft/multiline: one message of many lines, each shown as a line of its own (the batch's time, and its msgid on the first)
@@ -319,13 +319,18 @@ void Core::sasl_step(Server* s, const std::string& in) {
     long iter = atol(f['i'].c_str());
     if (f['r'].rfind(s->scram_nonce, 0) != 0 || f['s'].empty()) return fail("the server's answer doesn't fit");
     if (iter < 1 || iter > 100000) return fail("the server wants " + std::to_string(iter) + " rounds: too many for the board");
-    std::string salted = pbkdf2_sha256(p, unb64(f['s']), (uint32_t)iter), ck = hmac256(salted, "Client Key");
-    std::string final_wo = "c=biws,r=" + f['r'], auth = s->scram_bare + "," + msg + "," + final_wo, sig = hmac256(sha256(ck), auth);
-    if (salted.empty() || ck.empty() || sig.empty()) return fail("couldn't compute the proof");
-    std::string proof = ck;
-    for (size_t i = 0; i < proof.size(); i++) proof[i] ^= sig[i];
-    s->scram_server_sig = b64(hmac256(hmac256(salted, "Server Key"), auth));
-    out(final_wo + ",p=" + b64(proof));
+    std::string final_wo = "c=biws,r=" + f['r'], auth = s->scram_bare + "," + msg + "," + final_wo;
+    run([p, salt = unb64(f['s']), iter] { return pbkdf2_sha256(p, salt, (uint32_t)iter); }, [this, name = s->name, nonce = s->scram_nonce, final_wo, auth](const std::string& salted) {
+        Server* s = by_name(name);
+        if (!s || s->scram_nonce != nonce || s->scram_bare.empty()) return;  // gone, or another connection's login by now
+        std::string ck = hmac256(salted, "Client Key"), sig = hmac256(sha256(ck), auth);
+        if (salted.empty() || ck.empty() || sig.empty()) return print(s->status, LK::ERROR, "SASL: couldn't compute the proof"), send(s, "AUTHENTICATE *");
+        std::string proof = ck;
+        for (size_t i = 0; i < proof.size(); i++) proof[i] ^= sig[i];
+        s->scram_server_sig = b64(hmac256(hmac256(salted, "Server Key"), auth));
+        std::string a = b64(final_wo + ",p=" + b64(proof));
+        for (size_t i = 0; i <= a.size(); i += 400) send(s, "AUTHENTICATE " + (i == a.size() ? "+" : a.substr(i, 400)));
+    });
 }
 
 // ---- /reply, /react, /redact ---------------------------------------------------------------------

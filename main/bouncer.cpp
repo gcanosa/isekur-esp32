@@ -7,7 +7,7 @@ static std::string iso(time_t t) { return iso_time(t); }
 
 void Core::bnc_put(BncClient& c, const std::string& l) {
     if (c.done) return;
-    if (c.out_bytes > 256 * 1024) { c.done = true; return; }  // it doesn't read: let it go rather than fill the memory
+    if (c.out_bytes > c.room) { c.done = true; return; }  // it doesn't read: let it go rather than fill the memory
     c.out.push_back(l), c.out_bytes += l.size();
 }
 void Core::bnc_relay(Server* s, const std::string& l, const std::string& time, const char* need) {
@@ -243,6 +243,7 @@ void Core::bnc_login(BncClient& c, bool ok) {
         return;
     }
     c.net = s->name, c.on = true;
+    c.room = SIZE_MAX;  // the welcome is made at once, before its task can send any of it: every name list, and the replay cut to fit
     std::string n = s->nick.empty() ? c.nick : s->nick, net = s->network.empty() ? s->name : s->network;
     auto num = [&](const std::string& code, const std::string& rest) { bnc_put(c, ":isekur " + code + " " + n + " " + rest); };
     num("001", ":Welcome to iSekur on the ESP32: " + net + " as " + n);
@@ -261,9 +262,11 @@ void Core::bnc_login(BncClient& c, bool ok) {
     c.nick = n;
     if (s->state != SS::CONNECTED) bnc_put(c, ":isekur NOTICE " + n + " :The board isn't connected to " + s->name + " right now");
     size_t replay = std::clamp(atoi(opt("bnc", "replay").c_str()), 0, 500);
+    auto skip = [&](Buffer* b) { return b->srv != s || b->type == BT::STATUS || (b->type == BT::CHANNEL && !b->joined) || b->name[0] == '*'; };  // *raw is ours
+    size_t left = 192 * 1024, chats = std::count_if(bufs.begin(), bufs.end(), [&](auto& x) { return !skip(x.get()); });  // bytes of replay: a fair share each, the newest lines
     for (auto& bp : bufs) {
         Buffer* b = bp.get();
-        if (b->srv != s || b->type == BT::STATUS || (b->type == BT::CHANNEL && !b->joined) || b->name[0] == '*') continue;  // *raw is ours
+        if (skip(b)) continue;
         if (b->type == BT::CHANNEL) {
             std::string ext;
             if (c.caps.count("extended-join")) {
@@ -280,12 +283,15 @@ void Core::bnc_login(BncClient& c, bool ok) {
             if (!names.empty()) num("353", "= " + b->name + " :" + names);
             num("366", b->name + " :End of /NAMES list");
         }
-        size_t from = c.caps.count("draft/chathistory") ? b->lines.size() : b->lines.size() > replay ? b->lines.size() - replay : 0;  // a chathistory client asks
+        size_t from = b->lines.size(), low = c.caps.count("draft/chathistory") ? from : from > replay ? from - replay : 0, used = 0, share = left / chats--;  // a chathistory client asks
+        while (from > low && (used += b->lines[from - 1].text.size() + 100) <= share) from--;
+        left -= std::min(used, share);
         for (size_t i = from; i < b->lines.size(); i++) {
             const Line& x = b->lines[i];
             if (talk_line(x)) bnc_put(c, as_irc(b, x, n, c.cap_time ? "time=" + iso(x.ts) : ""));
         }
     }
+    c.room = c.out_bytes + 256 * 1024;
     print(home, LK::INFO, "Bouncer: " + c.user + " attached to " + s->name + " from " + c.ip);
 }
 int Core::bnc_add(std::shared_ptr<BncClient> c) {
