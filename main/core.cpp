@@ -18,6 +18,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"me", "action", "Say what you do", ""},
     {"notice", "nick|#channel text", "Send a notice", ""},
     {"nick", "newnick", "Change your nick", ""},
+    {"ghost", "", "Disconnect the old connection that has your nick", ""},
     {"topic", "[#channel] [text|-delete]", "Show or set the topic (-delete clears it)", "t"},
     {"names", "[#channel]", "List who is here", "n"},
     {"kick", "[#channel] nick [reason]", "Kick someone", "k"},
@@ -139,6 +140,7 @@ const std::vector<Key> KEYS = {
     {"general", "nick", "isekur", nullptr, false, "You"},
     {"general", "send_typing", "on", ONOFF, false, "You", "tell others when you are typing (+typing, where the server takes it)"},
     {"general", "altnick", "", nullptr, false, "You"},
+    {"general", "keep_nick", "on", ONOFF, false, "You", "your nick was in use when you connected: take it back once it's free. /ghost doesn't wait"},
     {"general", "user", "", nullptr, false, "You"},
     {"general", "realname", "iSekur user", nullptr, false, "You"},
     {"general", "quit_message", "iSekur IRC: v" ISEKUR_VERSION, nullptr, false, "You"},
@@ -237,9 +239,6 @@ const std::vector<Key> KEYS = {
     {"awaylog", "show", "10", nullptr, false, "Highlights and PMs kept while away", "lines in the summary when you're back (the rest: /awaylog)"},
     {"awaylog", "keep", "200", nullptr, false, "Highlights and PMs kept while away", "lines kept at most while you're away"},
     {"awaylog", "detached", "on", ONOFF, false, "Highlights and PMs kept while away", "also while nothing is attached (no terminal, no webchat), not only while away"},
-    {"keepnick", "enabled", "off", ONOFF, false, "Take your nick back"},
-    {"keepnick", "nick", "", nullptr, false, "Take your nick back", "the nick to keep; empty: the network's nick in your config"},
-    {"keepnick", "every", "30", nullptr, false, "Take your nick back", "seconds between checks while you're on another nick; 0: only when you see it go"},
     {"seen", "enabled", "off", ONOFF, false, "Who was seen when"},
     {"seen", "reply", "off", ONOFF, false, "Who was seen when", "answer !seen nick in your channels (once every 10 seconds at most in each)"},
     {"seen", "max", "5000", nullptr, false, "Who was seen when", "nicks remembered, all networks together; the oldest go first (kept until a restart)"},
@@ -287,6 +286,7 @@ const std::vector<Key> KEYS = {
     {"server", "tls_verify", "true", "true false", false, "Connection"},
     {"server", "autoconnect", "true", "true false", false, "Connection"},
     {"server", "nick", "", nullptr, false, "Identity"},
+    {"server", "keep_nick", "", ONOFF, false, "Identity", "this network's; empty: general's"},
     {"server", "sasl_user", "", nullptr, false, "Login"},
     {"server", "sasl_pass", "", nullptr, true, "Login"},
     {"server", "nickserv_pass", "", nullptr, true, "Login"},
@@ -470,6 +470,7 @@ void Core::about_anim() {
 
 void Core::init(const Ini& c) {
     cfg = c;
+    cfg.erase("keepnick");  // the old plugin's: keep_nick does it now, and /set can't clear them
     if (!load_theme(opt("general", "theme"), theme)) load_theme("default", theme);
     locked = lock_on();  // /lock: the box first, before anything of the session shows
     active = home = open(nullptr, BT::STATUS, "cmd");
@@ -666,9 +667,9 @@ std::vector<std::string> Core::take(Server* s) {
     return out;
 }
 void Core::connected(Server* s) {
-    plug_connect(s);
     std::string sec = "server." + s->name, user = opt("general", "user"), pass = opt(sec, "password");
     s->state = SS::REGISTERING, s->inbuf.clear(), s->sendq.clear(), s->caps.clear(), s->caps_ls.clear(), s->nick_tries = 0;
+    s->account.clear(), s->keep.clear(), s->keep_try = s->keep_at = 0, s->keep_up = s->keep_offered = false;
     s->nick = opt(sec, "nick").empty() ? opt("general", "nick") : opt(sec, "nick");
     s->markread_off = false, s->umodes.clear(), s->away = s->auto_away = false, s->lag_ms = 0, s->ping_at = 0, s->rx_at = now_ms(), s->tokens = 5, s->tokens_at = now_ms();
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
@@ -782,7 +783,7 @@ void Core::line(Server* s, const Msg& m) {
             each_nick(*this, s, m.nick, [&](Nick& e) { bool ch = e.account != at->second; e.account = at->second; return ch; });
         if (m.tags.count("bot") && (c == "PRIVMSG" || c == "NOTICE")) each_nick(*this, s, m.nick, [&](Nick& e) { bool ch = !e.bot; e.bot = true; return ch; });
     }
-    if (plug_line(s, m)) return;
+    plug_line(s, m);
     if (c.size() == 3 && isdigit((unsigned char)c[0])) { numeric(s, m); return; }
     if (v3_line(s, m)) return;
     // /ignore -j: their joins, parts, quits and nick changes aren't shown (the nick list still follows)
@@ -889,6 +890,12 @@ void Core::line(Server* s, const Msg& m) {
     } else if (c == "QUIT" || c == "NICK") {
         std::string to = m.p(0);
         bool nick = c == "NICK";
+        if (nick && me && !s->keep.empty()) {  // ours again; or another one, typed or given by services: no fight over it
+            bool got = irc_lower(to) == irc_lower(s->keep);
+            keep_stop(s);
+            // IDENTIFY without an account name was for the nick we had: say it again as the right one
+            if (auto p = opt(sec, "nickserv_pass"); got && !p.empty() && on(sec, "auto_identify") && s->account.empty()) send(s, "PRIVMSG NickServ :IDENTIFY " + p);
+        } else if (!me && irc_lower(m.nick) == irc_lower(s->keep)) keep_grab(s);  // its holder left, or renamed
         if (nick && me) s->nick = to, print(s->status, LK::NICK, "You are now known as " + to, to, true);
         for (auto& bp : bufs) {
             Buffer* b = bp.get();
@@ -1071,6 +1078,8 @@ void Core::message(Server* s, const Msg& m) {
     if (b->typing.erase(irc_lower(m.nick))) changed(b);  // it was said: no longer typing
     for (const char* t : {"+draft/reply", "+reply"})
         if (auto r = m.tags.find(t); r != m.tags.end()) { text = quote_of(b, r->second) + text; break; }
+    // our own line to services, back by echo-message (the automatic IDENTIFY, /ghost): the password isn't shown
+    if (std::string low = irc_lower(to); self && (low == "nickserv" || low == "chanserv") && text.find(' ') != std::string::npos) text = text.substr(0, text.find(' ')) + " \u2026";
     next_e2e = locked;
     long long before = b->added;
     print(b, k, only + text, m.nick.empty() ? s->name : m.nick, self);
@@ -1111,9 +1120,12 @@ void Core::numeric(Server* s, const Msg& m) {
     std::string rest;
     for (size_t i = 1; i < m.params.size(); i++) rest += (i > 1 ? " " : "") + m.params[i];
     if (ban_reply(s, m)) return;
+    if (keep_refused(s, m)) { s->keep_try = 0; return; }  // tick tries again
     switch (n) {
+    case 901: s->account.clear(); break;  // logged out; then printed as usual
     case 1: {
         s->nick = m.p(0), s->state = SS::CONNECTED, s->up_at = now_ms(), s->tokens = 5;
+        if (irc_lower(s->keep) == irc_lower(s->nick)) s->keep.clear();
         print(s->status, LK::INFO, m.last());
         if (auto p = opt(sec, "nickserv_pass"); !p.empty() && on(sec, "auto_identify")) send(s, "PRIVMSG NickServ :IDENTIFY " + p);
         if (auto u = opt(sec, "umodes"); !u.empty()) send(s, "MODE " + s->nick + " " + u);
@@ -1253,6 +1265,7 @@ void Core::numeric(Server* s, const Msg& m) {
         if (m.params.size() == 3 && !s->label_tab && b && b->joined && time(nullptr) < b->joined_at + 60) return;
         break;
     case 432: case 433: case 436: case 437:
+        if ((n == 433 || n == 437) && s->state == SS::REGISTERING && s->keep.empty() && !s->nick_tries) s->keep = s->nick;
         if (s->state == SS::REGISTERING && s->nick_tries < 8) {
             std::string alt = opt("general", "altnick");
             s->nick = !s->nick_tries++ && !alt.empty() ? alt : s->nick.substr(0, 20) + "_";
@@ -1271,7 +1284,8 @@ void Core::numeric(Server* s, const Msg& m) {
         break;
     case 903: cap_end(*this, s); break;
     case 900:  // nick!user@host account :You are now logged in as account
-        s->markread_off = false;
+        s->markread_off = false, s->account = m.p(2);
+        keep_offer(s);
         each_nick(*this, s, s->nick, [&](Nick& e) { bool ch = e.account != m.p(2); e.account = m.p(2); return ch; });
         return print(s->status, LK::INFO, m.p(3));
     case 734: return print(s->status, LK::ERROR, "/notify: " + m.last() + " (" + m.p(1) + " at most)");  // MONITOR's list is full
@@ -1336,6 +1350,18 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
         next_e2e = enc && k != LK::NOTICE;
         print(b, k, say_prefix + p, s->nick, true);
     }
+}
+
+void Core::keep_sent(Buffer* b, const std::string& line) {
+    if (line.empty() || line.size() > 16000 || b == ask_buf || (!b->sent.empty() && b->sent.back() == line)) return;
+    for (auto& l : split(line, '\n')) {  // a paste: any of its lines
+        std::string t = irc_lower(trim(l));
+        for (const char* p : {"/login", "/passwd", "/wifi", "/e2e", "/backup", "/restore", "/perform ", "/oper "}) if (t.rfind(p, 0) == 0) return;
+        for (const char* p : {"pass", "identify", "register", "ghost ", "regain ", "recover ", "release ", ".perform "}) if (t.find(p) != std::string::npos) return;
+        if (irc_lower(b->name) == "nickserv" && t.rfind("id ", 0) == 0) return;
+    }
+    b->sent.push_back(line);
+    if (b->sent.size() > 100) b->sent.pop_front();  // ponytail: 100 a tab, 40 tabs at most
 }
 
 void Core::user_exec(Buffer* b, const std::string& line) {
@@ -1441,7 +1467,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
     auto chan = [&](const std::string& t) { return s && !t.empty() && s->chantypes.find(t[0]) != std::string::npos; };
 
     // ---- these need a live network
-    if (is({"join", "part", "msg", "notice", "nick", "topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice", "mode", "invite", "whois", "away", "back", "raw"})) {
+    if (is({"join", "part", "msg", "notice", "nick", "topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice", "mode", "invite", "whois", "away", "back", "raw", "ghost"})) {
         if (!s) return err("Go to a network's tab first");
         if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
     }
@@ -1488,7 +1514,21 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
             if (!s->caps.count("echo-message")) print(b, cmd == "notice" ? LK::NOTICE : LK::MSG, "-> " + to + ": " + (low == "nickserv" || low == "chanserv" ? word(args) + " \u2026" : args), s->nick, true);
         }
     } else if (cmd == "me") { if (args.empty()) usage(); else say(b, args, LK::ACTION); }
-    else if (cmd == "nick") { if (args.empty()) print(b, LK::INFO, "Your nickname is " + s->nick); else send(s, "NICK " + word(args)); }
+    else if (cmd == "nick") {
+        if (args.empty()) return print(b, LK::INFO, "Your nickname is " + s->nick);
+        std::string n = word(args);
+        s->keep_try = 0;  // the answer is to this one: shown
+        if (irc_lower(n) != irc_lower(s->keep)) keep_stop(s);
+        send(s, "NICK " + n);
+    }
+    else if (cmd == "ghost") {  // NickServ disconnects who has our nick; keep_nick takes it when it's gone
+        if (s->keep.empty()) return print(b, LK::INFO, "Nothing to take back: your nick wasn't in use when you connected, or you chose another since");
+        std::string pw = s->account.empty() ? opt("server." + s->name, "nickserv_pass") : "";  // IDENTIFY's "[account] password": GHOST takes the password
+        send(s, "PRIVMSG NickServ :GHOST " + s->keep + (pw.empty() ? "" : " " + pw.substr(pw.rfind(' ') + 1)));
+        if (s->ison_at) s->ison_at = now_ms() - 27000;  // ask again in 3 s
+        print(b, LK::INFO, "Asked NickServ to disconnect " + s->keep + (b == s->status ? "" : " (its answer is in the server tab)") +
+                               (son(s, "keep_nick") ? "" : ", then /nick " + s->keep + " (keep_nick is off)"));
+    }
     else if (cmd == "raw") { if (args.empty()) usage(); else send(s, args); }
     else if (cmd == "whois") { std::string n = word(args); if (n.empty()) n = b->name; send(s, "WHOIS " + n + " " + n); }
     else if (is({"away", "back"})) s->auto_away = false, send(s, cmd == "back" || args.empty() ? "AWAY" : "AWAY :" + args);
@@ -1563,8 +1603,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
             std::string v = trim(args);
             if (!v.empty() && v != "on" && v != "off") return usage();
             if (!v.empty()) cfg["server." + s->name]["autojoin_sync"] = v, save = true;
-            if (v == "on")
-                for (auto& t : bufs) if (t->srv == s && t->type == BT::CHANNEL) autojoin_edit(s, t->name, t->key, true);
+            autojoin_open(s);
             return print(b, LK::INFO, std::string("Autojoin auto is ") + (son(s, "autojoin_sync") ? "on" : "off") + " on " + s->name + (v.empty() ? " (/autojoin auto on|off)" : " (saved)"));
         }
         if (w == "add" || w == "del") {
@@ -1744,6 +1783,12 @@ bool Core::autojoin_edit(Server* s, const std::string& chan, const std::string& 
     return true;
 }
 
+// merged, nothing comes out: a list not joined yet stays
+void Core::autojoin_open(Server* s) {
+    if (!son(s, "autojoin_sync")) return;
+    for (auto& t : bufs) if (t->srv == s && t->type == BT::CHANNEL) autojoin_edit(s, t->name, t->key, true);
+}
+
 // what is wrong with that value for that setting, "" nothing: /set refuses it, /checkconf lists it
 std::string Core::value_err(const std::string& sec, const std::string& k, const std::string& v) const {
     Theme t;
@@ -1826,6 +1871,11 @@ void Core::set(Buffer* b, std::string args) {
     if (clear) cfg[sec].erase(k);
     else cfg[sec][k] = v;
     save = true, ver++;
+    for (auto& s : servers) {
+        if (sec != "general" && sec != "server." + s->name) continue;
+        if (k == "autojoin_sync") autojoin_open(s.get());
+        if (k == "keep_nick") s->notify_sent = false, s->ison_at = 0;  // the watch list again, with our nick on it or not
+    }
     if (k == "timezone") setenv("TZ", tz_rule(opt(sec, k)).c_str(), 1), tzset();
     if (k == "ntp_server" && ntp_apply) ntp_apply();
     if (k == "pins" && sd_apply) sd_apply();

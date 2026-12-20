@@ -117,6 +117,14 @@ std::vector<std::string> Core::web_snapshot() {
     auto lines = [&](Buffer* b) { v.push_back(web_lines(b, "lines", b->lines.size() - std::min(b->lines.size(), PAGE), b->lines.size())); };
     lines(active);
     for (auto& b : bufs) if (b.get() != active) lines(b.get());
+    std::string hist;  // each tab's last typed lines, for Up: the whole set, so none is left from before a restart
+    for (auto& b : bufs) {
+        std::string ls;
+        for (size_t n = b->sent.size(), i = n > 50 ? n - 50 : 0; i < n; i++)
+            if (b->sent[i].size() <= 4096) ls += (ls.empty() ? "" : ",") + json_str(b->sent[i]);  // a huge paste stays behind
+        if (!ls.empty()) hist += (hist.empty() ? "\"" : ",\"") + num(b->id) + "\":[" + ls + "]";
+    }
+    v.push_back("{\"t\":\"hist\",\"tabs\":{" + hist + "}}");
     v.push_back("{\"t\":\"update\",\"ver\":" + json_str(update_ver) + "}");
     v.push_back(std::string("{\"t\":\"ps\",\"on\":") + (on("general", "power_save") ? "true}" : "false}"));  // the leaf
     return v;
@@ -130,7 +138,7 @@ std::string Core::ask_infos() const {
 // the group a [general] key is shown under: iSekur's own when it has the key (so the window reads the same), else the board's
 static std::string desk_group(const Key& k) {
     static const std::map<std::string, const char*> G = {
-        {"nick", "Identity"}, {"altnick", "Identity"}, {"user", "Identity"}, {"realname", "Identity"},
+        {"nick", "Identity"}, {"altnick", "Identity"}, {"keep_nick", "Identity"}, {"user", "Identity"}, {"realname", "Identity"},
         {"theme", "Look"}, {"theme_dir", "Look"}, {"colors", "Look"}, {"own_nick_color", "Look"}, {"timestamp", "Look"}, {"timestamp_align", "Look"}, {"timestamp_hover", "Look"},
         {"nick_width", "Look"}, {"typing_effect", "Look"}, {"scrollback", "Look"}, {"tab_bar_position", "Look"}, {"tab_bar_width", "Look"}, {"nicklist_side", "Look"}, {"nicklist_width", "Look"},
         {"statusbar", "Look"}, {"cpu_levels", "Look"}, {"mem_levels", "Look"}, {"mouse", "Look"}, {"cursor", "Look"}, {"web_font", "Look"}, {"web_font_size", "Look"}, {"web_tree_width", "Look"},
@@ -143,7 +151,7 @@ static std::string desk_group(const Key& k) {
     return it == G.end() ? k.group : it->second;
 }
 static int key_pos(const std::string& key) {  // where iSekur lists it in its group; the board's own keys after
-    static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
+    static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "keep_nick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
         "nick_width", "typing_effect", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "mouse", "cursor", "web_font", "web_font_size",
         "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "paste_confirm", "complete_suffix", "send_typing",
         "quit_message", "part_message", "ctcp_version", "ctcp_time", "ctcp_ping", "join_filter", "e2e_effect", "log_keep", "lock_idle"};
@@ -223,7 +231,13 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     }
     Buffer* b = by_id(atoi(m["buf"].c_str()));
     if (!b) return {};
-    if (t == "input") poke(), from_web = true, user_exec(b, m["text"]), from_web = false;
+    if (t == "sent") {  // typed on the input line, for every Up; the page that sent it knows its own by "from"
+        size_t n = b->sent.size();
+        std::string last = n ? b->sent.back() : "";
+        keep_sent(b, m["text"]);
+        if (cast && m["text"].size() <= 4096 && !b->sent.empty() && b->sent.back() == m["text"] && b->sent.back() != last)
+            cast("{\"t\":\"sent\",\"buf\":" + num(b->id) + ",\"x\":" + json_str(m["text"]) + ",\"from\":" + json_str(m["from"]) + "}");
+    } else if (t == "input") poke(), from_web = true, user_exec(b, m["text"]), from_web = false;
     else if (t == "lock") { if (lock_on()) set_lock(true); else print(b, LK::INFO, "No lock password yet: /lock sets one and locks"); }  // Alt+S
     else if (t == "fold") fold(b);
     else if (t == "bans") {  // the ban window: the list (mode b, e, I or q), or an add or a lift in it

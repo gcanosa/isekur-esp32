@@ -84,18 +84,56 @@ void Core::chan_timers() {  // once a second
     for (auto& sp : servers) {  // notify: MONITOR where the server has it, ISON once a minute where not
         Server* s = sp.get();
         std::string l = opt("server." + s->name, "notify");
+        if (!s->keep.empty() && son(s, "keep_nick")) l = l.empty() ? s->keep : s->keep + " " + l;  // first: a short MONITOR list cuts the end
         if (s->state != SS::CONNECTED) { s->notify_sent = s->monitor = false, s->online.clear(); continue; }
         if (l.empty() || now - s->up_at < 5000) continue;
         if (s->monitor && !s->notify_sent) {
             std::string c;
             for (auto& n : split(l, ' ')) if (!n.empty()) c += (c.empty() ? "" : ",") + n;
             send(s, "MONITOR + " + c), s->notify_sent = true;
-        } else if (!s->monitor && now - s->ison_at >= 60000) s->ison_at = now, send(s, "ISON :" + l);
+        } else if (!s->monitor && now - s->ison_at >= (s->keep.empty() ? 60000 : 30000)) s->ison_at = now, send(s, "ISON :" + l);
+        if (s->keep_at && now >= s->keep_at) {  // the last try for our nick was refused, and nobody has it
+            s->keep_at = 0;
+            if (!s->keep_up) keep_grab(s);
+        }
     }
 }
+// keep_nick: ours was in use when we connected (our old connection, mostly). Watched with /notify's nicks, taken when it goes
+bool Core::keep_refused(const Server* s, const Msg& m) const {
+    return s->keep_try && now_ms() - s->keep_try < 30000 && (m.cmd == "433" || m.cmd == "437" || m.cmd == "438" || m.cmd == "447") &&
+           (m.p(1).empty() || s->chantypes.find(m.p(1)[0]) == std::string::npos);
+}
+void Core::keep_grab(Server* s) {
+    long long now = now_ms();
+    if (s->keep.empty() || s->state != SS::CONNECTED || (s->keep_try && now - s->keep_try < 5000) || !son(s, "keep_nick")) return;
+    s->keep_try = now, s->keep_at = now + 60000;
+    unsigned long w = s->wrote;
+    send(s, "NICK " + s->keep);
+    s->wrote = w;  // not something you did
+}
+void Core::keep_offer(Server* s) {
+    if (s->keep.empty() || !s->keep_up || s->keep_offered || !son(s, "keep_nick") || (s->account.empty() && opt("server." + s->name, "nickserv_pass").empty())) return;
+    s->keep_offered = true;
+    info_note(active->srv == s ? active : s->status,
+              s->keep + " is still in use, maybe by your old connection. /ghost asks NickServ to disconnect it; otherwise you get " + s->keep + " back once it's free");
+}
+void Core::keep_stop(Server* s) {
+    std::string n = s->keep;
+    s->keep.clear(), s->keep_try = s->keep_at = 0;
+    if (!n.empty() && s->monitor && s->state == SS::CONNECTED && !has_word(opt("server." + s->name, "notify"), n)) send(s, "MONITOR - " + n);
+}
+
 void Core::notify_seen(Server* s, const std::string& nicks, bool on, bool all) {  // all: ISON's answer, those not in it are gone
     std::set<std::string> now;
     for (auto& w : split(nicks, all ? ' ' : ',')) if (!w.empty()) now.insert(w.substr(0, w.find('!')));
+    if (!s->keep.empty()) {
+        bool in = std::any_of(now.begin(), now.end(), [&](auto& n) { return irc_lower(n) == irc_lower(s->keep); });
+        if (all || in) {
+            s->keep_up = all ? in : on;
+            if (s->keep_up) keep_offer(s);
+            else keep_grab(s);
+        }
+    }
     auto tell = [&](const std::string& n, bool up) { print(s->status, up ? LK::JOIN : LK::QUIT, n + (up ? " is online" : " went offline"), n); };
     if (all) {
         for (auto it = s->online.begin(); it != s->online.end();)

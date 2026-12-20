@@ -1,5 +1,5 @@
 // What iSekur has as plugins, built in here and off until /set <name>.enabled on (the screensaver: an idle time):
-// autoaway, preview, screensaver, twilight and (plugins.cpp) autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard and push. Everything runs under Core::mu.
+// autoaway, preview, screensaver, twilight and (plugins.cpp) autosort, awaylog, seen, remind, pmguard, pasteguard and push. Everything runs under Core::mu.
 #include "irc.h"
 #include <algorithm>
 #include <cmath>
@@ -426,7 +426,6 @@ const std::vector<Plugin> PLUGINS = [] {  // A to Z, wherever a list shows them 
     {"twilight", "Warms the colors after dark, like Night Shift, in the terminal and the webchat. Night is sunset to sunrise where you are, worked out on the board, or the hours you pick."},
     {"autosort", "Keeps the tabs in order: each network's together, its console first, then channels and chats A to Z. A tab you /move stays where you put it."},
     {"awaylog", "While you're away (or nothing is attached) it keeps your highlights and private messages; when you're back, a summary in each network's console. /awaylog shows it again."},
-    {"keepnick", "Takes your nick back when it's free: while you're on another one it asks the server every `every` seconds, and right away when its holder quits or renames. A /nick of yours stops it on that network."},
     {"seen", "/seen nick says when and where a nick was last seen: talking, joining, leaving, quitting, renaming. With `reply` on, !seen nick in a channel gets an answer too. Kept until a restart."},
     {"remind", "/remind 10m check the build, /remind 1h30m ..., /remind 18:30 call home: shown in the tab you set it in and the one you're on. Saved: one that came due while the board was off shows when it starts."},
     {"pmguard", "Private messages from people you haven't let through are held, not opened in a tab. /pmguard allow nick opens it. People you /msg or /query are let through, and so are services and notices."},

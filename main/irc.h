@@ -105,6 +105,7 @@ struct Buffer {
     std::deque<Line> lines;
     long long added = 0;  // lines ever put in: lines[i] is line number added - lines.size() + i
     std::string topic, modes, key;
+    std::deque<std::string> sent;  // the lines typed here, in the console or a browser, for Up: memory only (Core::keep_sent)
     std::map<std::string, Nick> nicks;  // by irc_lower(nick)
     int activity = 0, unread = 0;       // 0 none, 1 data, 2 msg, 3 hilight
     bool joined = false, want = false;  // want: ours to rejoin after a reconnect
@@ -147,6 +148,10 @@ struct Server {
     bool monitor = false, notify_sent = false;  // notify: the server has MONITOR; our list went to it
     long long ison_at = 0;                      // notify without MONITOR: the last ISON
     std::set<std::string> online;               // notify: irc_lower nicks seen online
+    std::string account;                        // logged in to services as (900), "" = not, or the network doesn't say
+    std::string keep;                           // keep_nick: the nick that was in use when we connected, wanted back; "" = we have ours
+    long long keep_try = 0, keep_at = 0;        // our NICK for it, unanswered; when to try again (ms)
+    bool keep_up = false, keep_offered = false;  // somebody has it, as last heard; /ghost was suggested on this connection
     int raw_id = 0;                             // /rawlog: its tab
     struct ListEntry { std::string chan; int users; std::string topic; };
     std::vector<ListEntry> list;  // /list: the 322s, kept after the 323 so sort and filter redraw them
@@ -412,11 +417,11 @@ struct Core {
     void extras();
     bool sts_target(Server* s, int& port);  // a plain network the server (or a stored policy) wants on TLS: its port
     void autojoin_now(Server* s);  // after 001 (or the hidden host, join_wait): the channels of open tabs and of the autojoin list
-    // plugins.cpp: autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push
+    // plugins.cpp: autosort, awaylog, seen, remind, pmguard, pasteguard, push
     std::shared_ptr<struct Pl> pl;
     std::function<void(const std::string& url, const std::string& text, std::function<void(int status, const std::string& body)> done)> http_post;  // done under mu
-    void plug_tick(), plug_connect(Server* s), plug_panel(const std::string& n, Panel& p), sort_tabs();
-    bool plug_line(Server* s, const Msg& m);  // true: a plugin took it (keepnick's ISON answer)
+    void plug_tick(), plug_panel(const std::string& n, Panel& p), sort_tabs();
+    void plug_line(Server* s, const Msg& m);
     bool plug_hold(Server* s, const std::string& nick, const std::string& text, bool action);  // pmguard: true, held
     void plug_msg(Server* s, Buffer* b, const Msg& m, const std::string& text, LK k, bool chan, bool hil);
     bool plug_paste(Buffer* b, const std::vector<std::string>& lines);  // pasteguard: true, taken
@@ -440,6 +445,10 @@ struct Core {
     std::string ignore_types(Server* s, const std::string& prefix);  // [server.X] and -w's [general] ignore: the types that match
     bool hilight_word(Server* s, const std::string& text);
     void notify_seen(Server* s, const std::string& nicks, bool on, bool all);
+    bool keep_refused(const Server* s, const Msg& m) const;  // the server's no to keep_nick's NICK (nobody typed it: not shown)
+    void keep_grab(Server* s), keep_offer(Server* s), keep_stop(Server* s);  // take it; suggest /ghost, once; we have it, or chose another
+    void keep_sent(Buffer* b, const std::string& line);  // a line typed in b into b->sent, unless it has a password
+    void autojoin_open(Server* s);                       // autojoin_sync on: the open channels go in
     void chan_timers();
     void raw_show(Server* s, const char* dir, std::string l);
     void list_table(Server* s);
@@ -611,7 +620,7 @@ private:
     std::vector<Cell> shown, g;
     std::string line, esc, saved, ret;
     size_t cur = 0, hist_at = 0;
-    static inline std::deque<std::string> hist;  // the board's, not the session's: kept through /detach (always under Core::mu)
+    int hist_tab = 0;  // whose Buffer::sent hist_at counts in
     bool paste = false, stale = true, unfold = false;  // unfold: Alt+E, every event as its line
     long long bottom = -1;  // scrolled back: the line number at the bottom; -1: the newest
     int scr_buf = 0, page = 10;

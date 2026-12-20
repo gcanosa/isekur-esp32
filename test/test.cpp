@@ -693,6 +693,7 @@ int main(int, char** argv) {
         }
         c.exec(b, "/alias loop /loop"), c.exec(b, "/loop"), c.exec(b, "/alias del loop");  // runs out at depth 5, sent on as LOOP
         clock += 60000, c.take(s);
+        assert(s->keep == "me"), s->keep.clear();  // taken at connect, so watched too (keep_nick): out of /notify's way here
         c.exec(b, "/notify add alice"), c.chan_timers(), assert(all(c.take(s)) == "ISON :alice\r\n");
         feed(":x 303 me_ :alice\r\n"), assert(last(s->status) == "alice is online");
         feed(":x 303 me_ :\r\n"), assert(last(s->status) == "alice went offline");
@@ -1507,9 +1508,9 @@ int main(int, char** argv) {
         for (const char* k : {"extended-join", "account-tag", "chghost", "userhost-in-names", "invite-notify", "account-notify"}) s->caps.erase(k);
     }
 
-    // the plugins that were Lua: autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push
+    // the plugins that were Lua: autosort, awaylog, seen, remind, pmguard, pasteguard, push
     {
-        for (const char* p : {"autosort", "awaylog", "keepnick", "seen", "remind", "pmguard", "pasteguard", "push"}) c.exec(c.home, std::string("/plugin enable ") + p);
+        for (const char* p : {"autosort", "awaylog", "seen", "remind", "pmguard", "pasteguard", "push"}) c.exec(c.home, std::string("/plugin enable ") + p);
         auto sent = [&] { return clock += 60000, all(c.take(s)); };
         auto last = [&](Buffer* x) { return x->lines.back().text; };
         sent();
@@ -1557,17 +1558,46 @@ int main(int, char** argv) {
         c.get_file = [&](const std::string&, size_t, std::function<void(bool, const std::string&)> done) { done(false, ""); };
         c.exec(b, "/push test"), assert(has(b->lines[b->lines.size() - 2].text, "push failed"));  // the test line came first in real life: the answer is later
         c.get_file = nullptr;
-        // keepnick: ISON every 30 s while on another nick, the answer hidden, the grab, a /nick of yours stops it
-        sent();
-        clock += 31000, c.plug_tick(), assert(has(all(c.take(s)), "ISON me_ me\r\n"));
-        size_t n = s->status->lines.size();
-        feed(":x 303 me_ :me_\r\n"), assert(has(sent(), "NICK me\r\n") && s->status->lines.size() == n);
-        feed(":x 433 me_ me :in use\r\n"), assert(s->status->lines.size() == n);
-        clock += 31000, c.plug_tick(), sent(), feed(":x 303 me_ :me_ me\r\n"), assert(!has(sent(), "NICK me\r\n"));  // still held
-        clock += 31000, c.plug_tick(), sent(), feed(":me!u@h QUIT :bye\r\n"), assert(has(sent(), "NICK me\r\n"));  // the holder left
-        c.exec(b, "/nick zork"), sent(), clock += 31000, c.plug_tick(), assert(!has(all(c.take(s)), "ISON"));
-        feed(":me_!u@h NICK me\r\n"), assert(has(s->status->lines[s->status->lines.size() - 2].text, "You have your nick back: me") && s->nick == "me");
+        // keep_nick: ISON every 30 s while our nick is taken, the grab (refusals not shown), /ghost, ours again
+        sent(), s->monitor = false, s->keep = "me", s->nick = "me_", s->keep_try = s->keep_at = 0, s->keep_up = s->keep_offered = false, s->account.clear();
+        clock += 31000, c.chan_timers(), assert(has(all(c.take(s)), "ISON :me"));
+        feed(":x 303 me_ :me\r\n"), assert(!has(sent(), "NICK me\r\n"));  // still held, and nobody to suggest /ghost to
+        feed(":x 900 me_ me_!u@h acct :You are now logged in as acct\r\n"), assert(s->account == "acct" && has(s->status->lines[s->status->lines.size() - 2].text + last(s->status) + last(c.active), "/ghost"));
+        c.exec(b, "/ghost"), assert(has(sent(), "PRIVMSG NickServ :GHOST me\r\n") && has(last(b), "Asked NickServ to disconnect me"));
+        feed(":me!u@h QUIT :ghosted\r\n"), assert(has(all(c.take(s)), "NICK me\r\n"));  // the holder left (take, not sent: the clock stays for the 433)
+        { size_t n = s->status->lines.size(); feed(":x 433 me_ me :in use\r\n"), assert(s->status->lines.size() == n && !s->keep_try); }
+        clock += 61000, feed(":x 303 me_ :\r\n"), assert(has(sent(), "NICK me\r\n"));
+        feed(":me_!u@h NICK me\r\n"), assert(s->keep.empty() && s->nick == "me");
+        c.exec(b, "/ghost"), assert(has(last(b), "Nothing to take back"));
+        s->keep = "me", c.exec(b, "/nick zork"), assert(s->keep.empty() && has(sent(), "NICK zork\r\n"));  // your own choice stops it
         c.exec(b, "/nick me_"), feed(":me!u@h NICK me_\r\n"), sent();
+        // with MONITOR: taken at 731, left alone at 730
+        s->monitor = true, s->keep = "me", s->keep_try = s->keep_at = 0, sent();
+        feed(":x 730 me_ :me!u@h\r\n"), assert(s->keep_up && !has(sent(), "NICK me\r\n"));
+        feed(":x 731 me_ :me\r\n"), assert(!s->keep_up && has(sent(), "NICK me\r\n"));
+        s->keep.clear(), s->keep_try = s->keep_at = 0, s->monitor = false;
+        // our own password to services, echoed back, isn't shown
+        feed(":me_!u@h PRIVMSG NickServ :IDENTIFY hunter2\r\n"), assert(c.find(s, "NickServ") && has(last(c.find(s, "NickServ")), "IDENTIFY \u2026") && !has(last(c.find(s, "NickServ")), "hunter2"));
+        c.close(c.find(s, "NickServ"));
+        // Up's lines: per tab, shared with the webchat, no passwords
+        {
+            std::string id = std::to_string(b->id);
+            b->sent.clear();
+            for (const char* l : {"hello", "hello", "/msg NickServ identify hunter2", "/msg NickServ GHOST me hunter2", "one\n/login x y", "two\nthree"}) c.keep_sent(b, l);
+            assert(b->sent.size() == 2 && b->sent[0] == "hello" && b->sent[1] == "two\nthree");
+            std::vector<std::string> told;
+            auto was = c.cast;
+            c.cast = [&](const std::string& j) { told.push_back(j); };
+            c.web_input("{\"t\":\"sent\",\"buf\":" + id + ",\"text\":\"from a page\",\"from\":\"p1\"}");
+            c.web_input("{\"t\":\"sent\",\"buf\":" + id + ",\"text\":\"/login a b\",\"from\":\"p1\"}");
+            c.cast = was;
+            assert(b->sent.back() == "from a page" && told.size() == 1 && has(told[0], "\"x\":\"from a page\",\"from\":\"p1\""));
+            assert(has(all(c.web_snapshot()), "{\"t\":\"hist\",\"tabs\":{") && has(all(c.web_snapshot()), "\"" + id + "\":[\"hello\",\"two\\u000athree\",\"from a page\"]"));
+        }
+        // /set autojoin_sync on: what is open goes in
+        c.cfg["server.ex"].erase("autojoin_sync"), c.exec(b, "/set general.autojoin_sync off"), c.cfg["server.ex"]["autojoin"] = "#elsewhere";
+        c.exec(b, "/set general.autojoin_sync on"), assert(has(c.opt("server.ex", "autojoin"), "#elsewhere") && has(c.opt("server.ex", "autojoin"), "#auto"));
+        sent();
         // seen
         feed(":kim!u@h JOIN #auto\r\n"), c.exec(b, "/seen kim"), assert(has(last(b), "kim is here now, in #auto"));
         feed(":kim!u@h PART #auto :bye\r\n"), c.exec(b, "/seen kim"), assert(has(last(b), "kim was last seen ") && has(last(b), "leaving #auto (bye)"));
@@ -1605,9 +1635,9 @@ int main(int, char** argv) {
         // a disabled plugin has no command; the panel and the window list them
         c.exec(c.home, "/plugin disable seen"), c.exec(b, "/seen kim"), assert(b->lines.back().kind == LK::ERROR && has(last(b), "/plugin enable seen"));
         std::string pj = c.plugins_json(nullptr);
-        for (const char* p : {"autosort", "awaylog", "keepnick", "seen", "remind", "pmguard", "pasteguard", "push"}) assert(has(pj, std::string("\"name\":\"") + p + "\""));
+        for (const char* p : {"autosort", "awaylog", "seen", "remind", "pmguard", "pasteguard", "push"}) assert(has(pj, std::string("\"name\":\"") + p + "\""));
         assert(has(pj, "\"key\":\"topic\"") && has(pj, "\"cmds\":[\"remind\"]"));
-        for (const char* p : {"autosort", "awaylog", "keepnick", "seen", "remind", "pmguard", "pasteguard", "push"}) c.exec(c.home, std::string("/plugin disable ") + p);
+        for (const char* p : {"autosort", "awaylog", "seen", "remind", "pmguard", "pasteguard", "push"}) c.exec(c.home, std::string("/plugin disable ") + p);
         c.cfg["server.ex"].erase("pm_allowed"), c.cfg.erase("store.remind");
         for (auto& x : std::vector<std::string>{"zed", "al", "other", "stranger", "Serv"}) if (Buffer* q = c.find(s, x)) c.close(q);
         s->nick = "me_", sent();

@@ -30,6 +30,10 @@ std::string Tui::lay(const char* k, const char* def) const {
 }
 // a paste's line break, kept in the input line until Enter (paste_confirm). ponytail: a pasted text with this very character splits there too
 static const char PASTE_NL[] = "\u2424";
+static std::string recalled(std::string l) {  // a Buffer::sent line on the input line: a paste's line breaks wait there as ↵
+    for (size_t at; (at = l.find('\n')) != std::string::npos;) l.replace(at, 1, PASTE_NL);
+    return l;
+}
 
 void Tui::resize(int cols, int rows) {
     w = std::clamp(cols, 20, 300), h = std::clamp(rows, 6, 120);  // whatever the client says
@@ -773,10 +777,12 @@ void Tui::sequence(const std::string& s) {
             sugg_sel = s[1] == 'A' ? (sugg_sel < 0 ? n - 1 : sugg_sel - 1) : std::min(sugg_sel + 1, n - 1);  // above the first: none
             return;
         }
-        size_t to = s[1] == 'A' ? std::min(hist_at + 1, hist.size()) : hist_at ? hist_at - 1 : 0;
+        if (hist_tab != c.active->id) hist_tab = c.active->id, hist_at = 0;
+        const auto& hist = c.active->sent;
+        size_t to = s[1] == 'A' ? std::min(hist_at + 1, hist.size()) : hist_at ? std::min(hist_at - 1, hist.size()) : 0;
         if (to == hist_at) return;
         if (!hist_at) ret = line;
-        hist_at = to, line = to ? hist[hist.size() - to] : ret, cur = line.size();
+        hist_at = to, line = to ? recalled(hist[hist.size() - to]) : ret, cur = line.size();
     } else if ((s == "[C" || s == "OC" || s == "[D" || s == "OD") && line.empty() && c.active->name == "*guide" && !c.active->srv) c.exec(c.active, s.back() == 'C' ? "/guide next" : "/guide prev");
     else if (s == "[C" || s == "OC") right();
     else if (s == "[D" || s == "OD") left();
@@ -938,10 +944,9 @@ void Tui::enter_key() {
     cur = hist_at = 0, bottom = -1;
     if (c.ask_buf == c.active && !c.ask_web) return c.user_exec(c.active, l);  // what was asked for: even empty (that cancels), never in the history
     if (trim(l).empty()) return;
-    std::string t = trim(l);
-    bool secret = t.rfind("/login", 0) == 0 || t.rfind("/passwd", 0) == 0 || t.rfind("/wifi", 0) == 0 || irc_lower(t).rfind("/e2e", 0) == 0 || t.rfind("/backup", 0) == 0 || t.rfind("/restore", 0) == 0 || t.find("pass") != std::string::npos || irc_lower(t).find("identify") != std::string::npos;
-    if (!secret && (hist.empty() || hist.back() != l)) hist.push_back(l);
-    if (hist.size() > 100) hist.pop_front();
+    std::string t = trim(l), kept = l;
+    for (size_t at; (at = kept.find(PASTE_NL)) != std::string::npos;) kept.replace(at, strlen(PASTE_NL), "\n");  // as the webchat keeps it
+    c.keep_sent(c.active, kept);
     if (t == "/detach" || t == "/exit") { quit = true; return; }
     if (l.find(PASTE_NL) != std::string::npos) {  // a paste of several lines: each is a message (or a command); more than paste_confirm asks first
         std::vector<std::string> v;
@@ -1022,7 +1027,10 @@ std::vector<std::pair<std::string, std::string>> Tui::suggest() const {
     return out;
 }
 
-bool Tui::browsing() const { return hist_at && hist_at <= hist.size() && line == hist[hist.size() - hist_at]; }
+bool Tui::browsing() const {
+    const auto& hist = c.active->sent;
+    return hist_at && hist_tab == c.active->id && hist_at <= hist.size() && line == recalled(hist[hist.size() - hist_at]);
+}
 
 // the highlighted suggestion into the line: its first word ("/join", "general.nick"), and a space for what follows
 void Tui::sugg_take() {
@@ -2256,12 +2264,7 @@ void Tui::pal_put() {
         if (line == "\x03") line.clear(), cur = 0;
         return;
     }
-    size_t j = s + 1, d = 0;  // the code's digits, typed past the cursor too
-    while (j < line.size() && d < 2 && pal_digit(line[j])) j++, d++;
-    if (j + 1 < line.size() && line[j] == ',' && pal_digit(line[j + 1])) {
-        j++, d = 0;
-        while (j < line.size() && d < 2 && pal_digit(line[j])) j++, d++;
-    }
+    size_t j = cur;  // the code ends at the cursor: digits after it are the text's own
     std::string rep = std::string(pal.b ? "\x02" : "") + (pal.u ? "\x1f" : "") + (pal.i ? "\x1d" : "");
     if (pal.fg >= 0 || pal.bg >= 0) {
         char cc[12];

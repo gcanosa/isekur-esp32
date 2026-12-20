@@ -126,9 +126,19 @@ button, input { font: inherit; color: inherit; }
 #sidebtn:hover { color: var(--fg); }
 @media (min-width: 761px) and (pointer: fine), (min-width: 761px) and (pointer: none), (min-width: 761px) and (min-height: 501px) {
   #app.noside { grid-template-columns: 34px 1fr auto; grid-template-areas: "side topic topic" "side msgs nicks" "side status status" "side input input"; }
-  #app.noside:not(.ah) #side > :not(#sidetop), #app.noside:not(.ah) #tabq { display: none; }
-  #app.noside:not(.ah) #sidetop { padding: 0; }
-  #app.noside:not(.ah) #sidetop::after { display: none; }
+  /* folded, the list keeps its width and hangs out to the left: ‹ › slides it as web_tree_autohide does. Only while .folding
+     (the click, or Alt+U / Alt+L), so a split's divider, a resize or a theme switch stay instant */
+  #app.noside:not(.ah) #side { margin-left: calc(34px - var(--treew, 220px)); overflow: hidden; }
+  #app.noside:not(.ah) #side > :not(#sidetop), #app.noside:not(.ah) #tabq, #app.noside:not(.ah) #sidetop::after { visibility: hidden; }
+  #app.noside:not(.ah) #sidetop { padding: 0 7px 4px 0; position: sticky; top: 0; }  /* a list scrolled down keeps its › in sight */
+  #app.folding { transition: grid-template-columns .45s cubic-bezier(.4, 0, .2, 1); }
+  #app.folding #side { transition: margin-left .45s cubic-bezier(.4, 0, .2, 1); }
+  #app.folding #side > :not(#sidetop), #app.folding #tabq, #app.folding #sidetop::after { transition: visibility .45s; }
+  #app.folding #foot { animation: footin .45s ease-in; overflow: hidden; min-width: 0; }  /* it changes shape at once: faded in */
+  /* the user list leaves to the right: the negative margin narrows its column, the clip keeps it inside it (a /split's other pane is next door) */
+  :is(#nicks, #nicks2) { clip-path: inset(0); }
+  #nicks.off, #nicks2.off { margin-right: -190px; clip-path: inset(0 190px 0 0); visibility: hidden; }
+  #app.folding :is(#nicks, #nicks2) { transition: margin-right .45s cubic-bezier(.4, 0, .2, 1), clip-path .45s cubic-bezier(.4, 0, .2, 1), visibility .45s; }
   #app.noside #sidebtn { margin: 0 auto; }
   #app.noside #foot { grid-area: side; align-self: end; flex-direction: column; padding: 8px 3px; border-right: 0; background: none; }
   #app.noside #foot button { flex: none; }
@@ -145,7 +155,8 @@ button, input { font: inherit; color: inherit; }
   #app.ah #foot::before { content: "iSekur"; margin: 4px 0 auto; writing-mode: vertical-rl; transform: rotate(180deg); align-self: center; white-space: nowrap;
     color: var(--muted); opacity: .6; font-size: calc(12px * var(--z, 1)); letter-spacing: 1px; pointer-events: none; user-select: none; }
 }
-@media (prefers-reduced-motion: reduce) { #app.ah #side, #app.ah #side.open { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #app.ah #side, #app.ah #side.open { transition: none; } #app.folding, #app.folding *, #side, #foot, #nicks { transition: none !important; animation: none !important; } }
+@keyframes footin { from { opacity: 0; } }
 /* dialogs: a box with its title on the border, like the terminal's */
 dialog, #ctx, #lock .card { --muted: var(--dlg-dim, #8a8ea8); --tab_active-bg: var(--dlg-sel-bg, #ffffff14); --tab_active-fg: var(--dlg-sel-fg, #d6d8e6);
   --menu_sel-bg: var(--dlg-sel-bg, #ffffff14); --menu_sel-fg: var(--dlg-sel-fg, #d6d8e6); }
@@ -732,7 +743,6 @@ a.chan { cursor: context-menu; text-decoration: underline; }
 :is(#nicks, #nicks2) .away { opacity: .45; }
 :is(#nicks, #nicks2) .bot { font-style: italic; }
 :is(#nicks, #nicks2) div.u.sel { background: var(--dlg-sel-bg, var(--menu_sel-bg, var(--tab_active-bg, var(--accent)))); color: var(--dlg-sel-fg, var(--menu_sel-fg, var(--tab_active-fg, #111))); opacity: 1; }  /* the theme's readable menu pick, like the right-click menu's */
-@media (min-width: 761px) and (pointer: fine), (min-width: 761px) and (pointer: none), (min-width: 761px) and (min-height: 501px) { #nicks.off, #nicks2.off { display: none !important; } }
 #nicks2 { grid-area: nicks2; display: none; }
 #status { grid-area: status; background: var(--status-bg, var(--panel)); color: var(--status-fg, var(--muted)); padding: 3px 14px; font-size: calc(max(12px, var(--fsize, 14px) * .8) * var(--z, 1));  /* grows with a theme's big font (VT323) */ border-top: 1px solid var(--line); }
 #status { display: flex; gap: 12px; align-items: center; }
@@ -866,6 +876,8 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
 /* Ctrl+C's palette: a small window over the input line, the line keeps the keys */
 #palbtn { display: none; flex: none; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; color: var(--muted); cursor: pointer; font-size: calc(14px * var(--z, 1)); }
 #palbtn.on { display: grid; place-items: center; }
+/* a phone: there while the keyboard is up (the line has the focus), with or without text */
+@media (pointer: coarse) { #palbtn.on { display: none; } #input:focus-within #palbtn { display: grid; place-items: center; } }
 #dpal { position: fixed; margin: 0; inset: auto auto 0 0; width: auto; z-index: 20; }
 #dpal form { gap: 6px; padding: 12px 14px; }
 #dpal h2 { font-size: calc(13px * var(--z, 1)); margin: 0; }
@@ -912,16 +924,17 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
   #stl, #sti, #dccbar { flex: none; overflow: visible; text-overflow: clip; }
   #side { padding-left: env(safe-area-inset-left); } #nicks { padding-right: env(safe-area-inset-right); }
   #zoom { right: max(14px, calc(env(safe-area-inset-right) + 4px)); }
-  #side { display: none; grid-area: msgs; justify-self: start; width: 70%; min-height: 0; z-index: 5; box-shadow: 0 0 40px #000; }  /* over the messages only: the status line and the input stay visible */
-  #side.open { display: block; padding-bottom: 56px; }
-  #foot { display: none; }
+  #side { grid-area: msgs; justify-self: start; width: 70%; min-height: 0; z-index: 5; box-shadow: 0 0 40px #000; padding-bottom: 56px; }  /* over the messages only: the status line and the input stay visible */
   #sidebtn { display: none; }
-  #side.open ~ #foot { display: flex; grid-area: msgs; align-self: end; justify-self: start; width: 70%; z-index: 6; }  /* the buttons at the bottom of the tab list */
-  #nicks { display: none; grid-area: msgs; justify-self: end; width: 60%; min-height: 0; z-index: 5; box-shadow: 0 0 40px #000; }  /* over the messages only: the status line and the input stay visible */
-  #nicks.open { display: block; }
+  #foot { grid-area: msgs; align-self: end; justify-self: start; width: 70%; z-index: 6; }  /* the buttons at the bottom of the tab list */
+  /* the tab list and its buttons slide in from the left. Opening, visible at once: find a tab focuses its filter right away */
+  #side, #foot { visibility: hidden; transform: translateX(-100%); transition: transform .45s cubic-bezier(.4, 0, .2, 1), visibility .45s; }
+  #side.open, #side.open ~ #foot { visibility: visible; transform: none; transition: transform .45s cubic-bezier(.4, 0, .2, 1); }
+  #nicks { visibility: hidden; transform: translateX(100%); transition: transform .45s cubic-bezier(.4, 0, .2, 1), visibility .45s; grid-area: msgs; justify-self: end; width: 60%; min-height: 0; z-index: 5; box-shadow: 0 0 40px #000; }  /* over the messages only: the status line and the input stay visible */
+  #nicks.open { visibility: visible; transform: none; }
   #topic #menu { display: inline-flex; }
   #topic button { padding: 4px 10px; }  /* a finger, not a mouse */
-  #prompt { max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
+  #prompt { display: none; }  /* no room for it: the name is the empty line's placeholder (applyAsk), and in the status line */
   #status { font-size: calc(12px * var(--z, 1)); }  /* not grown with the theme's font: the activity would be cut off */
   .l { display: block; padding: 2px 10px; }
   .l .ts { display: none; }
@@ -1276,7 +1289,7 @@ const $ = s => document.querySelector(s);
 const narrow = matchMedia("(max-width: 760px), (pointer: coarse) and (max-height: 500px)");
 const bufs = new Map(); let order = [], active = 0, ws = null, theme = {nicks: []};
 let hist = [], hpos = 0;  // the active tab's sent lines (Up/Down)
-const hists = new Map();  // every tab's, by id
+const hists = new Map(), PAGE_ID = Math.random().toString(36).slice(2);  // every tab's, by id; PAGE_ID: our own "sent" comes back with it
 let chatBg = null;  // the theme's chat background as [r, g, b]: mIRC colors are made to read on it
 const MIRC = [0xffffff,0x000000,0x00007f,0x009300,0xff0000,0x7f0000,0x9c009c,0xfc7f00,0xffff00,0x00fc00,0x009393,0x00ffff,0x0000fc,0xff00ff,0x7f7f7f,0xd2d2d2,
 0x470000,0x472100,0x474700,0x324700,0x004700,0x00472c,0x004747,0x002747,0x000047,0x2e0047,0x470047,0x47002a,0x740000,0x743a00,0x747400,0x517400,0x007400,0x007449,0x007474,0x004074,0x000074,0x4b0074,0x740074,0x740045,
@@ -1473,7 +1486,7 @@ function lineEl(b, l) {
 }
 
 // eventshidemgr (isekur.fold): a run of joins, parts, quits, nick changes and (when asked) host changes, mode changes, kicks and topic changes folds into one row, "⇄ 3 joined, 2 left ▸" (▾ when open); a click opens it, and
-// the tab drawn again folds them all up. b.ef: 1 on, 2 names, 4 nick changes too, 8 kept in a /quiet tab, 16 << kind for each kind that folds (foldKind's numbers). ponytail: a run whose top lines
+// leaving the tab folds them all up. A redraw of the tab on screen (a theme or tint, a reconnect, its lines again) doesn't: unfolded has the lines of the opened runs. b.ef: 1 on, 2 names, 4 nick changes too, 8 kept in a /quiet tab, 16 << kind for each kind that folds (foldKind's numbers). ponytail: a run whose top lines
 // scroll off the 2000 kept loses them from its count, and a run cut where older lines are loaded is two rows
 // eventshidemgr's kinds, as iSekur's fold_kind: 0 joined, 1 left (part or quit), 2 renamed, 3 host or real name changed, 4 mode set, 5 kicked, 6 topic changed; -1: not one
 const FOLD_W = [["joined"], ["left"], ["renamed"], ["host/name changed", "hosts/names changed"], ["mode set", "modes set"], ["kicked"], ["topic changed", "topics changed"]];
@@ -1511,6 +1524,7 @@ function dayEnd(box, b) {  // midnight passed with the tab on screen
   if (at && box.lastElementChild !== last) box.scrollTop = box.scrollHeight;
 }
 setInterval(() => { dayEnd($("#msgs"), bufs.get(active)); dayEnd($("#msgs2"), bufs.get(split)); }, 1000);
+const unfolded = new Set();  // "tab\nts\nnick\ntext" of each line in a run you opened
 function foldAdd(d, b, l) {
   const ef = b.ef | 0, fk = foldKind(l), noise = fk >= 0 && fk <= 4;
   if (!(ef & 1) || fk < 0) return;
@@ -1528,13 +1542,16 @@ function foldAdd(d, b, l) {
     s.tabIndex = 0; s.setAttribute("role", "button");
     const flip = () => {
       const m = s.parentElement, at = m && m.scrollHeight - m.scrollTop - m.clientHeight < 40;
-      r.open = !r.open; foldPaint(r); if (at) m.scrollTop = m.scrollHeight;  // at the bottom, the opened lines show
+      r.open = !r.open; for (const e of r.lines) unfolded[r.open ? "add" : "delete"](e.key_);
+      foldPaint(r); if (at) m.scrollTop = m.scrollHeight;  // at the bottom, the opened lines show
     };
     // stopPropagation: the page sends every typed key to the input line, which would take the focus off the row at the first Space
     s.onclick = flip; s.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); flip(); } };
     d.before(s);
   }
   d.run_ = r; r.lines.push(d);
+  d.key_ = [b.id, l.ts, l.n, l.x].join("\n");
+  if (unfolded.has(d.key_)) r.open = true;
   if (!(b.q === 2 && l.i)) {  // smart hides those of people who hadn't spoken lately: not counted
     const k = fk;
     r.cnt[k]++; if (!r.who[k].includes(l.n)) r.who[k].push(l.n);
@@ -1872,6 +1889,7 @@ function renderMsgs() {
   const m = $("#msgs"), b = bufs.get(active), was = bufs.get(shownId);
   if (was) was.top = atBottom() ? null : m.scrollTop;
   shownId = active; m.textContent = "";
+  for (const k of unfolded) if (parseInt(k) !== active && parseInt(k) !== split) unfolded.delete(k);  // a tab no pane shows folds up
   if (!b) return;
   quietClass(m, b.q, b.ef);
   const frag = document.createDocumentFragment();
@@ -2068,6 +2086,7 @@ function drop() {  // its close may never be told, so it isn't waited for
 document.addEventListener("visibilitychange", () => { if (!document.hidden) probe(4000); });
 addEventListener("online", () => probe(4000));
 
+let propFam = "";  // the font "propfont" was measured for
 function applyTheme() {
   const r = document.documentElement.style;
   // the last theme's colors go first: one without a "menu" (default, solarized) must not keep the previous one's
@@ -2130,8 +2149,11 @@ function applyTheme() {
     terminal: '"Lucida Console", Monaco, "Andale Mono", "DejaVu Sans Mono", monospace',
     humanist: 'Verdana, "DejaVu Sans", "Noto Sans", sans-serif'}, uf = (theme.font || "").trim().replace(/^theme$/, "");
   set("--mono", !uf ? (theme.lay || {}).font : uf in fonts ? fonts[uf] : uf);
-  const cx = document.createElement("canvas").getContext("2d"); cx.font = "16px " + getComputedStyle(document.body).fontFamily;
-  document.documentElement.classList.toggle("propfont", cx.measureText("iiii").width !== cx.measureText("WWWW").width);
+  const fam = getComputedStyle(document.body).fontFamily;
+  if (fam !== propFam) {  // measured once a font: a tint's fade sends the theme again and again
+    const cx = document.createElement("canvas").getContext("2d"); cx.font = "16px " + fam; propFam = fam;
+    document.documentElement.classList.toggle("propfont", cx.measureText("iiii").width !== cx.measureText("WWWW").width);
+  }
   if (!uf) setTimeout(() => fontCheck((theme.lay || {}).font), 400);  // a /set web_font is the user's own pick: no hint for that. After the redraw a theme change brings, which would wipe the lines
   const win = (theme.lay || {}).window || "";  // mac | win95: the window buttons
   document.documentElement.classList.toggle("win-mac", win === "mac");
@@ -2263,7 +2285,17 @@ function onMsg(ev) {
   }
   else if (m.t === "themecat") themeCat(m);
   else if (m.t === "themesay") m.err ? askBox({title: m.title, text: m.x}) : flashMsg(m.x, 3000);  // why a theme wasn't installed; what uninstalling did
-  else if (m.t === "buf") {
+  else if (m.t === "hist") {  // on connect: what was typed in each tab, here or elsewhere (iSekur keeps it until it restarts)
+    hists.clear();
+    for (const [id, l] of Object.entries(m.tabs)) hists.set(+id, l.map(enc));
+    hist = hists.get(active) || []; hpos = hist.length;
+  } else if (m.t === "sent" && m.from !== PAGE_ID) {  // typed in the terminal or another browser
+    let h = m.buf === active ? hist : hists.get(m.buf);
+    if (!h) hists.set(m.buf, h = []);
+    const atEnd = m.buf === active && hpos === h.length;
+    keepSent(h, enc(m.x));
+    if (atEnd) hpos = h.length;
+  } else if (m.t === "buf") {
     const old = bufs.get(m.id), fresh = !!m.nicks;  // no "nicks": unchanged since the last one
     m.lines = old ? old.lines : [];
     if (old) m.first = old.first, m.noMore = old.noMore;
@@ -2714,11 +2746,16 @@ tabq.onkeydown = e => {
     else tabq.blur(), line.focus();
   }
 };
+let foldT = 0;
+function folding() {  // the lists slide for this change only
+  $("#app").classList.add("folding");
+  clearTimeout(foldT); foldT = setTimeout(() => $("#app").classList.remove("folding"), 500);
+}
 function sideFold(off) {
   $("#app").classList.toggle("noside", off);
   sidebtn.textContent = off ? "›" : "‹"; sidebtn.title = off ? "Show the tab list" : "Hide the tab list"; sidebtn.setAttribute("aria-label", sidebtn.title);
 }
-sidebtn.onclick = () => { const off = !$("#app").classList.contains("noside"); sideFold(off); try { localStorage.setItem("side", off ? "0" : "1"); } catch (e) {} };
+sidebtn.onclick = () => { const off = !$("#app").classList.contains("noside"); folding(); sideFold(off); try { localStorage.setItem("side", off ? "0" : "1"); } catch (e) {} };
 try { sideFold(localStorage.getItem("side") === "0"); } catch (e) { sideFold(false); }
 // /set web_tree_autohide on (desktop): the mouse on the strip opens the list, leaving it closes it; not while the filter has the focus
 const deskMq = matchMedia("(min-width: 761px) and (pointer: fine), (min-width: 761px) and (pointer: none), (min-width: 761px) and (min-height: 501px)");
@@ -4203,6 +4240,7 @@ $("#nickbtn").onclick = () => {
     if ($("#nicks").style.display === "none") return;  // a tab without a user list (server, query): renderNicks hid it; else the "open" would wait there and pop up on the next channel
     return $("#side").classList.remove("open"), $("#nicks").classList.toggle("open");
   }
+  folding();
   const off = $("#nicks").classList.toggle("off");
   $("#nicks2").classList.toggle("off", off);
   try { localStorage.setItem("nicks", off ? "0" : "1"); } catch (e) {}
@@ -4220,7 +4258,7 @@ function applyAsk() {
   const b = bufs.get(active), a = b && b.ask, pw = !!(a && a.hidden);
   if (line.type !== (pw ? "password" : "text")) { line.type = pw ? "password" : "text"; line.value = ""; }
   // only when they change: a write to a focused input makes iOS drop the caret you just placed
-  const ac = pw ? "new-password" : "off", ph = a ? (a.title ? a.title + " · " : "") + "the " + a.label + " (Enter: OK · Esc: cancel)" : "";
+  const ac = pw ? "new-password" : "off", ph = a ? (a.title ? a.title + " · " : "") + "the " + a.label + " (Enter: OK · Esc: cancel)" : b && narrow.matches ? "Message " + label(b) : "";
   if (line.autocomplete !== ac) line.autocomplete = ac;
   if (line.placeholder !== ph) line.placeholder = ph;
   $("#prompt").textContent = b ? "[" + (a ? a.label : label(b)) + "]" : "";
@@ -4238,14 +4276,13 @@ const touch = matchMedia("(pointer: coarse)").matches;  // phones/tablets: no Ta
 // then those who highlighted you, then the others who spoke; one not in it after them, by name. Like nick_rank() in src/core.cpp
 function nickRank(b) {
   const r = new Map(), ls = b.lines || [];
-  const put = (n, tier, age) => { const l = ircLower(n); if (!r.has(l)) r.set(l, tier * 1e9 + age); };
-  for (let tier = 0; tier < 3; tier++)
-    for (let i = ls.length - 1, age = 0; i >= 0; i--, age++) {
-      const l = ls[i];
-      if (l.k !== "msg" && l.k !== "action") continue;
-      if (tier === 0 && l.s) { for (const w of (l.x || "").split(/[^A-Za-z0-9[\]\\`_^{|}-]+/)) if (w) put(w, 0, age); }
-      else if (!l.s && (tier === 2 || (tier === 1 && l.h))) put(l.n, tier, age);
-    }
+  const put = (n, v) => { const l = ircLower(n); if (!(r.get(l) <= v)) r.set(l, v); };  // its best: the lowest tier, then the newest line
+  for (let i = ls.length - 1, age = 0; i >= 0; i--, age++) {
+    const l = ls[i];
+    if (l.k !== "msg" && l.k !== "action") continue;
+    if (!l.s) put(l.n, (l.h ? 1e9 : 2e9) + age);
+    else for (const w of (l.x || "").split(/[^A-Za-z0-9[\]\\`_^{|}-]+/)) if (w) put(w, age);
+  }
   return r;
 }
 const rankOf = (rk, n) => rk.get(ircLower(n)) ?? Infinity;
@@ -4257,8 +4294,10 @@ function nickRows(b, word, wide, suffix = "") {
     if (x.type === "query" && x.name[0] !== "*") add(["", x.name, 0], x === b ? "" : "query");
   };
   scan(b);
-  const rk = nickRank(b);  // this tab's: those you talk with first, the other tabs' after them as they were
-  out.sort((x, y) => rankOf(rk, x[3][1]) - rankOf(rk, y[3][1]) || 0);
+  if (out.length > 1) {  // this tab's: those you talk with first, the other tabs' after them as they were
+    const rk = nickRank(b), at = new Map(out.map(o => [o, rankOf(rk, o[3][1])]));
+    out.sort((x, y) => at.get(x) - at.get(y) || 0);
+  }
   if (wide && b.type !== "channel") for (const x of bufs.values()) if (x !== b && x.net && x.net === b.net) scan(x);
   return out.slice(0, 40);
 }
@@ -4480,6 +4519,16 @@ function renderMask() {
 }
 for (const [t, e] of [[line, "scroll"], [line, "keyup"], [line, "select"], [window, "resize"]]) t.addEventListener(e, renderMask);
 const browsing = () => hpos < hist.length && line.value === hist[hpos];  // the line is the history entry Up/Down brought back, unedited
+function keepSent(h, l) { if (h[h.length - 1] !== l) h.push(l); if (h.length > 500) h.shift(); }
+let unsent = "";  // what was on the line when Up left it: Down brings it back
+function recall(d) {  // -1 older, 1 newer: Up/Down, or a swipe on a phone
+  if (asking() || (d < 0 ? hpos <= 0 : hpos >= hist.length)) return;
+  if (hpos === hist.length) unsent = line.value;
+  hpos += d;
+  line.value = hpos === hist.length ? unsent : hist[hpos];
+  line.scrollLeft = line.scrollWidth;
+  renderSugg();
+}
 function renderSugg() {
   renderMask();
   const box = $("#sugg"), v = dec(line.value.slice(0, line.selectionStart));
@@ -4577,18 +4626,18 @@ function palPut() {
     else if (v === C3) line.value = "";
     palClose(); renderSugg(); return;
   }
-  const m = /^\u2403\d{0,2}(,\d{1,2})?/.exec(v.slice(s)), two = n => String(n).padStart(2, "0");
+  const two = n => String(n).padStart(2, "0");
   let rep = (pal.b ? "\u2402" : "") + (pal.u ? "\u241f" : "") + (pal.i ? "\u241d" : "");
   if (pal.fg >= 0 || pal.bg >= 0) {
     const fg = pal.fg >= 0 ? pal.fg : palLight(pal.bg) ? 1 : 0;  // a background needs a color: black or white on it
     rep += C3 + two(fg) + (pal.bg >= 0 ? "," + two(pal.bg) : "");
   }
-  const end = s + m[0].length;
+  const end = line.selectionStart;  // the code ends at the cursor: digits after it are the text's own
   let cur = s + rep.length;
   if (pal.fg >= 0 && pal.bg < 0 && /^,\d/.test(v.slice(end))) rep += "\u2402\u2402";  // ",5" after it isn't a background
   v = v.slice(0, s) + rep + v.slice(end);
   if (pal.close >= 0) {  // the wrapped part: its end resets what was picked, the cursor goes past it
-    const ca = pal.close + rep.length - (end - s);
+    const ca = pal.close + rep.length - 1;  // pal.close is from when the code was a lone ␃
     if (styled) { v = v.slice(0, ca) + "\u240f" + v.slice(ca + (pal.guard ? 3 : 1)); cur = ca + 1; }
     else cur = ca + (pal.guard ? 3 : 1);
   }
@@ -4620,7 +4669,7 @@ function palKey(e) {
   return true;
 }
 function renderPal() {
-  palbtn.classList.toggle("on", line.selectionStart !== line.selectionEnd || matchMedia("(pointer: coarse)").matches);
+  palbtn.classList.toggle("on", line.selectionStart !== line.selectionEnd);  // a phone shows it by the keyboard instead (CSS)
   if (!palOn()) return;
   const sw = $("#pal-sw"), mark = pal.onBg ? pal.bg : pal.fg;
   if (!sw.firstChild) for (let n = 0; n < 99; n++) {
@@ -4675,6 +4724,35 @@ function sendTyping() {
 }
 line.addEventListener("keyup", e => { if (/^(Arrow(Left|Right)|Home|End)$/.test(e.key)) renderSugg(); });
 line.addEventListener("click", renderSugg);
+narrow.addEventListener("change", applyAsk);  // turned, resized: the placeholder is the phone layout's
+// a phone, on the line being typed: slide sideways to move the cursor, like a trackpad (iOS's own caret is hard to grab),
+// swipe up or down for the lines sent before (its keyboard has no arrows). A tap, and a long press (iOS's loupe, selecting),
+// are left alone
+const SLIDE_PX = 9;  // of finger travel per character
+let slide = null;
+const ruler = document.createElement("canvas").getContext("2d");
+line.addEventListener("touchstart", e => {
+  const t = e.touches[0], a = line.selectionStart;
+  slide = e.touches.length === 1 && a === line.selectionEnd && document.activeElement === line ? {x: t.clientX, y: t.clientY, at: e.timeStamp, from: a, way: ""} : null;
+}, {passive: true});
+line.addEventListener("touchmove", e => {
+  if (!slide) return;
+  const dx = e.touches[0].clientX - slide.x, dy = e.touches[0].clientY - slide.y;
+  if (!slide.way && e.timeStamp - slide.at > 400) { slide = null; return; }
+  e.preventDefault();  // from the first move: once iOS starts its own scroll it can't be stopped
+  if (!slide.way) {
+    if (Math.abs(dy) > Math.max(24, Math.abs(dx))) slide.way = "y", recall(dy < 0 ? -1 : 1);  // one line a swipe
+    else if (Math.abs(dx) >= 8 && Math.abs(dx) > Math.abs(dy)) slide.way = "x";
+  }
+  if (slide.way !== "x") return;
+  const p = Math.max(0, Math.min(line.value.length, slide.from + Math.round(dx / SLIDE_PX)));
+  line.setSelectionRange(p, p);
+  // iOS doesn't scroll a field to a caret set by script
+  ruler.font = getComputedStyle(line).font;
+  const x = ruler.measureText(line.value.slice(0, p)).width, w = line.clientWidth - 20;  // 20: the padding
+  line.scrollLeft = Math.max(x - w + 16, Math.min(line.scrollLeft, x - 16));
+}, {passive: false});
+line.addEventListener("touchend", e => { if (slide && slide.way) e.preventDefault(), renderSugg(); slide = null; });
 // a paste with newlines (or formatting) stays in the line as ↵ until Enter; paste_confirm asks then
 line.addEventListener("paste", e => {
   const fs = e.clipboardData && e.clipboardData.files;  // a screenshot, or a file copied in the Finder: to the plugin that takes files
@@ -4746,8 +4824,8 @@ line.addEventListener("keydown", e => {
   }
   comp = null;
   if (e.altKey || e.metaKey || e.ctrlKey) return;  // Alt+Up/Down switch tabs (document handler): not history, or the recalled line follows into the tab's draft
-  if (e.key === "ArrowUp" && hpos > 0) { e.preventDefault(); inp.value = hist[--hpos]; renderSugg(); }
-  else if (e.key === "ArrowDown" && hpos < hist.length) { e.preventDefault(); inp.value = ++hpos === hist.length ? "" : hist[hpos]; renderSugg(); }
+  if (e.key === "ArrowUp" && hpos > 0) e.preventDefault(), recall(-1);
+  else if (e.key === "ArrowDown" && hpos < hist.length) e.preventDefault(), recall(1);
 });
 $("#input").onsubmit = async e => {
   e.preventDefault();
@@ -4758,8 +4836,7 @@ $("#input").onsubmit = async e => {
   // paste_confirm = N (default 5, 0 = off): ask before sending more lines than that
   const n = v.split("\n").filter(Boolean).length;
   if (b.pc > 0 && n > b.pc && await askBox({title: "Paste", text: "Send " + n + " lines to " + label(b) + "?", ok: "Send"}) === null) return;  // stays to edit
-  if (inputSecret(b.name, raw)[0] < 0 && hist[hist.length - 1] !== raw) hist.push(raw);  // a password: not kept for Up
-  if (hist.length > 500) hist.shift();
+  if (inputSecret(b.name, raw)[0] < 0) keepSent(hist, raw), send({t: "sent", buf: active, text: v, from: PAGE_ID});  // a password: not kept for Up
   hpos = hist.length;
   line.value = ""; suggSel = -1; renderSugg(); typedText = false;  // iSekur ends +typing when it sends
   $("#msgs").scrollTop = $("#msgs").scrollHeight;

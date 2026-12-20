@@ -22,6 +22,7 @@ void Core::bnc_from_server(Server* s, const std::string& raw, const Msg& m) {  /
     if ((c == "PRIVMSG" || c == "NOTICE") && m.p(1).rfind("+iSE2 ", 0) == 0) return;  // message() passes it on opened
     if (c == "BATCH" || c == "ACK" || c == "TAGMSG" || c == "REDACT" || c == "MARKREAD" || c == "CHATHISTORY" || c == "BOUNCER") return;  // the clients didn't ask for these
     if (auto bt = m.tags.find("batch"); bt != m.tags.end() && s->hist.count(bt->second)) return;  // history the board asked for
+    if (keep_refused(s, m)) return;  // keep_nick's own try
     std::string l = raw[0] == '@' ? raw.substr(std::min(raw.size(), raw.find(' ') + 1)) : raw;
     auto t = m.tags.find("time");
     std::string tm = t == m.tags.end() ? "" : t->second;

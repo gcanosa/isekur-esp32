@@ -47,7 +47,7 @@ static const std::vector<HelpInfo> HELP = {
                          "A mask asks for fewer; sort name or users orders them (twice: the other way); filter keeps the rows with that text. "
                          "Text typed in *channels filters it; /join takes you to one.",
      "/list\n/list *linux*\n/list sort name\n/list filter rust"},
-    {"autojoin", "Channels", "The channels joined at every connect, kept in the settings. snap keeps the channels you are in now; add and del change the list. auto on|off says whether this network's list follows your tabs (/set autojoin_sync is every network's).",
+    {"autojoin", "Channels", "The channels joined at every connect, kept in the settings. snap keeps the channels you are in now; add and del change the list. auto on|off says whether this network's list follows your tabs (/set autojoin_sync on does the same for every network).",
      "/autojoin\n/autojoin add #isekur\n/autojoin del #old\n/autojoin snap\n/autojoin auto off"},
     {"chanstats", "Channels", "Users, ops, halfops, voices, modes and topic of this channel.", "/chanstats"},
     {"topicrotate", "Channels", "Changes the topic every so many minutes, through topics split by |; off stops it.", "/topicrotate 30 Welcome! | Rules: be nice | Logs at example.org\n/topicrotate off"},
@@ -73,7 +73,12 @@ static const std::vector<HelpInfo> HELP = {
     {"lockdown", "Operators", "Locks the channel against a flood: +mntsi (moderated, no outside messages, topic by ops, secret, invite only).", "/lockdown"},
     {"unlock", "Operators", "Lifts /lockdown: -mi.", "/unlock"},
     // ---- People
-    {"nick", "People", "Changes your nick on this network; server.<name>.nick keeps it for the next connect.", "/nick coolname"},
+    {"nick", "People", "Changes your nick on this network; server.<name>.nick keeps it for the next connect. If your nick is in use when you connect you get altnick, "
+                       "and your nick back by itself once it is free (MONITOR, or ISON every 30 seconds). A /nick to another one stops that until the next connect; "
+                       "/set keep_nick off turns it off, /set server.<name>.keep_nick off on one network. /ghost doesn't wait.", "/nick coolname"},
+    {"ghost", "People", "When your nick was in use as you connected (your old connection, not timed out yet), asks NickServ to disconnect whoever has it (GHOST), "
+                        "and the board takes it back (keep_nick). The nick has to be yours: log in first, or have nickserv_pass set. It is suggested when you are "
+                        "logged in, and never done by itself: it could be you, on another device.", "/ghost"},
     {"whois", "People", "Who someone is: their host, channels, server, away and idle time.", "/whois bob"},
     {"setname", "People", "Changes your real name without reconnecting, where the server allows it (IRCv3 setname).", "/setname Bob the Builder"},
     {"ignore", "People", "Each network has its own list: the same nick elsewhere is often someone else; -w puts it on the list for every network. A bare nick becomes nick!*@*; "
@@ -154,7 +159,7 @@ static const std::vector<HelpInfo> HELP = {
                           "update gets the catalog's newer version of the ones installed (or of the one named), remove takes one off. Each file is checked against the catalog's sha256; "
                           "they are kept in the board's flash (up to 24 KB together) and stay through an /update.",
      "/theme\n/theme nord\n/theme available\n/theme install amoled\n/theme update\n/theme remove amoled"},
-    {"plugin", "Settings", "iSekur's plugins that are built in here: autoaway, preview (link previews), screensaver, twilight, autosort, awaylog, keepnick, seen, remind, pmguard, pasteguard, push and more. Alone: a window with them; "
+    {"plugin", "Settings", "iSekur's plugins that are built in here: autoaway, preview (link previews), screensaver, twilight, autosort, awaylog, seen, remind, pmguard, pasteguard, push and more. Alone: a window with them; "
                            "enable and disable switch one; set changes its settings.",
      "/plugin\n/plugin enable autoaway\n/plugin set autoaway idle 20"},
     {"screensaver", "Settings", "Starts a screensaver in the console and the webchat; any key ends it. /plugin screensaver starts one by itself when idle.", "/screensaver matrix\n/screensaver stars"},

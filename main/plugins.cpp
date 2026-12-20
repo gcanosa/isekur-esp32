@@ -1,4 +1,4 @@
-// iSekur's plugins that are Lua there and built in here, off until /set <name>.enabled on: autosort, awaylog, keepnick, seen, remind,
+// iSekur's plugins that are Lua there and built in here, off until /set <name>.enabled on: autosort, awaylog, seen, remind,
 // pmguard, pasteguard and push. The same words and the same rules as the Lua ones (isekur-plugins). Everything runs under Core::mu.
 #include "irc.h"
 #include <algorithm>
@@ -10,9 +10,6 @@ struct Pl {
     struct AL { time_t t; std::string srv, target, nick, text; bool chan, action; };
     std::vector<AL> log, last;
     time_t gone = 0, last_from = 0, last_to = 0;
-    // keepnick: per network
-    std::map<std::string, long long> asked, tried, next_at;
-    std::set<std::string> paused;
     // seen
     struct Seen { time_t t; std::string nick, chan, what; };
     std::map<std::string, Seen> seen;  // "<network>\t<nick lowercased>"
@@ -126,36 +123,6 @@ static void away_tick(Core& c) {
     Buffer* a = c.active;
     if (a && !(nets.size() == 1 && a->srv && a->srv->name == nets[0] && a == a->srv->status))
         c.info_note(a, plural(p.last.size(), "message") + " for you while you were away, in the console of " + join(nets, ", ") + " (or /awaylog)");
-}
-
-// ---- keepnick ------------------------------------------------------------------
-static std::string want_nick(Core& c, Server* s) {
-    std::string n = c.opt("keepnick", "nick");
-    if (n.empty()) n = c.opt("server." + s->name, "nick");
-    if (n.empty()) n = c.opt("general", "nick");
-    return n;
-}
-static bool missing(Core& c, Server* s) {
-    std::string w = want_nick(c, s);
-    return !w.empty() && s->state == SS::CONNECTED && !same(s->nick, w) && !st(c).paused.count(s->name) && c.on("keepnick", "enabled");
-}
-static void grab(Core& c, Server* s) {
-    Pl& p = st(c);
-    long long now = c.now_ms() / 1000;
-    if (!missing(c, s) || (p.tried.count(s->name) && p.tried[s->name] + 5 > now)) return;  // at most one try every 5 s
-    p.tried[s->name] = now;
-    c.send(s, "NICK " + want_nick(c, s));
-}
-static void keep_tick(Core& c) {
-    Pl& p = st(c);
-    long long now = c.now_ms() / 1000;
-    for (auto& s : c.servers) {
-        long every = atol(c.opt("keepnick", "every").c_str());
-        if (missing(c, s.get()) && every > 0 && now >= p.next_at[s->name]) {
-            p.next_at[s->name] = now + every, p.asked[s->name] = now;
-            c.send(s.get(), "ISON " + s->nick + " " + want_nick(c, s.get()));  // you first: tells our answer from /notify's
-        }
-    }
 }
 
 // ---- seen ---------------------------------------------------------------------
@@ -389,40 +356,13 @@ static std::string push_send(Core& c, const std::string& title, const std::strin
 void Core::plug_tick() {
     if (on("autosort", "enabled")) sort_tabs();
     if (on("awaylog", "enabled")) away_tick(*this);
-    if (on("keepnick", "enabled")) keep_tick(*this);
     if (on("remind", "enabled")) remind_tick(*this);
 }
 
-void Core::plug_connect(Server* s) {
-    Pl& p = st(*this);
-    p.paused.erase(s->name), p.tried.erase(s->name), p.next_at.erase(s->name), p.asked.erase(s->name);
-}
-
-bool Core::plug_line(Server* s, const Msg& m) {
+void Core::plug_line(Server* s, const Msg& m) {
     const std::string& c = m.cmd;
-    Pl& p = st(*this);
-    long long now = now_ms() / 1000;
-    if (on("keepnick", "enabled")) {
-        auto a = p.asked.find(s->name);
-        if (c == "303" && a != p.asked.end() && a->second + 30 > now) {
-            auto on_ = split(m.last(), ' ');
-            on_.erase(std::remove(on_.begin(), on_.end(), std::string()), on_.end());
-            if (on_.empty() || !same(on_[0], s->nick)) return false;  // not ours: /notify's ISON
-            p.asked.erase(a);
-            bool taken = false;
-            for (auto& n : on_) taken |= same(n, want_nick(*this, s));
-            if (!taken) grab(*this, s);
-            return true;
-        }
-        if ((c == "433" || c == "437" || c == "438") && p.tried.count(s->name) && p.tried[s->name] + 10 > now) return true;  // what the server says to our NICK
-    }
-    if (m.prefix.find('!') == std::string::npos || hist_into) return false;  // not a server's, not a replay's
+    if (m.prefix.find('!') == std::string::npos || hist_into) return;  // not a server's, not a replay's
     bool me = same(m.nick, s->nick);
-    if (on("keepnick", "enabled") && (c == "QUIT" || c == "NICK")) {
-        if (c == "NICK" && me) {
-            if (same(m.p(0), want_nick(*this, s))) info_note(s->status, "You have your nick back: " + m.p(0)), p.tried.erase(s->name);
-        } else if (!me && same(m.nick, want_nick(*this, s))) grab(*this, s);
-    }
     if (on("pmguard", "enabled") && c == "NICK" && allowed(*this, s, m.nick)) allow(*this, s, m.p(0));
     if (on("seen", "enabled") && !hist_into) {
         auto why = [&](size_t i) { return m.p(i).empty() ? "" : " (" + short_(m.p(i)) + ")"; };
@@ -432,7 +372,6 @@ bool Core::plug_line(Server* s, const Msg& m) {
         else if (c == "QUIT" && !me) seen_put(*this, s, m.nick, "", "quitting" + why(0));
         else if (c == "NICK" && !me) seen_put(*this, s, m.nick, "", "changing nick to " + m.p(0)), seen_put(*this, s, m.p(0), "", "changing nick from " + m.nick);
     }
-    return false;
 }
 
 void Core::plug_msg(Server* s, Buffer* b, const Msg& m, const std::string& text, LK k, bool chan, bool hil) {
@@ -468,14 +407,6 @@ bool Core::plug_command(Buffer* b, const std::string& cmd, std::string args) {
     Pl& p = st(*this);
     auto err = [&](const std::string& e) { print(b, LK::ERROR, e); return true; };
     auto note = [&](const std::string& e) { print(b, LK::INFO, e); return true; };
-    if (cmd == "nick") {  // keepnick: a /nick of yours stops it on this network
-        if (s && on("keepnick", "enabled")) {
-            std::string a = args, to = word(a);
-            if (!to.empty() && !same(to, want_nick(*this, s))) p.paused.insert(s->name);
-            else p.paused.erase(s->name);
-        }
-        return false;
-    }
     if ((cmd == "msg" || cmd == "query") && s && s->state == SS::CONNECTED && on("pmguard", "enabled")) {  // you write first: they're let through
         std::string a = args, to = word(a);
         if (!to.empty() && to[0] != '-' && s->chantypes.find(to[0]) == std::string::npos && to.find(',') == std::string::npos && !serviceish(to) && !allowed(*this, s, to)) {
@@ -595,8 +526,6 @@ void Core::plug_panel(const std::string& n, Panel& pn) {
     } else if (n == "pmguard") {
         for (auto& o : p.order) pn.lines.push_back(o.substr(0, o.find('\t')) + ": " + p.held[o].nick + " (" + std::to_string(p.held[o].lines.size()) + " held)");
         for (auto& s : servers) if (auto l = allowed_list(*this, s.get()); !l.empty()) pn.lines.push_back("Let through on " + s->name + ": " + join(l, " "));
-    } else if (n == "keepnick") {
-        for (auto& s : servers) if (on("keepnick", "enabled") && missing(*this, s.get())) pn.lines.push_back(s->name + ": on " + s->nick + ", waiting for " + want_nick(*this, s.get()));
     } else if (n == "push") {
         std::string w;
         push_url(*this, "", "", w);

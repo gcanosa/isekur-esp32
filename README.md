@@ -63,7 +63,6 @@ Later, from any console: `/wifi` says where the board is, `/wifi scan` lists the
 | dropzone | `/plugin enable dropzone` | Drop a file on a webchat tab, or paste a screenshot (up to 5 MB): it goes to litterbox.catbox.moe (the link lasts `dropzone.expire`, 72h), else uguu.se, and the link shows in your tab to copy, or is said there with `dropzone.action send`. The file is on that site, for anyone with the link. |
 | autosort | `/plugin enable autosort` | Keeps the tabs in order: each network's together, its console first, then channels and chats A to Z. A tab you `/move` stays where you put it. |
 | awaylog | `/plugin enable awaylog` | Keeps your highlights and private messages while you're away or nothing is attached (`awaylog.detached`); when you're back, a summary in each network's console and a pointer in the tab you're on. `/awaylog` shows it again, `/awaylog clear` forgets it. In memory: a restart forgets it. |
-| keepnick | `/plugin enable keepnick` | Takes your nick back when it's free: while you're on another one it asks the server (ISON, the answer hidden) every `keepnick.every` seconds (30), and at once when its holder quits or renames. A `/nick` of yours stops it on that network until you reconnect. |
 | seen | `/plugin enable seen` | `/seen nick` says when and where a nick was last seen (talking, joining, leaving, quitting, renaming), up to `seen.max` nicks, until a restart. With `seen.reply` on, `!seen nick` in a channel is answered there, once every 10 seconds. |
 | remind | `/plugin enable remind` | `/remind 10m text`, `1h30m`, `2d`, `18:30`: shown in the tab you set it in and the one you're on. Saved in flash: one that came due while the board was off shows when it starts. `/remind` lists them, `/remind del n` removes one. |
 | pmguard | `/plugin enable pmguard` | Holds private messages from people you haven't let through (you're told once; a notice goes back, `pmguard.reply`). `/pmguard allow nick` opens the query with what they said. People you `/msg` or `/query` are let through, services and notices always. The nick list's menu gets Allow PMs / Remove from PM list. |
@@ -84,9 +83,13 @@ The same as iSekur's, so the board and a full iSekur talk to each other:
 
 Agree on the password some other way. Lines show a 🔒. The server only sees `+iSE2 ...`, but it still sees who talks to whom, and when. Making a key takes a few seconds on the board. The key of a channel in autojoin is kept, so a restart doesn't ask again; a private chat starts over. The terminal keeps no `/e2e` line in its history.
 
+## Your nick
+
+If your nick is in use when you connect you get `altnick` (or `nick_`), and the board takes yours back once it's free (`keep_nick`, on by default, per network too). `/ghost` has NickServ disconnect the old connection instead of waiting.
+
 ## Autojoin
 
-A channel you join is added to its network's autojoin, and leaving it (`/part`, `/close`) removes it, so a restart rejoins where you were. `/set autojoin_sync off` stops that, `/autojoin auto on|off` sets it for one network. `/autojoin` lists them, `/autojoin add|del [#channel [key]]` changes them, `/autojoin snap` writes what each network has open now (`snap here`: this network only).
+A channel you join is added to its network's autojoin, and leaving it (`/part`, `/close`) removes it, so a restart rejoins where you were. `/set autojoin_sync off` stops that (turning it on again adds the channels already open), `/autojoin auto on|off` sets it for one network. `/autojoin` lists them, `/autojoin add|del [#channel [key]]` changes them, `/autojoin snap` writes what each network has open now (`snap here`: this network only).
 
 ## The console
 
