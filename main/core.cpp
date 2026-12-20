@@ -159,6 +159,7 @@ const std::vector<Key> KEYS = {
     {"general", "web_unread_badge", "on", ONOFF, false, "Webchat", "off: no count of unread messages beside the webchat's tabs"},
     {"general", "nicklist_side", "right", "right left", false, "Console", "the console's user list: at the right of the chat, or the left"},
     {"general", "hilight_window", "on", ONOFF, false, "Chat", "a copy of every line that lights up, in the first tab (what did I miss)"},
+    {"general", "activity", "all", "all messages highlights", false, "Chat", "which lines mark a tab: all (joins, parts, modes too), messages (and notices) or highlights (your nick, hilight words, private messages); the lines still show, a kick of you always marks"},
     {"general", "rejoin_on_kick", "off", ONOFF, false, "Channels", "join a channel again right after a kick (with its autojoin key)"},
     {"general", "invite_join", "off", ONOFF, false, "Channels", "join a channel you are invited to (not from someone you ignore)"},
     {"general", "join_filter", "off", "off smart all", false, "Channels", "what a new channel tab does with joins, parts and the rest: show them, smart (only of who spoke lately), all hidden (/quiet)"},
@@ -314,6 +315,7 @@ const std::vector<Key> KEYS = {
     {"server", "rejoin_on_kick", "", ONOFF, false, "Channels", "this network's; empty: general's"},
     {"server", "invite_join", "", ONOFF, false, "Channels", "this network's; empty: general's"},
     {"server", "join_filter", "", "off smart all", false, "Channels", "this network's; empty: general's"},
+    {"server", "activity", "", "all messages highlights", false, "Chat", "this network's; empty: general's"},
     {"server", "hilight_window", "", ONOFF, false, "Chat", "this network's; empty: general's"},
     {"server", "sasl_fail_disconnect", "", ONOFF, false, "Login", "this network's; empty: general's"},
     {"server", "pre_away", "", ONOFF, false, "Login", "this network's; empty: general's"},
@@ -564,9 +566,12 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
         if (b->quiet == 'a' || it == b->nicks.end() || time(nullptr) - it->second.spoke > 300) return;  // ponytail: a quit is printed after the nick left the list, so smart hides those
     }
     if (hist_into) { hist_into->push_back(std::move(l)); return; }  // chathistory: put in place when its batch ends
-    if (b != active && !self) {
+    bool kicked = self && k == LK::PART;  // or our own /part from another tab
+    if (b != active && (!self || kicked)) {
         int a = l.hilight || (talk && b->type == BT::QUERY && !b->muted) ? 3 : talk ? 2 : 1;
         if (talk) b->unread++;
+        std::string want = sopt(b->srv, "activity");  // /set activity; unread counts as before
+        if (!kicked && ((want == "messages" && a < 2) || (want == "highlights" && !l.hilight && !(b->type == BT::QUERY && talk && k != LK::NOTICE && !b->muted)))) a = 0;
         if (a > b->activity) b->activity = a;
         b->web_dirty = true;
     }

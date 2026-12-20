@@ -1125,6 +1125,18 @@ int main(int, char** argv) {
         // join_filter: a new channel's /quiet
         c.exec(b, "/set general.join_filter smart"), feed(":me_!u@h JOIN #jf\r\n"), assert(c.find(s, "#jf")->quiet == 's' && has(c.web_buf(c.find(s, "#jf"), false), "\"q\":2"));
         c.exec(b, "/set general.join_filter bogus"), assert(b->lines.back().kind == LK::ERROR), c.exec(b, "/set general.join_filter off");
+        {  // /set activity: which lines mark a tab
+            Buffer* ac = c.find(s, "#auto");
+            c.select(c.home);
+            auto lit = [&](const std::string& l) { ac->activity = 0; feed(l + "\r\n"); return ac->activity; };
+            assert(lit(":bo!u@h JOIN #auto") == 1);
+            c.exec(b, "/set general.activity messages"), c.select(c.home);
+            assert(lit(":cy!u@h JOIN #auto") == 0 && lit(":bo!u@h PRIVMSG #auto :hi") == 2 && lit(":bo!u@h NOTICE #auto :psst") == 2);
+            c.exec(b, "/set server.ex.activity highlights"), c.select(c.home);
+            assert(lit(":bo!u@h PRIVMSG #auto :hi") == 0 && lit(":bo!u@h PRIVMSG #auto :me_: hi") == 3);
+            assert(lit(":bo!u@h KICK #auto me_ :out") == 1);
+            c.exec(b, "/set server.ex.activity \"\""), c.exec(b, "/set general.activity all"), feed(":me_!u@h JOIN #auto\r\n"), c.select(b);
+        }
         // /typing: the line types itself out (and channels go quiet while it's on)
         c.exec(b, "/typing on"), assert(c.on("general", "typing_effect") && c.find(s, "#jf")->quiet == 's' && b->quiet == 'a' && b->quiet_typing);
         feed(":carol!u@h PRIVMSG #auto :typing out a long line here\r\n");
