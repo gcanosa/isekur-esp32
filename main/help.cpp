@@ -21,7 +21,9 @@ static const std::vector<HelpInfo> HELP = {
     {"me", "Chat", "An action: shown as \"* you waves\".", "/me waves"},
     {"notice", "Chat", "A notice: it never opens a chat on the other side, and bots never answer one.", "/notice bob the build is done"},
     {"reply", "Chat", "Answers the last message in this tab, or the last one from that nick: it shows with a quote of what you answer. "
-                      "Where the server knows IRCv3 replies, other modern clients show it as an answer too.", "/reply sure\n/reply bob that was me"},
+                      "Where the server knows IRCv3 replies, other modern clients show it as an answer too. A private message that belongs "
+                      "to a channel (a bot answering your command there, IRCv3 channel-context) is shown in that channel as \"[only you]\"; "
+                      "/reply, /react and /redact on it stay private.", "/reply sure\n/reply bob that was me"},
     {"react", "Chat", "Puts an emoji on the last message here (or that nick's), where the server allows reactions; others see \"you reacted\".", "/react 👍\n/react 😂 alice"},
     {"redact", "Chat", "Deletes your last message in this tab, for everyone, where the server allows it (IRCv3 message-redaction). The SD log keeps it.", "/redact\n/redact wrong channel"},
     {"spoiler", "Chat", "Sends text black on black (mIRC color 01,01), the way most clients hide a spoiler. In the webchat a click shows it; in the console "

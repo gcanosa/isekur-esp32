@@ -769,6 +769,32 @@ int main(int, char** argv) {
         c.select(c.home), feed(":bob!u@h PRIVMSG #hist :unread\r\n"), assert(hb->activity);
         feed(":x MARKREAD #hist timestamp=" + iso_time(time(nullptr) + 5) + "\r\n"), assert(!hb->activity && !hb->unread);  // read on another client
         c.select(hb), clock += 60000, assert(c.take(s).empty());  // the server's marker is newer: nothing to send
+        {   // +draft/channel-context: shown in its channel; /reply and /react answer privately, never to it
+            feed("@msgid=w1;+draft/channel-context=#hist :carol!u@h PRIVMSG " + s->nick + " :psst\r\n");
+            assert(has(last(hb), "[only you]") && hb->lines.back().whisper == "carol" && hb->lines.back().hilight && !c.find(s, "carol"));
+            c.take(s), c.exec(hb, "/reply carol ok"), clock += 60000;
+            auto o = all(c.take(s));
+            assert(has(o, "@+draft/reply=w1;+draft/channel-context=#hist PRIVMSG carol :ok") && !has(o, "PRIVMSG #hist"));
+            assert(has(last(hb), "[only carol]") && has(last(hb), "carol: \u201cpsst\u201d"));
+            c.exec(hb, "/react X carol"), clock += 60000;
+            assert(has(all(c.take(s)), "+draft/reply=w1;+draft/channel-context=#hist TAGMSG carol"));
+            feed("@+draft/react=Y;+draft/reply=w1 :carol!u@h TAGMSG " + s->nick + "\r\n"), assert(has(last(hb), "[only you]") && has(last(hb), "carol reacted Y"));
+            feed(":carol!u@h REDACT " + s->nick + " w1\r\n"), assert(has(c.by_msgid(hb, "w1")->text, "[message deleted"));
+            feed("@+draft/channel-context=#hist :nobody!n@h PRIVMSG " + s->nick + " :not in there\r\n"), assert(!has(last(hb), "not in there"));
+            assert(c.find(s, "nobody")), c.exec(c.find(s, "nobody"), "/close"), c.take(s);
+        }
+        {   // a theme's own status line and prompt; timestamp = off
+            std::string bar;
+            for (auto& r : bar_format("[$time]{ on $chan}\\{", {{"time", "1"}, {"chan", ""}})) bar += r.first;
+            assert(bar == "[1]{" && fmt_time(0, "off").empty());
+            auto was = c.theme.formats;
+            c.theme.formats = {{"status", "XY-bar"}, {"prompt", "zz$tab>"}};
+            Tui u(c);
+            u.resize(100, 30), c.select(hb);
+            std::string fr = u.render();
+            assert(has(fr, "XY-bar") && has(fr, "zz#hist> "));
+            c.theme.formats = was;
+        }
 
         // SASL SCRAM-SHA-256, RFC 7677's example
         c.exec(c.home, "/server scram.example 6697 -tls -name sc -nick user"), c.exec(c.home, "/set server.sc.sasl_user user"), c.exec(c.home, "/set server.sc.sasl_pass pencil");

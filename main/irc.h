@@ -25,7 +25,7 @@ struct Theme {
     std::string name;
     std::map<std::string, Style> el;
     std::vector<RGB> nicks;
-    std::map<std::string, std::string> layout;
+    std::map<std::string, std::string> layout, formats;  // formats: status and prompt
     RGB self_nick = -1;  // own_nick_color: your nick in a color none of the palette has (tools/pack.py works it out, as iSekur does); -1 none
     Style get(const std::string& k, const char* other = "default") const;
     std::string lay(const std::string& k, const std::string& def) const;
@@ -49,6 +49,8 @@ extern std::string_view themes_blob;  // every theme file, each after a "%%name"
 extern std::string user_themes;       // the same, for the catalog's themes installed with /theme install (NVS "themes")
 std::vector<std::string> theme_names();
 bool load_theme(const std::string& name, Theme& out);
+// a theme's [formats] status or prompt laid out: (text, is it a value) runs; a {...} with an empty $word in it is left out
+std::vector<std::pair<std::string, bool>> bar_format(const std::string& in, const std::map<std::string, std::string>& vars);
 RGB nick_rgb(const Theme& t, const std::string& nick);
 uint32_t utf8_next(const std::string& s, size_t& i);
 bool legacy_charset_ok(const std::string& name);
@@ -77,7 +79,7 @@ std::string ign_addr(const std::string& nick, const std::string& userhost, int t
 // one setting as the Settings windows show it (the webchat's and the console's): where it is kept, its value, default, and the group it sits in
 struct SetRow { std::string sec, key, val, def, cat, head, help; bool secret = false; std::vector<std::string> choices; };
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR, HOST };  // HOST (last: the numbers are kept in files): someone's host (CHGHOST) or real name (SETNAME)
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; };  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices, 'n' /names' grid  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; std::string whisper = {}; };  // whisper: a private message shown in a channel's tab (+draft/channel-context), the other side's nick  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices, 'n' /names' grid  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
 // e2e_effect, as iSekur's: a line (de)crypts in E2E_FX_MS. Incoming: noise settles into the text, left to right with a little scatter;
 // your own: a band of noise sweeps over it. Text char i of n at now: the glyph to draw instead, or 0 to draw it as is
 constexpr long long E2E_FX_MS = 450;
@@ -376,6 +378,8 @@ struct Core {
     void e2e_load(Server* s);
     void make_key(Server* s, const std::string& pass, const std::string& salt, std::function<void(Server*, const std::string&)> then);
     bool next_e2e = false;  // print(): the line came or goes encrypted
+    std::string next_whisper;       // print(): Line::whisper
+    std::string say_to;             // say(): a private answer to a line of this tab, not the tab itself
     // bouncer.cpp
     std::vector<std::shared_ptr<BncClient>> bncs;
     int bnc_next = 1, bnc_from = 0;  // bnc_from: the client a line came from (it doesn't get it back)
@@ -474,6 +478,7 @@ struct Core {
     void typed(Buffer* b, const std::string& text);  // the input line changed: +typing
     bool tag_ok(Server* s, const char* tag) const;   // the server takes this client tag
     Line* by_msgid(Buffer* b, const std::string& id);
+    Buffer* whisper_buf(Server* s, const std::string& id, const std::string& peer);  // the channel tab showing that private message
     std::string quote_of(Buffer* b, const std::string& msgid);  // "↪ bob: what he said" before a reply
     std::string sasl_pick(Server* s);        // the mechanism to use: "" none
     void sasl_step(Server* s, const std::string& in);

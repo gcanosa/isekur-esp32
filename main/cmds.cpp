@@ -1067,7 +1067,7 @@ static std::string theme_unknown(const std::string& body) {
                    "status_bat input input_prompt set_key set_value timestamp separator nicklist nicklist_title nicklist_border nicklist_op nicklist_voice msg_self event_marker event_marker_mid nick_bracket "
                    "nick_bracket_self marker day hilight note hilight_text hilight_line join part quit notice action info event error menu menu_border menu_sel link plugin "},
         {"nicks", ""},  // any
-        {"formats", " join topic topic_set created "},
+        {"formats", " join topic topic_set created status prompt "},
         {"layout", " nicklist_width tab_bar_width nick_width font_size frame_radius frame_gap nicklist tabbar topicbar mirc_colors frame_shadow crt tab_bar_position window nick_brackets event_marker separator "
                    "timestamp font "}};
     for (auto& [sec, kv] : ini_parse(body, true)) {

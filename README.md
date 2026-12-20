@@ -129,6 +129,7 @@ Where the server offers them (Ergo, soju, Libera, InspIRCd...):
 
 - **History**: a channel gets its last lines when you join (`server.history_fetch`, 50), and private chats that had news while the board was off come back (`CHATHISTORY`)
 - **Replies and reactions**: `/reply [nick] text` answers the last message (shown as `↪ bob: "what he said"`), `/react 👍 [nick]`
+- **Private answers in a channel**: a private message tagged with a channel (IRCv3 channel-context, a bot answering your command there) shows in that channel as `[only you]`; `/reply`, `/react` and `/redact` on it stay private
 - **Typing**: "bob is typing…" in the status line and the webchat; others see yours (`general.send_typing`)
 - **Deleting**: `/redact [reason]` takes back your last message; deleted ones show as `[message deleted]` (the SD log keeps them)
 - **Read markers**: a tab you read on the board counts as read on your other clients, and the other way round

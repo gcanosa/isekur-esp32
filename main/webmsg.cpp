@@ -76,7 +76,10 @@ std::string Core::web_theme() {
         if (!theme.el.count(k)) el(k, theme.get(from));
     o += "},\"lay\":{";
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
-    o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"nicks\":[";
+    o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"fm\":{";  // [formats] status and prompt: the page lays out its own status line and prompt
+    for (const char* k : {"status", "prompt"})
+        if (auto f = theme.formats.find(k); f != theme.formats.end()) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(f->second);
+    o += "},\"nicks\":[";
     for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg, true).fg));
     RGB self = on("general", "own_nick_color") && theme.self_nick >= 0 ? theme.self_nick : theme.get("msg_self").fg;  // own_nick_color: a color no other nick has
     o += "],\"self\":" + json_str(rgb_hex(shade({self, -1, 0}, dbg, true).fg)) + ",\"themes\":[";

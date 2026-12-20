@@ -65,7 +65,7 @@ static std::string as_irc(const Buffer* b, const Line& x, const std::string& n, 
     std::string body = x.kind == LK::ACTION ? "\1ACTION " + x.text + "\1" : x.text;
     return (tags.empty() ? "" : "@" + tags + " ") + ":" + who + "!*@* " + (x.kind == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + to + " :" + body;
 }
-static bool talk_line(const Line& x) { return x.kind == LK::MSG || x.kind == LK::ACTION || x.kind == LK::NOTICE; }
+static bool talk_line(const Line& x) { return (x.kind == LK::MSG || x.kind == LK::ACTION || x.kind == LK::NOTICE) && x.whisper.empty(); }  // whisper: a client would take it for the channel's
 
 // CHATHISTORY from a client: LATEST, BEFORE, AFTER, BETWEEN, AROUND, TARGETS, from the board's own tabs
 static void history(Core& core, BncClient& c, Server* s, const Msg& m) {

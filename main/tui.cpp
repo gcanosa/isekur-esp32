@@ -187,7 +187,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
             if (k < len) cells.resize(i), cells.push_back({0x258C, st});
         }
         int tsw = (int)ts.size();
-        int tx = ts_right ? x : x + tsw + 1;
+        int tx = ts_right || !tsw ? x : x + tsw + 1;  // no time: timestamp = off
         int nx = tx;
         if (nw) tx += nw + 3;
         size_t room = std::max(8, x1 - tx - (ts_right && tsw ? tsw + 1 : 0));
@@ -555,11 +555,29 @@ std::string Tui::render() {
     auto seg = [&](const std::string& in_, Style is) {
         sx = put(sx, h - 2, w, "[", stat), sx = put(sx, h - 2, w, in_, is), sx = put(sx, h - 2, w, "] ", stat);
     };
-    seg(now, sh);
-    if (s) seg(s->nick + (s->umodes.empty() ? "" : "(+" + s->umodes + ")"), sh);
-    {
-        int ai = 0;
-        while (c.bufs[ai].get() != b) ai++;
+    int ai = 0;
+    while (c.bufs[ai].get() != b) ai++;
+    // the $words of a theme's [formats] status and prompt (the webchat's barVars in web/index.html)
+    auto bar_vars = [&]() {
+        std::string tab = buf_label(b);
+        return std::map<std::string, std::string>{{"time", now}, {"win", std::to_string(ai + 1)}, {"tab", tab},
+            {"chan", b->type == BT::CHANNEL ? tab : ""}, {"query", b->type == BT::QUERY ? tab : ""},
+            {"modes", b->modes.empty() ? "" : "+" + b->modes}, {"nick", s ? s->nick : ""},
+            {"users", b->type == BT::CHANNEL && !b->nicks.empty() ? std::to_string(b->nicks.size()) : ""},
+            {"umodes", s && !s->umodes.empty() ? "+" + s->umodes : ""}, {"net", s ? net_label(s) : ""}};
+    };
+    if (auto f = T.formats.find("status"); f != T.formats.end()) {  // the theme's own start of the bar
+        Style val = sh;
+        val.attr |= stat.attr & A_REV;
+        int keep = 0;  // [Act: ...] stays on a narrow screen: the theme's line is cut first
+        for (size_t i = 0; i < c.bufs.size(); i++)
+            if (c.bufs[i]->activity) keep += (int)std::to_string(i + 1).size() + 1;
+        int end = w - (keep ? keep + 8 : 0);  // "[Act: " "] " and the space after the line
+        for (auto& [t, is_val] : bar_format(f->second, bar_vars())) sx = put(sx, h - 2, end, t, is_val ? val : stat);
+        sx = put(sx, h - 2, w, " ", stat);
+    } else {
+        seg(now, sh);
+        if (s) seg(s->nick + (s->umodes.empty() ? "" : "(+" + s->umodes + ")"), sh);
         seg(std::to_string(ai + 1) + ":" + (s && b->type != BT::STATUS ? net_label(s) + "/" : "") + buf_label(b) + (b->modes.empty() ? "" : "(+" + b->modes + ")"), sh);
     }
     bool lag_item = false;
@@ -618,7 +636,13 @@ std::string Tui::render() {
         put(0, h - 1, w, "Send " + std::to_string(pasted.size()) + " lines to " + (b->srv ? b->name : "the console") + "? y sends them, any other key goes back to edit", over(T.get("input_prompt"), in));
         return pre + "\x1b[?25l" + flush(full);
     }
-    int px = put(0, h - 1, w, asked ? "[" + c.ask_label + "] " : "[" + buf_label(b) + "] ", over(T.get("input_prompt"), in));
+    std::string prompt = "[" + buf_label(b) + "] ";
+    if (auto f = T.formats.find("prompt"); f != T.formats.end()) {  // the theme's own, with a space after it; empty: none
+        prompt.clear();
+        for (auto& run : bar_format(f->second, bar_vars())) prompt += run.first;
+        if (!prompt.empty()) prompt += ' ';
+    }
+    int px = put(0, h - 1, w, asked ? "[" + c.ask_label + "] " : prompt, over(T.get("input_prompt"), in));
     auto width = [&](size_t a, size_t z) { int n = 0; while (a < z) n += cp_width(utf8_next(line, a)); return n; };
     size_t from = 0;
     while (!asked && from < cur && width(from, cur) >= w - px - 1) utf8_next(line, from);

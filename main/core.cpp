@@ -541,6 +541,7 @@ void Core::select(Buffer* b) {
 void Core::print(Buffer* b, LK k, const std::string& text, const std::string& nick, bool self) {
     Line l{line_ts ? line_ts : time(nullptr), k, nick, text, self};
     l.e2e = next_e2e, next_e2e = false;
+    l.whisper.swap(next_whisper);
     l.badge_kind = next_badge, next_badge = 0;
     bool talk = k == LK::MSG || k == LK::ACTION || k == LK::NOTICE;
     if (talk && !self && b->srv && !b->srv->nick.empty()) {  // our nick, as a word of its own
@@ -1070,8 +1071,21 @@ void Core::message(Server* s, const Msg& m) {
         }
     }
     std::string with = chan || self ? to : m.nick;
+    // +draft/channel-context: a private message that belongs to a channel (a bot answering a command there) is shown in
+    // it, marked, if we and they are in it. History replays and /e2e conversations stay in the query
+    Buffer* ctx = nullptr;
+    auto cc = m.tags.find("+draft/channel-context");
+    if (cc == m.tags.end()) cc = m.tags.find("+channel-context");
+    if (cc != m.tags.end() && !cc->second.empty() && s->chantypes.find(cc->second[0]) != std::string::npos && !chan && !server && !hist_into &&
+        !m.nick.empty() && (self || irc_lower(to) == irc_lower(s->nick))) {
+        Buffer* cb = find(s, cc->second);
+        // ponytail: with no_implicit_names, a sender the nick list hasn't got yet stays in the query
+        if (cb && cb->joined && (self || cb->nicks.count(irc_lower(m.nick))) && !locked && !s->e2e.count(irc_lower(with)) && m.p(1).rfind("+iSE2 ", 0) != 0)
+            ctx = cb, only = "\x02[only " + (self ? with : std::string("you")) + "]\x02 ";
+    }
     Buffer* b = server ? s->status : find(s, with);
     if (!b && !chan && !notice && !self && !hist_into && plug_hold(s, m.nick, text, k == LK::ACTION)) return;  // pmguard
+    if (ctx) b = ctx;
     if (!b && !chan && !notice && bufs.size() < MAX_BUFS && irc_lower(with) != irc_lower(s->nick)) b = open(s, BT::QUERY, with);
     if (!b) b = s->status, text = chan ? to + ": " + text : text;
     if (chan) if (auto it = b->nicks.find(irc_lower(m.nick)); it != b->nicks.end()) it->second.spoke = time(nullptr);
@@ -1081,6 +1095,7 @@ void Core::message(Server* s, const Msg& m) {
     // our own line to services, back by echo-message (the automatic IDENTIFY, /ghost): the password isn't shown
     if (std::string low = irc_lower(to); self && (low == "nickserv" || low == "chanserv") && text.find(' ') != std::string::npos) text = text.substr(0, text.find(' ')) + " \u2026";
     next_e2e = locked;
+    if (ctx) next_whisper = with, next_hilight = !self && !notice && !b->muted;  // said to you: a mention
     long long before = b->added;
     print(b, k, only + text, m.nick.empty() ? s->name : m.nick, self);
     if (b->added > before && !self) plug_msg(s, b, m, text, k, chan, b->lines.back().hilight || (b->type == BT::QUERY && k != LK::NOTICE && !b->muted));
@@ -1326,9 +1341,10 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
     if (!s || b->type == BT::STATUS) { print(b, LK::ERROR, "This isn't a chat: /join #channel or /query nick"); return; }
     if (s->state != SS::CONNECTED) { print(b, LK::ERROR, "Not connected to " + s->name + ": that wasn't sent"); return; }
     if (b->type == BT::CHANNEL && !b->joined) { print(b, LK::ERROR, "You're not on " + b->name + ": /join " + b->name); return; }
+    const std::string& to = say_to.empty() ? b->name : say_to;
     for (size_t at = 0; at < text.size();) {
-        bool enc = e2e_on(b);
-        size_t e = std::min(text.size(), at + (enc ? 250 : 400) - std::min<size_t>(b->name.size(), 64));  // sealed it grows by a third
+        bool enc = say_to.empty() && e2e_on(b);
+        size_t e = std::min(text.size(), at + (enc ? 250 : 400) - std::min<size_t>(to.size(), 64));  // sealed it grows by a third
         if (e < text.size()) {  // a long one goes in parts, cut at a space or at least between characters
             size_t sp = text.rfind(' ', e);
             if (sp != std::string::npos && sp > at + 100) e = sp + 1;
@@ -1339,16 +1355,17 @@ void Core::say(Buffer* b, const std::string& text, LK k) {
         std::string body = k == LK::ACTION ? "\1ACTION " + p + "\1" : p;
         if (enc && k != LK::NOTICE) body = e2e_out(b, body);
         if (body == "+iSE2 ") return print(b, LK::ERROR, "Couldn't encrypt that: not sent");
-        send(s, (say_tags.empty() ? "" : "@" + say_tags + " ") + (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + body);
+        send(s, (say_tags.empty() ? "" : "@" + say_tags + " ") + (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + to + " :" + body);
         s->typing_at = 0;  // said: the typing is over
         if (s->caps.count("echo-message")) {  // it comes back: shown and passed on then
-            s->echo_wait.push_back({irc_lower(b->name) + " " + body, bnc_from});
+            s->echo_wait.push_back({irc_lower(to) + " " + body, bnc_from});
             if (s->echo_wait.size() > 50) s->echo_wait.pop_front();
             continue;
         }
-        bnc_relay(s, ":" + s->nick + "!isekur@isekur " + (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + b->name + " :" + (k == LK::ACTION ? "\1ACTION " + p + "\1" : p));
+        bnc_relay(s, ":" + s->nick + "!isekur@isekur " + (k == LK::NOTICE ? "NOTICE " : "PRIVMSG ") + to + " :" + (k == LK::ACTION ? "\1ACTION " + p + "\1" : p));
         next_e2e = enc && k != LK::NOTICE;
-        print(b, k, say_prefix + p, s->nick, true);
+        next_whisper = say_to;
+        print(b, k, (say_to.empty() ? "" : "\x02[only " + say_to + "]\x02 ") + say_prefix + p, s->nick, true);
     }
 }
 

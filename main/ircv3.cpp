@@ -14,6 +14,8 @@ static std::string plain(const std::string& s) {
 }
 static std::string snippet(const std::string& text) {  // a short quote: no colors, 40 characters
     std::string p = plain(text), o;
+    if (p.rfind("[only ", 0) == 0)  // the channel-context marker isn't what was said
+        if (size_t e = p.find(' ', 6); e != std::string::npos) p.erase(0, e + 1);
     size_t i = 0, n = 0;
     while (i < p.size() && n < 40) {
         size_t a = i;
@@ -49,6 +51,12 @@ Line* Core::by_msgid(Buffer* b, const std::string& id) {
     for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it) if (it->msgid == id) return &*it;
     return nullptr;
 }
+Buffer* Core::whisper_buf(Server* s, const std::string& id, const std::string& peer) {
+    for (auto& b : bufs)
+        if (b->srv == s && b->type == BT::CHANNEL)
+            if (Line* l = by_msgid(b.get(), id); l && irc_lower(l->whisper) == irc_lower(peer)) return b.get();
+    return nullptr;
+}
 std::string Core::quote_of(Buffer* b, const std::string& msgid) {
     Line* l = by_msgid(b, msgid);
     return "\x03" "14↪ " + (l ? (l->self ? std::string("you") : l->nick) + ": " + snippet(l->text) : std::string("an earlier message")) + "\x0f ";
@@ -65,6 +73,8 @@ void Core::hist_fetch(Server* s, Buffer* b) {
 }
 // a batch is over: its lines go in by time, the ones the tab has already left out, never logged (they were, or happened while the board was away)
 static void hist_merge(Core& c, Server* s, Server::Hist&& h) {
+    // a private message already shown in its channel: not again in a query
+    h.lines.erase(std::remove_if(h.lines.begin(), h.lines.end(), [&](const Line& l) { return !l.msgid.empty() && c.whisper_buf(s, l.msgid, h.target); }), h.lines.end());
     Buffer* b = c.find(s, h.target);
     if (!b && !s->chantypes.empty() && s->chantypes.find(h.target[0]) == std::string::npos && c.bufs.size() < MAX_BUFS && !h.lines.empty())
         b = c.open(s, BT::QUERY, h.target);
@@ -177,12 +187,19 @@ bool Core::v3_line(Server* s, const Msg& m) {
         const std::string& who = m.p(1);
         if (m.p(0) != "TARGETS" || who.empty() || who[0] == '*' || s->chantypes.find(who[0]) != std::string::npos) return true;
         Buffer* b = find(s, who);
+        if (!b)  // the last thing they said us is in a channel's tab (channel-context): no empty query for it
+            for (auto& x : bufs)
+                if (x->srv == s && x->type == BT::CHANNEL)
+                    for (auto& l : x->lines)
+                        if (l.ts >= parse_server_time(m.p(2)) && irc_lower(l.whisper) == irc_lower(who)) return true;
         if (!b && bufs.size() < MAX_BUFS) b = open(s, BT::QUERY, who);
         if (b) hist_fetch(s, b);
         return true;
     }
     if (c == "TAGMSG") {
         Buffer* b = chat_of(m.p(0));
+        std::string only;  // a reaction to a private line that is shown in its channel
+        if (Buffer* cb = whisper_buf(s, tagv("reply"), self ? m.p(0) : m.nick)) b = cb, only = "\x02[only " + (self ? m.p(0) : std::string("you")) + "]\x02 ";
         if (!b) return true;
         if (auto ty = m.tags.find("+typing"); ty != m.tags.end() && !self && !hist_into) {
             if (ty->second == "active") b->typing[irc_lower(m.nick)] = now_ms() + 6000;
@@ -193,13 +210,15 @@ bool Core::v3_line(Server* s, const Msg& m) {
             Line* t = by_msgid(b, tagv("reply"));
             std::string to = !t ? "" : " to " + (t->self ? std::string("your") : t->nick + "'s") + " message " + snippet(t->text);
             if (r.size() > 64) r.resize(64);
-            print(b, LK::INFO, (self ? std::string("You") : m.nick) + " reacted " + r + to, m.nick, self);
+            print(b, LK::INFO, only + (self ? std::string("You") : m.nick) + " reacted " + r + to, m.nick, self);
         }
         return true;
     }
     if (c == "REDACT") {  // draft/message-redaction: REDACT target msgid [:reason]
         Buffer* b = chat_of(m.p(0));
         Line* l = by_msgid(b, m.p(1));
+        if (!l)  // a private one shown in a channel's tab
+            if ((b = whisper_buf(s, m.p(1), self ? m.p(0) : m.nick))) l = by_msgid(b, m.p(1));
         if (!l) return true;
         bool own = irc_lower(l->nick) == irc_lower(m.nick);
         // the log keeps the message as it was said: a deleted message can't hide abuse from the one who logs it
@@ -350,17 +369,16 @@ bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
     // the message it's about: the last one here, or the last by that nick
     auto pick = [&](const std::string& nick, bool mine) -> Line* {
         for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it)
-            if (talk(*it) && !it->msgid.empty() && (mine ? it->self : !it->self && (nick.empty() || irc_lower(it->nick) == irc_lower(nick)))) return &*it;
+            if (talk(*it) && (!it->msgid.empty() || (!mine && !it->whisper.empty())) && (mine ? it->self : !it->self && (nick.empty() || irc_lower(it->nick) == irc_lower(nick)))) return &*it;
         return nullptr;
     };
     if (cmd == "redact") {
         if (!s->caps.count("draft/message-redaction")) return err(s->name + " doesn't let messages be deleted");
         Line* l = pick("", true);
         if (!l) return err("No message of yours to delete here (it needs a msgid: echo-message)");
-        send(s, "REDACT " + b->name + " " + l->msgid + (trim(args).empty() ? "" : " :" + trim(args)));
+        send(s, "REDACT " + (l->whisper.empty() ? b->name : l->whisper) + " " + l->msgid + (trim(args).empty() ? "" : " :" + trim(args)));
         return true;
     }
-    if (!tag_ok(s, cmd == "reply" ? "draft/reply" : "draft/react")) return err(s->name + " doesn't take " + (cmd == "reply" ? "replies" : "reactions"));
     std::string first = word(args), nick;
     if (cmd == "reply") {
         if (!first.empty() && b->nicks.count(irc_lower(first)) && !trim(args).empty()) nick = first;
@@ -372,15 +390,21 @@ bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
     }
     Line* l = pick(nick, false);
     if (!l) return err(nick.empty() ? "Nothing here to answer (only messages with an id: the server gives them)" : "No message from " + nick + " here");
-    std::string id = l->msgid;
+    std::string id = l->msgid, peer = l->whisper;  // peer: a private line, answered privately, never in the channel
+    bool tagged = !id.empty() && tag_ok(s, cmd == "reply" ? "draft/reply" : "draft/react");
+    if (!tagged && (cmd == "react" || peer.empty())) return err(s->name + " doesn't take " + (cmd == "reply" ? "replies" : "reactions"));
+    if (!peer.empty() && s->e2e.count(irc_lower(peer))) return err("You have an /e2e session with " + peer + ": answer in its query (/query " + peer + ")");
+    std::string ctx = !peer.empty() && tag_ok(s, "draft/channel-context") ? "+draft/channel-context=" + escape_tag(b->name) : "";
     if (cmd == "react") {
-        send(s, "@+draft/react=" + escape_tag(first) + ";+draft/reply=" + escape_tag(id) + " TAGMSG " + b->name);
-        if (!s->caps.count("echo-message")) print(b, LK::INFO, "You reacted " + first + " to " + (l->nick) + "'s message " + snippet(l->text), s->nick, true);
+        send(s, "@+draft/react=" + escape_tag(first) + ";+draft/reply=" + escape_tag(id) + (ctx.empty() ? "" : ";" + ctx) + " TAGMSG " + (peer.empty() ? b->name : peer));
+        if (!s->caps.count("echo-message")) print(b, LK::INFO, (peer.empty() ? "" : "\x02[only " + peer + "]\x02 ") + "You reacted " + first + " to " + (l->nick) + "'s message " + snippet(l->text), s->nick, true);
         return true;
     }
-    say_tags = "+draft/reply=" + escape_tag(id), say_prefix = quote_of(b, id);
+    if (tagged) say_tags = "+draft/reply=" + escape_tag(id), say_prefix = quote_of(b, id);
+    if (!ctx.empty()) say_tags += (say_tags.empty() ? "" : ";") + ctx;
+    say_to = peer;
     say(b, args, LK::MSG);
-    say_tags.clear(), say_prefix.clear();
+    say_tags.clear(), say_prefix.clear(), say_to.clear();
     return true;
 }
 

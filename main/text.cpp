@@ -144,12 +144,41 @@ bool load_theme(const std::string& name, Theme& out) {
         for (auto& [k, v] : ini["colors"]) t.el[k] = parse_style(v);
         std::string pal = ini["nicks"]["palette"];
         for (std::string c = word(pal); !c.empty(); c = word(pal)) t.nicks.push_back(parse_color(c));
-        t.layout = ini["layout"];
+        t.layout = ini["layout"], t.formats = ini["formats"];
         t.self_nick = parse_color(t.lay("self_nick", ""));  // tools/pack.py's
         mirc_colors = t.lay("mirc_colors", "on") != "off";
         out = t, ok = true;
     });
     return ok;
+}
+std::vector<std::pair<std::string, bool>> bar_format(const std::string& in, const std::map<std::string, std::string>& vars) {
+    struct Group { std::vector<std::pair<std::string, bool>> runs; bool drop = false; };
+    std::vector<Group> open(1);
+    auto lit = [&](char ch) {
+        auto& r = open.back().runs;
+        if (r.empty() || r.back().second) r.push_back({"", false});
+        r.back().first += ch;
+    };
+    auto close = [&](bool keep) {
+        Group g = std::move(open.back());
+        open.pop_back();
+        if (keep) open.back().runs.insert(open.back().runs.end(), g.runs.begin(), g.runs.end());
+    };
+    for (size_t i = 0; i < in.size();) {
+        size_t e = i + 1;
+        if (in[i] == '\\' && e < in.size() && (in[e] == '{' || in[e] == '}')) { lit(in[e]), i += 2; continue; }  // \{ : a brace to show
+        while (in[i] == '$' && e < in.size() && isalpha((unsigned char)in[e])) e++;
+        auto v = in[i] == '$' ? vars.find(in.substr(i + 1, e - i - 1)) : vars.end();
+        if (v != vars.end()) {
+            if (v->second.empty()) open.back().drop = true;
+            else open.back().runs.push_back({v->second, true});
+            i = e;
+        } else if (in[i] == '{') open.push_back({}), i++;
+        else if (in[i] == '}' && open.size() > 1) close(!open.back().drop), i++;
+        else lit(in[i++]);
+    }
+    while (open.size() > 1) close(true);  // never closed: what it holds stays
+    return open[0].runs;
 }
 RGB nick_rgb(const Theme& t, const std::string& nick) {
     if (t.nicks.empty()) return -1;
@@ -426,6 +455,7 @@ std::string b64(const std::string& s) {
     return o;
 }
 std::string fmt_time(time_t t, const std::string& fmt) {
+    if (fmt == "off") return "";  // timestamp = off: no time on the lines
     char buf[64];
     tm lt;
     localtime_r(&t, &lt);
