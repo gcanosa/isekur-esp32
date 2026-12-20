@@ -12,4 +12,5 @@ add_custom_command(OUTPUT "${gen}/index.html.gz" "${gen}/themes.txt"
                    DEPENDS ../tools/pack.py ../web/index.html irc.h ${themes} VERBATIM)
 add_custom_target(isekur_assets DEPENDS "${gen}/index.html.gz" "${gen}/themes.txt")
 add_dependencies(${COMPONENT_LIB} isekur_assets)
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")  # main.cpp: the last crash, shown after the restart
 set_source_files_properties(e2e.cpp PROPERTIES COMPILE_OPTIONS "-O2")  # scrypt: seconds of hashing, speed over size

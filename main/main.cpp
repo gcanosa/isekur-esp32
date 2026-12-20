@@ -25,6 +25,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include "esp_app_desc.h"
+#include "esp_cpu_utils.h"
+#include "esp_debug_helpers.h"
+#include "esp_private/panic_internal.h"
+#include "xtensa_context.h"
 #include "nvs_flash.h"
 #include "psa/crypto.h"
 #if CONFIG_ETH_USE_OPENETH
@@ -42,6 +47,39 @@ static std::atomic<long long> wifi_retry{0};
 static std::atomic<bool> sta_up{false}, ap_on{false};
 static std::atomic<long long> sta_down_at{1}, sta_up_at{0};
 static esp_netif_t* ap_netif;
+
+// ---- the last crash ----------------------------------------------------------------
+// kept in RTC memory, which a restart leaves alone (a power cut doesn't), so it can be read without the serial cable
+struct Crash { uint32_t magic, n, bt[24]; char task[16], why[160]; };
+static RTC_NOINIT_ATTR Crash crash;
+static const uint32_t CRASHED = 0x15ec0de1;
+extern "C" void __real_esp_panic_handler(panic_info_t*);
+extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t* i) {
+    const char* why = g_panic_abort && g_panic_abort_details ? g_panic_abort_details : i->reason ? i->reason : i->description;
+    strlcpy(crash.why, why ? why : "?", sizeof crash.why);
+    strlcpy(crash.task, pcTaskGetName(xTaskGetCurrentTaskHandleForCore(i->core)), sizeof crash.task);
+    crash.n = 0;
+    if (auto f = (const XtExcFrame*)i->frame) {
+        esp_backtrace_frame_t at = {(uint32_t)f->pc, (uint32_t)f->a1, (uint32_t)f->a0, i->frame};
+        do crash.bt[crash.n++] = esp_cpu_process_stack_pc(at.pc);
+        while (crash.n < 24 && at.next_pc && esp_backtrace_get_next_frame(&at));
+    }
+    crash.magic = CRASHED;
+    __real_esp_panic_handler(i);
+}
+static void crash_report() {
+    esp_reset_reason_t r = esp_reset_reason();
+    if (r == ESP_RST_POWERON || r == ESP_RST_SW) { crash.magic = 0; return; }  // switched on, or a restart asked for
+    const char* how = r == ESP_RST_PANIC ? "a crash" : r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT ? "a watchdog" : r == ESP_RST_BROWNOUT ? "the power dipped" : nullptr;
+    if (!how) return;
+    std::string s = std::string("The board restarted by itself: ") + how;
+    if (crash.magic == CRASHED) {
+        s += std::string(". Task ") + crash.task + ": " + crash.why + ". Backtrace (" + std::string(esp_app_get_elf_sha256_str()).substr(0, 8) + "):";
+        for (uint32_t i = 0; i < crash.n && i < 24; i++) { char x[12]; snprintf(x, sizeof x, " %08lx", (unsigned long)crash.bt[i]); s += x; }
+    }
+    ESP_LOGE(TAG, "%s", s.c_str());
+    core.print(core.home, LK::ERROR, s);
+}
 
 // ---- NVS -------------------------------------------------------------------------
 std::string kept(const char* key) {
@@ -637,6 +675,7 @@ extern "C" void app_main() {
         user_themes = kept("themes");  // before init(): the theme set may be one of them
         core.init(ini_parse(kept("conf"), false));
         setenv("TZ", tz_rule(core.opt("general", "timezone")).c_str(), 1), tzset();
+        crash_report();
     }
     console();
     sd_start();
