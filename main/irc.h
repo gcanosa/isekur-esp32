@@ -177,6 +177,9 @@ struct Server {
     std::map<std::string, Hist> hist;        // open chathistory batches, by id
     struct Multi { Msg open; std::string cmd = "PRIVMSG"; std::vector<std::string> lines; };
     std::map<std::string, Multi> multi;      // draft/multiline batches being received, by id
+    // netsplit / netjoin batches: their QUITs / JOINs per tab (the first 20 nicks and a count), one line each at the end
+    struct Split { bool join; std::string a, b; std::map<std::string, std::pair<std::vector<std::string>, int>> who; };
+    std::map<std::string, Split> splits;
     int label_buf = 0, label_next = 1;       // labeled-response: a typed command is running for that tab: its lines get labels
     unsigned long wrote = 0;  // lines sent that say or do something, not what the client asks by itself
     bool names_off() const { return caps.count("no-implicit-names") || caps.count("draft/no-implicit-names"); }  // no NAMES after a JOIN

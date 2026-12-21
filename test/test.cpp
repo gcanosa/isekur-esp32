@@ -1484,6 +1484,27 @@ int main(int, char** argv) {
         for (const char* k : {"send_typing", "tab_bar_position", "colors", "cursor", "bell_notifications", "paste_confirm", "complete_suffix", "statusbar"}) c.exec(c.home, std::string("/set ") + k + " \"\"");
     }
 
+    // netsplit / netjoin batches: one line per tab, the nick list still follows each QUIT and JOIN
+    {
+        feed(":s1!u@h JOIN #auto\r\n:s2!u@h JOIN #auto\r\n");
+        feed(":x BATCH +ns netsplit hub.test leaf.test\r\n@batch=ns :s1!u@h QUIT :hub.test leaf.test\r\n@batch=ns :s2!u@h QUIT :hub.test leaf.test\r\n");
+        assert(b->lines.back().text == "s2 (u@h) has joined #auto" && !b->nicks.count("s1"));  // nothing yet
+        feed(":x BATCH -ns\r\n");
+        assert(b->lines.back().text == "Netsplit hub.test <-> leaf.test: s1, s2 quit");
+        feed(":x BATCH +nj netjoin hub.test leaf.test\r\n@batch=nj :s1!u@h JOIN #auto\r\n@batch=nj :s2!u@h JOIN #auto\r\n:x BATCH -nj\r\n");
+        assert(b->nicks.count("s2") && b->lines.back().text == "Netsplit over hub.test <-> leaf.test: s1, s2 joined" && s->splits.empty());
+        feed(":s1!u@h PART #auto\r\n:s2!u@h PART #auto\r\n");
+        // SASL 3.2, sasl_mech auto: SCRAM where offered, else PLAIN; the board's certificate when only EXTERNAL fits
+        std::string keep = s->cap_vals["sasl"];
+        s->cap_vals["sasl"] = "PLAIN,SCRAM-SHA-256", assert(c.sasl_pick(s) == "SCRAM-SHA-256");
+        s->cap_vals["sasl"] = "PLAIN", assert(c.sasl_pick(s) == "PLAIN");
+        c.exec(c.home, "/set server.ex.tls_cert on");
+        s->cap_vals["sasl"] = "EXTERNAL", assert(c.sasl_pick(s) == "EXTERNAL");
+        s->cap_vals["sasl"] = "EXTERNAL,PLAIN", assert(c.sasl_pick(s) == "PLAIN");
+        c.exec(c.home, "/set server.ex.tls_cert off");
+        s->cap_vals["sasl"] = keep;
+    }
+
     // accounts and hosts: extended-join, account-notify, account-tag, chghost, userhost-in-names, WHOX, invite-notify; cap-notify
     {
         feed(":x CAP me_ NEW :account-notify away-notify foo\r\n"), assert((clock += 60000, all(c.take(s))) == "CAP REQ :account-notify away-notify\r\n");

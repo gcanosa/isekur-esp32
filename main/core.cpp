@@ -302,7 +302,7 @@ const std::vector<Key> KEYS = {
     {"server", "encoding", "", nullptr, false, "Connection", "a legacy charset (iso-8859-1, iso-8859-2, iso-8859-9, iso-8859-15, windows-1250, windows-1251, windows-1252, koi8-r); empty: UTF-8"},
     {"server", "no_implicit_names", "off", ONOFF, false, "Chat", "join channels without their member list (IRCv3 no-implicit-names): it loads when you open the tab or /names; reconnect to apply"},
     {"server", "history_fetch", "50", nullptr, false, "Chat", "lines of chathistory a tab gets at join (0: none), where the server keeps them"},
-    {"server", "sasl_mech", "auto", "auto plain scram external", false, "Login", "auto: SCRAM-SHA-256 where offered, else PLAIN; external: the board's client certificate"},
+    {"server", "sasl_mech", "auto", "auto plain scram external", false, "Login", "auto: SCRAM-SHA-256 where offered, else PLAIN, or the certificate (tls_cert on) where only EXTERNAL is; external: the board's client certificate"},
     {"server", "tls_cert", "off", "on off", false, "Login", "show the board's client certificate (CertFP, SASL EXTERNAL); /certfp"},
     {"server", "bouncer_of", "", nullptr, false, "Connection", "soju: the network this one came from"},
     {"server", "bouncer_netid", "", nullptr, false, "Connection", "soju: its network id"},
@@ -681,7 +681,7 @@ void Core::connected(Server* s) {
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
     s->join_hold = 0, s->utf8only = false;
     s->cap_wait = 0, s->cap_vals.clear(), s->statusmsg.clear(), s->monitor = s->whox = s->listing = false, s->tagdeny.clear(), s->botflag.clear(), s->hist_max = 0;
-    s->multi.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear();  // what the last connection was waiting for
+    s->multi.clear(), s->splits.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear();  // what the last connection was waiting for
     if (on(sec, "cap")) send(s, "CAP LS 302");
     if (!pass.empty()) send(s, "PASS :" + pass);
     send(s, "NICK " + s->nick);
@@ -794,6 +794,16 @@ void Core::line(Server* s, const Msg& m) {
     if (v3_line(s, m)) return;
     // /ignore -j: their joins, parts, quits and nick changes aren't shown (the nick list still follows)
     bool hidej = (c == "JOIN" || c == "PART" || c == "QUIT" || c == "NICK") && !me && ignore_types(s, m.prefix).find('j') != std::string::npos;
+    // in a netsplit / netjoin batch: gathered for its one line per tab (v3_line prints it at the batch's end)
+    Server::Split* in_split = nullptr;
+    if (auto bt = m.tags.find("batch"); bt != m.tags.end() && (c == "JOIN" || c == "QUIT"))
+        if (auto f = s->splits.find(bt->second); f != s->splits.end() && f->second.join == (c == "JOIN")) in_split = &f->second;
+    auto gather = [&](Buffer* b) {
+        if (hidej) return;
+        auto& w = in_split->who[b->name];
+        if (w.first.size() < 20) w.first.push_back(m.nick);
+        w.second++;
+    };
     if (c == "PING") send(s, "PONG :" + m.last());
     else if (c == "PONG") { if (s->ping_at) s->lag_ms = (int)(now_ms() - s->ping_at), s->ping_at = 0; }
     else if (c == "CAP") {
@@ -866,7 +876,8 @@ void Core::line(Server* s, const Msg& m) {
             hist_fetch(s, b);
         } else if (b) {
             std::string acct = s->caps.count("extended-join") && m.p(1) != "*" && !m.p(1).empty() ? " [" + m.p(1) + "]" : "";  // JOIN #chan account :real name
-            if (!hidej) print(b, LK::JOIN, m.nick + host + acct + " has joined " + b->name, m.nick);
+            if (in_split) gather(b);
+            else if (!hidej) print(b, LK::JOIN, m.nick + host + acct + " has joined " + b->name, m.nick);
             if (s->caps.count("account-notify") && !s->caps.count("extended-join") && s->whox && b->nicks.size() <= 500)  // ask for their account (778 below)
                 send(s, "WHO " + m.nick + " %tuhnfar,778"), s->who_auto.insert(irc_lower(m.nick));
         }
@@ -908,7 +919,8 @@ void Core::line(Server* s, const Msg& m) {
             if (b->srv != s) continue;
             auto it = b->nicks.find(irc_lower(m.nick));
             bool pm = b->type == BT::QUERY && irc_lower(b->name) == irc_lower(m.nick);
-            if ((it != b->nicks.end() || pm) && !hidej) print(b, nick ? LK::NICK : LK::QUIT, m.nick + (nick ? " is now known as " + to : host + " has quit" + because(0)), m.nick, me);
+            if ((it != b->nicks.end() || pm) && in_split) gather(b);
+            else if ((it != b->nicks.end() || pm) && !hidej) print(b, nick ? LK::NICK : LK::QUIT, m.nick + (nick ? " is now known as " + to : host + " has quit" + because(0)), m.nick, me);
             if (it != b->nicks.end()) {
                 Nick e = it->second;
                 b->nicks.erase(it), e.nick = to, nick_changed(b, m.nick);

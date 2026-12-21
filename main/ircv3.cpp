@@ -127,7 +127,20 @@ bool Core::v3_line(Server* s, const Msg& m) {
             if (s->hist.size() < 8) s->hist[id] = {m.p(2), {}};
         } else if (ref[0] == '+' && m.p(1) == "draft/multiline" && m.params.size() > 2) {
             if (s->multi.size() < 4) s->multi[id] = Server::Multi{m, "PRIVMSG", {}};
+        } else if (ref[0] == '+' && (m.p(1) == "netsplit" || m.p(1) == "netjoin")) {
+            if (s->splits.size() < 4) s->splits[id] = Server::Split{m.p(1) == "netjoin", m.p(2), m.p(3), {}};
         } else if (ref[0] == '-') {
+            if (auto sp = s->splits.find(id); sp != s->splits.end()) {  // "Netsplit a <-> b: x, y quit", "Netsplit over a <-> b: x, y joined"
+                const Server::Split& x = sp->second;
+                for (auto& [name, w] : x.who)
+                    if (Buffer* b = find(s, name)) {
+                        std::string list;
+                        for (auto& n : w.first) list += (list.empty() ? "" : ", ") + n;
+                        if (w.second > (int)w.first.size()) list += " and " + std::to_string(w.second - (int)w.first.size()) + " more";
+                        print(b, x.join ? LK::JOIN : LK::QUIT, (x.join ? "Netsplit over " : "Netsplit ") + x.a + " <-> " + x.b + ": " + list + (x.join ? " joined" : " quit"));
+                    }
+                s->splits.erase(sp);
+            }
             if (auto h = s->hist.find(id); h != s->hist.end()) {
                 Server::Hist x = std::move(h->second);
                 s->hist.erase(h), hist_into = nullptr;  // a batch that ends inside itself: its lines are gone
@@ -306,6 +319,8 @@ std::string Core::sasl_pick(Server* s) {
     bool pass = !opt(sec, "sasl_pass").empty();
     auto has = [&](const char* m) { return offered.empty() ? strcmp(m, "PLAIN") == 0 : ("," + offered + ",").find(std::string(",") + m + ",") != std::string::npos; };
     if (want == "external") return on(sec, "tls_cert") ? "EXTERNAL" : "";
+    // auto, the server lists only EXTERNAL of what we can do (or no password): the board's certificate (SASL 3.2)
+    if (want == "auto" && on(sec, "tls_cert") && has("EXTERNAL") && (!pass || (!offered.empty() && !has("PLAIN") && !has("SCRAM-SHA-256")))) return "EXTERNAL";
     if (!pass) return "";
     if (want == "plain") return "PLAIN";
     if (want == "scram") return "SCRAM-SHA-256";
