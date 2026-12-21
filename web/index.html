@@ -690,7 +690,7 @@ video.md { width: min(320px, 100%); max-height: 260px; } video.lg { width: min(4
 .em-card.lg { max-width: min(760px, 100%); }
 .l.chrow:hover { background: rgba(127, 127, 127, .12); cursor: pointer; }
 .l.hl .nk { background: var(--hilight-bg, var(--hl-bg)); color: var(--hilight-fg, #fff); border-radius: 4px 0 0 4px; }
-.l.hl { background: var(--hilight_line-bg, #ff00aa10); }
+.l.hl { background: var(--hilight_line-bg, #ff00aa10); box-shadow: inset 5px 0 var(--hilight_bar-fg, transparent); }
 .l.hl .tx { color: var(--hilight_text-fg, inherit); background: var(--hilight_text-bg, transparent); }  /* like the terminal's hilight_text */
 #msgs .older { color: var(--muted); text-align: center; font-size: calc(12px * var(--z, 1)); padding: 4px; }
 .quiet:not(.evq) .l.noise, .smart .l.noise.idle { display: none; }  /* /quiet: joins, parts, quits, nick and host changes and mode changes; smart: of people who haven't spoken lately */
@@ -717,6 +717,8 @@ video.md { width: min(320px, 100%); max-height: 260px; } video.lg { width: min(4
 .k-join, .k-join .nk { color: var(--join-fg, var(--join)); }
 .k-part, .k-part .nk { color: var(--part-fg, var(--part)); }
 .k-quit, .k-quit .nk { color: var(--quit-fg, var(--part-fg, var(--part))); }
+.k-join .tx { color: var(--join_text-fg, inherit); } .k-part .tx, .k-quit .tx { color: var(--part_text-fg, inherit); }  /* the arrow keeps join's, part's and quit's */
+.l.mine:not(.hl) .tx { color: var(--self_text-fg, inherit); }
 .k-info .tx, .k-nick .tx, .k-mode .tx, .k-topic .tx, .k-host .tx, .k-info .nk, .k-nick .nk, .k-mode .nk, .k-topic .nk, .k-host .nk { color: var(--info-fg, var(--info)); }
 .k-nick .tx, .k-mode .tx, .k-topic .tx, .k-host .tx, .k-nick .nk, .k-mode .nk, .k-topic .nk, .k-host .nk { color: var(--event-fg, var(--info-fg, var(--info))); }
 .k-error .tx, .k-error .nk { color: var(--error-fg, var(--err)); }
@@ -737,6 +739,7 @@ a.chan { cursor: context-menu; text-decoration: underline; }
 :is(#nicks, #nicks2) .hd input { flex: 1; min-width: 0; padding: 1px 5px; border-color: var(--menu_border-fg, var(--line)); background: var(--input-bg, var(--bg)); color: var(--input-fg, var(--fg)); outline: none; }
 :is(#nicks, #nicks2) .hd::after { content: ""; flex: none; width: 12px; height: 12px; background: var(--muted); opacity: .75; }
 :is(#nicks, #nicks2) .hd.on::after { background: var(--accent); opacity: 1; }
+:is(#nicks, #nicks2) .grp { color: var(--nicklist_title-fg, var(--muted)); font-size: .85em; padding: 2px 12px; } :is(#nicks, #nicks2) .u + .grp { margin-top: 10px; }  /* [layout] nicklist_groups */
 :is(#nicks, #nicks2) div.u.pick { background: color-mix(in srgb, var(--fg) 9%, transparent); }
 :is(#nicks, #nicks2) div.u { user-select: none; padding: 1px 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 :is(#nicks, #nicks2) .op { color: var(--nicklist_op-fg, #ff9e64); }
@@ -831,6 +834,7 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
 #sugg.chips div.on { border-color: var(--accent); }
 #sugg.chips .n .t { margin-left: 6px; border: none; padding: 0; }
 #prompt { color: var(--input_prompt-fg, var(--accent)); align-self: center; white-space: nowrap; }
+#prompt:empty { display: none; }  /* /set input_prompt off: no gap in its place */
 #line { flex: 1; min-width: 0; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--input-fg, var(--fg)); }
 @media (pointer: coarse) { input, select, textarea { font-size: max(16px, 1em) !important; } }
 #line:focus { outline: none; border-color: var(--accent); }
@@ -1455,7 +1459,7 @@ function lineEl(b, l) {
       const [a, z] = br.map(c => { const s = document.createElement("span"); s.className = "br"; s.textContent = c; return s; });
       nk.prepend(a); nk.append(z);
     }
-    if (l.s) nk.className += " self", theme.self && (nk.style.color = theme.self);  // own_nick_color: none of the others' colors
+    if (l.s) d.classList.add("mine"), nk.className += " self", theme.self && (nk.style.color = theme.self);  // own_nick_color: none of the others' colors
     else if (!l.h) nk.style.color = l.c ? tintLine(l.c) : nickColor(l.n);
     mirc(tx, l.x); tx.src_ = l.x;
   } else if (l.k === "action") { nk.textContent = "*"; mirc(tx, tx.src_ = l.n + " " + l.x); }
@@ -1704,7 +1708,7 @@ function renderSide() {
     const t = document.createElement("div");
     t.className = "tab" + (id === active ? " active" : id === split ? " split" : "") + (act ? " a" + act : "") +
       (b.home ? " home" : srvRow ? " server srv" : "") +
-      (b.srv && !b.home && !srvRow ? " child" : "") +
+      (b.type !== "status" ? " child" : "") +
       ((b.type === "channel" && !b.joined) || b.state !== "connected" ? " off" : "");
     t.dataset.id = id, t.dataset.net = b.net;
     const n = document.createElement("span"); n.className = "n"; n.textContent = i + 1;
@@ -1757,7 +1761,7 @@ function renderTopic() {
   else if (b.name === "*channels") t.textContent = "Channel list: type a word to filter by name or topic, Esc clears · /list again refreshes it · /join #channel";
   else if (b.name === "*guide") t.textContent = "First steps guide: ← → or Prev / Next turn the pages · /guide N jumps · q or Esc closes";
   else if (b.name === "*about") t.textContent = "About iSekur";
-  else if (b.type === "query") t.textContent = "Query with " + b.name;
+  else if (b.type === "query") t.textContent = b.home ? b.topic : "Query with " + b.name;  // home: a plugin's own tab
   else if (b.home) t.textContent = "iSekur - multi-server IRC with a built-in webchat";
   else t.textContent = b.srv + " - " + b.state;
   t.title = t.textContent;
@@ -1869,6 +1873,7 @@ function nickHead(el, id) {
   hd.pick = 0, hd.append(btn, q);
   return hd;
 }
+const GROUPS = {"": "Users", "~": "Owners", "&": "Admins", "@": "Operators", "%": "Half-operators", "+": "Voiced"};
 function renderNicks(el = $("#nicks"), id = active) {  // #nicks2: the other /split pane's
   const b = bufs.get(id);
   el.style.display = b && b.type === "channel" ? "" : "none";
@@ -1883,7 +1888,10 @@ function renderNicks(el = $("#nicks"), id = active) {  // #nicks2: the other /sp
   const words = hd.lastChild.value.toLowerCase().split(/\s+/).filter(Boolean);  // each in "@nick": "@" alone lists the ops
   hd.shown = words.length ? list.filter(([p, n]) => words.every(w => (p + n).toLowerCase().includes(w))) : list;
   hd.pick = Math.min(hd.pick, Math.max(0, hd.shown.length - 1));
+  const groups = (theme.lay || {}).nicklist_groups === "on" && !words.length;  // a heading over each rank, as the terminal's
+  let rk = null;
   for (const [p, n, away, bot, acct, real] of hd.shown) {
+    if (groups && (p ? p[0] : "") !== rk) rk = p ? p[0] : "", el.append(Object.assign(document.createElement("div"), {className: "grp", textContent: GROUPS[rk] || rk}));
     const d = document.createElement("div");
     d.className = "u" + (p ? (p[0] === "+" ? " voice" : " op") : "") + (away ? " away" : "") + (bot ? " bot" : "") + ((nickSel[id] || []).includes(n) ? " sel" : "") + (words.length && n === hd.shown[hd.pick][1] ? " pick" : "");
     d.dataset.nick = n, d.dataset.buf = id;
@@ -2362,6 +2370,8 @@ function onMsg(ev) {
     dayMark(frag, b.lines[m.lines.length]);  // between them and the ones shown
     box.prepend(frag); box.scrollTop += box.scrollHeight - h;  // what you were reading stays put
     moreLines();  // still too few to scroll (a run of hidden joins)
+  } else if (m.t === "alert") {  // the line that opened a tab: it came with the tab's lines
+    const b = bufs.get(m.buf); if (b) alertFor(b, m.buf, m.line);
   } else if (m.t === "line") {
     const b = bufs.get(m.buf); if (!b) return;
     b.lines.push(m.line); b.unread = m.u;
@@ -4292,7 +4302,7 @@ function applyAsk() {
   if (line.autocomplete !== ac) line.autocomplete = ac;
   if (line.placeholder !== ph) line.placeholder = ph;
   const own = theme && theme.fm && theme.fm.prompt;  // a password being asked for keeps its [label]
-  $("#prompt").textContent = !b ? "" : a ? "[" + a.label + "]" : own === undefined ? "[" + label(b) + "]" : barFormat(own, barVars(b)).map(r => r[0]).join("");
+  $("#prompt").textContent = !b ? "" : a ? "[" + a.label + "]" : theme && theme.ip === 0 ? "" : own === undefined ? "[" + label(b) + "]" : barFormat(own, barVars(b)).map(r => r[0]).join("");
   renderSugg();
   syncAsk();
 }
@@ -5202,8 +5212,8 @@ const canNotify = () => notifyOn && "Notification" in window && Notification.per
 const PX_BELL = '<svg class="px" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><defs><linearGradient id="w2b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff6a8"/><stop offset="1" stop-color="#c88a00"/></linearGradient></defs><path d="M8 1.6c-2.6 0-4 2-4 4.6v3L2.4 11.6v1h11.2v-1L12 9.2v-3c0-2.6-1.4-4.6-4-4.6z" fill="url(#w2b)" stroke="#7a5600" stroke-width=".9" stroke-linejoin="round"/><path d="M6.4 13.2a1.6 1.6 0 0 0 3.2 0z" fill="#7a5600"/></svg>', PX_BELLOFF = '<svg class="px" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><defs><linearGradient id="w2b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff6a8"/><stop offset="1" stop-color="#c88a00"/></linearGradient></defs><path d="M8 1.6c-2.6 0-4 2-4 4.6v3L2.4 11.6v1h11.2v-1L12 9.2v-3c0-2.6-1.4-4.6-4-4.6z" fill="url(#w2b)" stroke="#7a5600" stroke-width=".9" stroke-linejoin="round"/><path d="M6.4 13.2a1.6 1.6 0 0 0 3.2 0z" fill="#7a5600"/><path d="M2 2l12 12" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><path d="M2 2l12 12" stroke="#d80c0c" stroke-width="1.8" stroke-linecap="round"/></svg>';
 function bell() { $("#bell").innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0' + (canNotify() ? "" : "M2 2l20 20") + '"/></svg>' + (canNotify() ? PX_BELL : PX_BELLOFF); $("#bell").title = canNotify() ? "Notifications on" : "Notifications off"; }
 function alertFor(b, id, l) {
-  // status windows only hold copies (window 1) or server chatter: the original already alerted
-  const personal = b.type !== "status" && (l.h || (b.type === "query" && !l.s && (l.k === "msg" || l.k === "action")));
+  // status windows only hold copies (window 1, a plugin's own tab) or server chatter: the original already alerted
+  const personal = b.type !== "status" && !b.home && (l.h || (b.type === "query" && !l.s && (l.k === "msg" || l.k === "action")));
   if (!personal || (!document.hidden && document.hasFocus() && id === active)) return;
   document.title = "(" + ++missed + ") iSekur Webchat";
   if (!canNotify()) return;

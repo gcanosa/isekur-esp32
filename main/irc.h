@@ -529,7 +529,7 @@ struct Core {
     std::vector<std::string> about_lines(bool web, std::vector<int>* typed = nullptr);  // /about: the banner, then who and where; typed: the lines that type themselves out
     std::vector<std::string> about_full;  // the *about tab's lines in full; about_typed get typed out in turn
     std::vector<int> about_typed;
-    long long about_t0 = 0;
+    long long about_t0 = 0, about_first = 0;  // when it opened; its first line's id
     bool about_lit = false;
     void about_anim();  // the typing and the light across the logo, while the tab is shown
     void about(Buffer* from);  // the *about tab, as iSekur's

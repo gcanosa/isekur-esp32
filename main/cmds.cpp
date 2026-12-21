@@ -134,7 +134,7 @@ void Core::notify_seen(Server* s, const std::string& nicks, bool on, bool all) {
             else keep_grab(s);
         }
     }
-    auto tell = [&](const std::string& n, bool up) { print(s->status, up ? LK::JOIN : LK::QUIT, n + (up ? " is online" : " went offline"), n); };
+    auto tell = [&](const std::string& n, bool up) { next_hilight = up, print(s->status, up ? LK::JOIN : LK::QUIT, n + (up ? " is online" : " went offline"), n); };
     if (all) {
         for (auto it = s->online.begin(); it != s->online.end();)
             if (!std::any_of(now.begin(), now.end(), [&](auto& n) { return irc_lower(n) == *it; })) tell(*it, false), it = s->online.erase(it);
@@ -662,7 +662,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
             int seen = 0;
             for (size_t i = 0; i < rest.size(); i++) {
                 if (rest[i]->srv && rest[i]->type == BT::STATUS && ++seen == n) { pos = i; break; }
-                if (rest[i]->srv || !pos) pos = i + 1;  // after the last network's tabs (the home tab stays first)
+                if (rest[i]->srv || pos == i) pos = i + 1;  // after the last network's tabs (the home tab and those under it stay first)
             }
             rest.insert(rest.begin() + (long)pos, std::make_move_iterator(mine.begin()), std::make_move_iterator(mine.end()));
             bufs = std::move(rest);
@@ -1065,10 +1065,10 @@ static std::string theme_unknown(const std::string& body) {
     static const std::map<std::string, std::string> KNOWN = {
         {"colors", " default topic tabbar tab_active tab_server tab_home tab_msg tab_hilight tab_data tab_quiet tab_quiet_act status status_hi status_info status_ok status_warn status_high status_crit "
                    "status_bat input input_prompt set_key set_value timestamp separator nicklist nicklist_title nicklist_border nicklist_op nicklist_voice msg_self event_marker event_marker_mid nick_bracket "
-                   "nick_bracket_self marker day hilight note hilight_text hilight_line join part quit notice action info event error menu menu_border menu_sel link plugin "},
+                   "nick_bracket_self marker day hilight note hilight_text hilight_line hilight_bar join join_text part part_text self_text quit notice action info event error menu menu_border menu_sel link plugin "},
         {"nicks", ""},  // any
         {"formats", " join topic topic_set created status prompt "},
-        {"layout", " nicklist_width tab_bar_width nick_width font_size frame_radius frame_gap nicklist tabbar topicbar mirc_colors frame_shadow crt tab_bar_position window nick_brackets event_marker separator "
+        {"layout", " nicklist_width tab_bar_width nick_width font_size frame_radius frame_gap nicklist nicklist_groups tabbar topicbar mirc_colors frame_shadow crt tab_bar_position window nick_brackets event_marker separator "
                    "timestamp font "}};
     for (auto& [sec, kv] : ini_parse(body, true)) {
         auto k = KNOWN.find(sec);
@@ -1472,6 +1472,6 @@ void Core::about(Buffer*) {
         print(b, LK::INFO, typing ? "" : about_full[i]);  // about_anim types them out
     }
     if (from_web) about_typed.clear();  // nobody types them out for a browser
-    about_t0 = now_ms ? now_ms() : 0;
+    about_t0 = now_ms ? now_ms() : 0, about_first = b->lines.front().id;
     select(b);
 }

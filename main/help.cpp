@@ -102,7 +102,7 @@ static const std::vector<HelpInfo> HELP = {
     {"reconnect", "Networks", "Disconnects and connects again.", "/reconnect"},
     {"quit", "Networks", "Disconnects from every network, with a message.", "/quit back soon"},
     {"autoconnect", "Networks", "Whether this network connects when the board starts.", "/autoconnect off"},
-    {"perform", "Networks", "Alone, lists this network's on-connect commands (passwords as ********). They run in order once connected, after the user modes (umodes) and before autojoin. "
+    {"perform", "Networks", "Alone, lists this network's on-connect commands (passwords as ********). They run in order once connected, after the user modes (umodes) and before autojoin; $nick in one is your nick there. "
                             "add / set / del / move change the list and keep it at once. preset asks what a login needs and adds it: undernet (X), quakenet (Q), eggdrop (ident), idlerpg; X and Q also add +x. "
                             "\"\" empties it; the old /perform /msg Bot ident pass && /mode me +x still sets all of it at once.",
      "/perform\n/perform preset undernet\n/perform add /msg MyBot ident s3cret\n/perform add /oper me s3cret\n/perform del 2\n/perform \"\""},

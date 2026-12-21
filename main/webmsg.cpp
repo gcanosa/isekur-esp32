@@ -57,7 +57,7 @@ std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":" + json_str(opt("general", "web_font") == "theme" ? "" : opt("general", "web_font")) +
                     ",\"fsize\":" + json_str(opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")) +
                     ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":" + json_str(opt("general", "timestamp_hover")) + ",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
-                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
+                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     bool wt = tinted() && opt("twilight", "where") != "terminal";
     if (wt) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,%d]", tint[0], tint[1], tint[2], on("twilight", "media") ? 1 : 0);
@@ -144,7 +144,7 @@ static std::string desk_group(const Key& k) {
         {"nick", "Identity"}, {"altnick", "Identity"}, {"keep_nick", "Identity"}, {"user", "Identity"}, {"realname", "Identity"},
         {"theme", "Look"}, {"theme_dir", "Look"}, {"colors", "Look"}, {"own_nick_color", "Look"}, {"timestamp", "Look"}, {"timestamp_align", "Look"}, {"timestamp_hover", "Look"},
         {"nick_width", "Look"}, {"typing_effect", "Look"}, {"scrollback", "Look"}, {"tab_bar_position", "Look"}, {"tab_bar_width", "Look"}, {"nicklist_side", "Look"}, {"nicklist_width", "Look"},
-        {"statusbar", "Look"}, {"cpu_levels", "Look"}, {"mem_levels", "Look"}, {"mouse", "Look"}, {"cursor", "Look"}, {"web_font", "Look"}, {"web_font_size", "Look"}, {"web_tree_width", "Look"},
+        {"statusbar", "Look"}, {"cpu_levels", "Look"}, {"mem_levels", "Look"}, {"input_prompt", "Look"}, {"mouse", "Look"}, {"cursor", "Look"}, {"web_font", "Look"}, {"web_font_size", "Look"}, {"web_tree_width", "Look"},
         {"quit_message", "Messages"}, {"part_message", "Messages"}, {"ctcp_version", "Messages"}, {"ctcp_time", "Messages"}, {"ctcp_ping", "Messages"}, {"send_typing", "Messages"},
         {"complete_suffix", "Messages"}, {"paste_confirm", "Messages"},
         {"join_filter", "Channels"}, {"log_keep", "Logs"}, {"lock_idle", "Security"},
@@ -155,7 +155,7 @@ static std::string desk_group(const Key& k) {
 }
 static int key_pos(const std::string& key) {  // where iSekur lists it in its group; the board's own keys after
     static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "keep_nick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
-        "nick_width", "typing_effect", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "mouse", "cursor", "web_font", "web_font_size",
+        "nick_width", "typing_effect", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "input_prompt", "mouse", "cursor", "web_font", "web_font_size",
         "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "paste_confirm", "complete_suffix", "send_typing",
         "quit_message", "part_message", "ctcp_version", "ctcp_time", "ctcp_ping", "join_filter", "e2e_effect", "log_keep", "lock_idle"};
     auto it = std::find(O.begin(), O.end(), key);

@@ -149,6 +149,7 @@ const std::vector<Key> KEYS = {
     {"general", "ctcp_time", "on", ONOFF, false, "You", "answer a CTCP TIME"},
     {"general", "ctcp_ping", "on", ONOFF, false, "You", "answer a CTCP PING"},
     {"general", "own_nick_color", "on", ONOFF, false, "Look", "your nick in a color none of the others has (made from the theme's); off: the theme's msg_self"},
+    {"general", "input_prompt", "on", ONOFF, false, "Look", "what stands left of the input line, console and webchat: the tab's name, or the theme's own; off: nothing"},
     {"general", "timestamp_align", "left", "left right", false, "Look", "the time at the left, or at the right edge of the chat (console and webchat)"},
     {"general", "typing_effect", "off", ONOFF, false, "Look", "other people's messages type themselves out, letter by letter (/typing)"},
     {"general", "web_font", "theme", "theme mono sans serif classic terminal humanist", false, "Webchat", "the webchat's font: the theme's, or one of these"},
@@ -444,7 +445,7 @@ static size_t mirc_cut(const std::string& s, size_t n, std::string* out) {
 
 void Core::about_anim() {
     Buffer* a = find(nullptr, "*about");
-    if (!a || a != active || !now_ms || a->lines.size() < 6) return;
+    if (!a || a != active || !now_ms || a->lines.size() < 6 || a->lines.front().id != about_first) return;  // cleared, or scrolled off its start: other lines are there now
     long long now = now_ms();
     if (!about_typed.empty()) {  // the lines type themselves out in turn, ~30 a second, a ▌ cursor ahead
         long long t = now - about_t0 - 400;  // after the first sweep has started
@@ -503,8 +504,8 @@ Buffer* Core::open(Server* s, BT t, const std::string& name) {
         b->quiet = jf == "all" ? 'a' : jf == "smart" ? 's' : 0;
         if (!b->quiet && on("general", "typing_effect")) b->quiet = 'a', b->quiet_typing = true;
     }
-    size_t at = bufs.size();  // after its network's other tabs
-    for (size_t i = 0; i < bufs.size(); i++) if (s && bufs[i]->srv == s) at = i + 1;
+    size_t at = bufs.size();  // after its network's other tabs; *guide and *about, without one, under the first tab
+    for (size_t i = 0; i < bufs.size(); i++) if (bufs[i]->srv == s) at = i + 1;
     bufs.insert(bufs.begin() + at, std::move(nb));
     ver++;
     if (s && t != BT::STATUS) load_history(b);
@@ -1165,6 +1166,7 @@ void Core::numeric(Server* s, const Msg& m) {
             size_t e = p.find("&&");
             std::string c = trim(p.substr(0, e));
             p = e == std::string::npos ? "" : p.substr(e + 2);
+            for (size_t at = 0; (at = c.find("$nick", at)) != std::string::npos; at += s->nick.size()) c.replace(at, 5, s->nick);  // past what went in: a server can call us "$nick"
             if (!c.empty()) exec(s->status, c[0] == '/' ? c : "/" + c);
         }
         v3_registered(s);
@@ -1918,7 +1920,7 @@ void Core::set(Buffer* b, std::string args) {
     if (k == "typing_effect") typing_quiet(on("general", "typing_effect"));
     if (k == "log_keep") log_prune();
     if ((sec == "update" && k == "url") || k == "check_updates") update_at = 0, update_ver.clear();
-    if (cast && (k.rfind("web_", 0) == 0 || k == "own_nick_color" || k == "complete_suffix" || k == "timestamp_hover")) cast(web_theme());
+    if (cast && (k.rfind("web_", 0) == 0 || k == "own_nick_color" || k == "complete_suffix" || k == "timestamp_hover" || k == "input_prompt")) cast(web_theme());
     if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback" || k == "timestamp_align")) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));

@@ -697,7 +697,7 @@ int main(int, char** argv) {
         clock += 60000, c.take(s);
         assert(s->keep == "me"), s->keep.clear();  // taken at connect, so watched too (keep_nick): out of /notify's way here
         c.exec(b, "/notify add alice"), c.chan_timers(), assert(all(c.take(s)) == "ISON :alice\r\n");
-        feed(":x 303 me_ :alice\r\n"), assert(last(s->status) == "alice is online");
+        feed(":x 303 me_ :alice\r\n"), assert(last(s->status) == "alice is online" && has(last(c.home), "alice is online"));
         feed(":x 303 me_ :\r\n"), assert(last(s->status) == "alice went offline");
         feed(":x 005 me_ MONITOR=100 :are supported\r\n"), c.chan_timers(), assert(all(c.take(s)) == "MONITOR + alice\r\n");
         feed(":x 730 me_ :alice!u@h\r\n"), assert(last(s->status) == "alice is online");
@@ -795,7 +795,25 @@ int main(int, char** argv) {
             u.resize(100, 30), c.select(hb);
             std::string fr = u.render();
             assert(has(fr, "XY-bar") && has(fr, "zz#hist> "));
+            c.exec(c.home, "/set input_prompt off"), u.resize(100, 30);
+            assert(!has(u.render(), "zz#hist> ") && has(c.web_theme(), "\"ip\":0"));
+            c.exec(c.home, "/set input_prompt on"), assert(has(c.web_theme(), "\"ip\":1"));
             c.theme.formats = was;
+            // hilight_bar, join_text, part_text, self_text, [layout] nicklist_groups
+            Theme wt = c.theme;
+            auto wn = hb->nicks;
+            u.resize(100, 30), fr = u.render(), assert(!has(fr, "\u258e") && !has(fr, "Operators"));
+            c.theme.el["hilight_bar"] = {0x010203, -1, 0}, c.theme.el["join_text"] = {0x010204, -1, 0}, c.theme.el["part_text"] = {0x010205, -1, 0}, c.theme.el["self_text"] = {0x010206, -1, 0};
+            c.theme.layout["nicklist_groups"] = "on", hb->nicks = {{"op1", {"op1", "@"}}, {"v1", {"v1", "+"}}, {"u1", {"u1", ""}}, {"u2", {"u2", ""}}};
+            c.next_hilight = true, c.print(hb, LK::MSG, "lit", "u1"), c.print(hb, LK::JOIN, "came", "u2"), c.print(hb, LK::QUIT, "went", "u3"), c.print(hb, LK::MSG, "mine", s->nick, true);
+            u.resize(100, 30), fr = u.render();
+            assert(has(fr, "\u258e") && has(fr, "38;2;1;2;3") && has(fr, "38;2;1;2;4") && has(fr, "38;2;1;2;5") && has(fr, "38;2;1;2;6"));
+            assert(has(fr, "4 users") && has(fr, "Operators") && has(fr, "Voiced") && has(fr, "Users") && has(fr, " u2"));
+            for (int y = 8; y <= 14; y++) u.resize(100, y), u.render();  // a list cut anywhere, over a heading too
+            c.theme = wt, hb->nicks = wn;
+            for (int i = 0; i < 60; i++) c.print(hb, LK::MSG, "up " + std::to_string(i), "u1");
+            u.resize(100, 30), u.render(), u.input("\x1b[5~", 4), u.render(), c.exec(hb, "/clear"), c.print(hb, LK::MSG, "alone", "u1");  // scrolled back, cleared, one line: read past the end
+            assert(has(u.render(), "alone"));
         }
 
         // SASL SCRAM-SHA-256, RFC 7677's example
@@ -1163,6 +1181,12 @@ int main(int, char** argv) {
             assert(has(ao, "the lite iSekur, on an ESP32-S3") && has(ao, "Gerardo Canosa"));
             std::string j = all(c.web_input("{\"t\":\"about\",\"buf\":1}"));
             assert(has(j, "\"t\":\"about\"") && has(j, "Gerardo Canosa") && has(j, "\"typed\":[7,"));
+            assert(c.bufs[1].get() == a);  // under the first tab, and it stays there when a network moves
+            c.exec(s->status, "/move 1"), assert(c.bufs[0].get() == c.home && c.bufs[1].get() == a);
+            c.exec(a, "/clear"), c.exec(a, "/about"), c.exec(a, "/clear");
+            for (int i = 0; i < 8; i++) c.print(a, LK::INFO, "keep " + std::to_string(i));
+            clock += 3500, c.about_anim(), clock += 500, c.about_anim();  // nothing drawn over what came after a /clear
+            for (int i = 0; i < 8; i++) assert(a->lines[i].text == "keep " + std::to_string(i));
             c.select(c.home), c.close(a);
         }
         {  // /keys alone: the window; Enter learns a key for the row (Replace saves it), Esc closes
@@ -1764,6 +1788,9 @@ int main(int, char** argv) {
         feed(":x 396 me_ h.example :is now your host\r\n"), o = out(), assert(has(o, "JOIN #auto") && !s->join_hold);
         c.connected(s), out(), feed(":x 001 me_ :Welcome\r\n"), out(), c.exec(c.home, "/set server.ex.join_wait off"), c.connected(s), out(), feed(":x 001 me_ :Welcome\r\n");
         assert(has(out(), "JOIN #auto"));
+        c.exec(c.home, "/set server.ex.perform /msg X hi $nick $nick"), c.connected(s), out(), feed(":x 001 $nick :Welcome\r\n");  // a server that calls us "$nick": no hang
+        assert(has(out(), "PRIVMSG X :hi $nick $nick"));
+        c.connected(s), out(), feed(":x 001 me_ :Welcome\r\n"), assert(has(out(), "PRIVMSG X :hi me_ me_"));
         c.cfg["server.ex"].erase("umodes"), c.cfg["server.ex"].erase("perform"), c.exec(c.home, "/set server.ex.join_wait on");
         c.exec(c.home, "/set server.ex.encoding iso-8859-9"), c.exec(c.home, "/set server.ex.encoding klingon"), assert(c.opt("server.ex", "encoding") == "iso-8859-9");
         feed(":bob!u@h PRIVMSG #auto :k\xfdz\r\n"), assert(b->lines.back().text == "k\xc4\xb1z");

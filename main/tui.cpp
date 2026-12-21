@@ -53,16 +53,31 @@ int Tui::put(int x, int y, int x1, const std::string& s, Style st) {
 }
 void Tui::fill(int x, int y, int x1, Style st) { for (; x < x1; x++) g[y * w + x] = {' ', st}; }
 
+static std::string rank_name(const std::string& prefix) {  // [layout] nicklist_groups; the webchat's GROUPS is a copy
+    switch (prefix.empty() ? 0 : prefix[0]) {
+    case 0: return "Users";
+    case '~': return "Owners";
+    case '&': return "Admins";
+    case '@': return "Operators";
+    case '%': return "Half-operators";
+    case '+': return "Voiced";
+    default: return prefix.substr(0, 1);
+    }
+}
+
 void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus: the pane typed in, the one that scrolls back
     long long keep = -1, &bottom = focus ? this->bottom : keep;
     const Theme& T = c.theme;
     Style def = T.get("default");
     if (focus && scr_buf != b->id) scr_buf = b->id, bottom = -1;
     long long first = b->added - (long long)b->lines.size();
-    if (bottom >= 0 && (bottom < first || bottom >= b->added - 1)) bottom = bottom < first && !b->lines.empty() ? first : -1;
+    if (bottom >= 0 && bottom < first) bottom = first;  // what it showed is gone (scrollback, /clear)
+    if (bottom >= b->added - 1) bottom = -1;  // at the end: a tab with one line too
     std::string tf = c.opt("general", "timestamp");
     if (tf.empty()) tf = T.lay("timestamp", "%H:%M");
     bool bare = !b->srv && b->name == "*guide";  // a page: no time, no nick column
+    bool gutter = !bare && T.el.count("hilight_bar");  // [colors] hilight_bar: a column at the left edge, a bar in it on every row of a highlighted line
+    if (gutter) x++;
     int nw = bare || x1 - x < 60 ? 0 : std::clamp(atoi(lay("nick_width", "12").c_str()), 0, 20);
     bool ts_right = c.opt("general", "timestamp_align") == "right";  // the time at the right edge of the first row, the text wraps short of it
     RGB self_fg = c.on("general", "own_nick_color") ? T.self_nick : -1;  // own_nick_color: a color none of the others has
@@ -131,10 +146,13 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         if (l.kind == LK::MSG) {
             ns = over(l.self ? T.get("msg_self") : l.hilight ? T.get("hilight") : Style{nick_rgb(T, l.nick), -1, 0}, def);
             if (l.self && self_fg >= 0) ns.fg = self_fg;
+            if (l.self) st = over(T.get("self_text"), def);
             if (l.hilight) st = over(T.get("hilight_text"), def);
             if (auto it = b->nicks.find(irc_lower(l.nick)); it != b->nicks.end()) nick = it->second.prefix.substr(0, 1) + nick;
         } else {
             st = ns = over(T.get(EL[(int)l.kind], l.kind == LK::NICK || l.kind == LK::MODE || l.kind == LK::TOPIC ? "info" : "default"), def);
+            if (l.kind == LK::JOIN) st = over(T.get("join_text", "join"), def);  // the text apart from its arrow
+            if ((l.kind == LK::PART || l.kind == LK::QUIT) && T.el.count("part_text")) st = over(T.get("part_text"), def);
             if (l.kind == LK::NOTICE) nick = "-" + nick + "-", st = def;
             else nick = MARK[(int)l.kind];
             if (l.kind == LK::ACTION) text = l.nick + " " + text;
@@ -221,6 +239,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         }
         for (size_t r = rows.size(); r-- > 0 && y > y0;) {
             y--;
+            if (gutter && l.hilight) put(x - 1, y, x, "\u258e", {T.get("hilight_bar").fg, def.bg, 0});
             for (size_t i = rows[r].first; i < rows[r].second && tx + (int)(i - rows[r].first) < x1; i++) g[y * w + tx + (i - rows[r].first)] = cells[i];
             if (nw) put(tx - 2, y, x1, T.lay("separator", "│"), over(T.get("separator"), def));
             if (r) continue;
@@ -486,7 +505,7 @@ std::string Tui::render() {
             int y = 1 + r - from;
             fill(tx, y, tx + side, st);
             // as iSekur's tree: the number, then ├ or └ joining a network's channels and queries to it
-            bool kid = t->srv && t->type != BT::STATUS;
+            bool kid = t->type != BT::STATUS;  // of a network, or of the first tab
             bool last = kid && (r + 1 >= (int)tab_rows.size() || c.bufs[tab_rows[r + 1]]->srv != t->srv);
             int nw = (int)std::to_string(c.bufs.size()).size(), ex = tx + side - (int)un.size();
             std::string num = std::to_string(i + 1);
@@ -509,7 +528,11 @@ std::string Tui::render() {
         for (auto& [k, e] : b->nicks) v.push_back(&e);
         auto rank = [&](const Nick* n) { return n->prefix.empty() ? 99 : (int)s->prefix_chars.find(n->prefix[0]); };
         std::stable_sort(v.begin(), v.end(), [&](auto x, auto y) { return rank(x) < rank(y); });
-        for (auto n : v) nl_names.push_back(n->nick);
+        int users = (int)v.size();
+        if (T.lay("nicklist_groups", "off") == "on")  // a heading over each rank: a null, its name taken from the nick under it
+            for (size_t i = 0; i < v.size(); i++)
+                if (!i || v[i]->prefix.substr(0, 1) != v[i - 1]->prefix.substr(0, 1)) v.insert(v.begin() + (long)i++, nullptr);
+        for (auto n : v) nl_names.push_back(n ? n->nick : "");
         nl_x0 = nl0, nl_x1 = nl0 + right, nl_y0 = yt;
         for (int y = yt; y < h - 2; y++) {
             fill(nl0, y, nl0 + right, nl);
@@ -517,8 +540,9 @@ std::string Tui::render() {
             int nx = nl_left ? nl0 : nl0 + 1, ne = nl_left ? nl0 + right - 1 : nl0 + right;
             size_t i = y - yt - 1;
             bool more = y == h - 3 && v.size() > i + 1;
-            if (y == yt) put(nx + 1, y, ne, std::to_string(v.size()) + (v.size() == 1 ? " user" : " users"), over(T.get("nicklist_title"), nl));
-            else if (more) put(nx + 1, y, ne, "+" + std::to_string(v.size() - i) + " more", over(T.get("nicklist_title"), nl));
+            if (y == yt) put(nx + 1, y, ne, std::to_string(users) + (users == 1 ? " user" : " users"), over(T.get("nicklist_title"), nl));
+            else if (more) put(nx + 1, y, ne, "+" + std::to_string(std::count_if(v.begin() + (long)i, v.end(), [](auto n) { return n; })) + " more", over(T.get("nicklist_title"), nl));
+            else if (i < v.size() && !v[i]) put(nx + 1, y, ne, rank_name(v[i + 1]->prefix), over(T.get("nicklist_title"), nl));
             else if (i < v.size()) {
                 Style st = over(!v[i]->prefix.empty() && v[i]->prefix[0] != '+' ? T.get("nicklist_op") : !v[i]->prefix.empty() ? T.get("nicklist_voice") : nl, nl);
                 if (v[i]->away) st.attr |= A_DIM;
@@ -642,6 +666,7 @@ std::string Tui::render() {
         for (auto& run : bar_format(f->second, bar_vars())) prompt += run.first;
         if (!prompt.empty()) prompt += ' ';
     }
+    if (!c.on("general", "input_prompt")) prompt.clear();
     int px = put(0, h - 1, w, asked ? "[" + c.ask_label + "] " : prompt, over(T.get("input_prompt"), in));
     auto width = [&](size_t a, size_t z) { int n = 0; while (a < z) n += cp_width(utf8_next(line, a)); return n; };
     size_t from = 0;
@@ -2413,7 +2438,7 @@ void Tui::ctx_open(int x, int y) {
     cm = Ctx();
     if (nl_x1 > nl_x0 && px >= nl_x0 && px < nl_x1 && py > nl_y0 && py < h - 2) {
         size_t i = py - nl_y0 - 1;
-        if (i < nl_names.size() && !(py == h - 3 && nl_names.size() > i + 1)) cm.buf = c.active, cm.head = nl_names[i], cm.items = c.nick_menu(c.active, nl_names[i]);
+        if (i < nl_names.size() && !nl_names[i].empty() && !(py == h - 3 && nl_names.size() > i + 1)) cm.buf = c.active, cm.head = nl_names[i], cm.items = c.nick_menu(c.active, nl_names[i]);
     } else if (Buffer* t = tab_at(x, y)) cm.buf = t, cm.head = t->type == BT::STATUS && t->srv ? t->srv->name : t->name, cm.items = c.tab_menu(t);
     if (cm.items.empty()) return;
     cm.head = clean(cm.head), cm.x = px, cm.y = py, dlg = 6;
