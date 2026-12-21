@@ -136,10 +136,11 @@ std::string hash_password(const std::string& pw) {
 
 bool login_ok(const std::string& user, const std::string& pass, const std::string& ip, int* wait, bool bnc) {
     static std::mutex one;  // a guess at a time, whoever asks
-    static std::map<std::string, std::pair<int, long long>> fails;  // ip -> (how many, locked until)
+    static std::map<std::string, std::pair<int, long long>> fails;  // lock_key(ip) -> (how many, locked until)
     std::lock_guard<std::mutex> g(one);
+    const std::string key = lock_key(ip);
     long long now = core.now_ms();
-    if (auto it = fails.find(ip); it != fails.end() && it->second.second > now) {
+    if (auto it = fails.find(key); it != fails.end() && it->second.second > now) {
         if (wait) *wait = (int)((it->second.second - now) / 1000) + 1;
         return false;
     }
@@ -154,9 +155,9 @@ bool login_ok(const std::string& user, const std::string& pass, const std::strin
     std::string got = hex(pbkdf2_sha256(pass, p[3], atoi(p[2].c_str())));
     unsigned char diff = (user != u) | (got.size() != 64);
     for (size_t i = 0; i < got.size() && i < 64; i++) diff |= got[i] ^ p[4][i];
-    if (!diff) { fails.erase(ip); return true; }
+    if (!diff) { fails.erase(key); return true; }
     if (fails.size() > 100) fails.clear();
-    auto& f = fails[ip];
+    auto& f = fails[key];
     if (++f.first >= 5) f.second = now + std::min(3600, 60 << std::min(f.first - 5, 6)) * 1000LL;  // as iSekur: 5 tries, then 1, 2, 4... minutes
     return false;
 }

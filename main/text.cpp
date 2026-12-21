@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <arpa/inet.h>
+#include <sys/socket.h>
 
 std::string trim(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
@@ -18,6 +20,14 @@ std::vector<std::string> split(const std::string& s, char sep) {
         if (e == std::string::npos) return o;
         at = e + 1;
     }
+}
+std::string lock_key(const std::string& ip) {
+    unsigned char a[16];
+    char b[64];
+    if (inet_pton(AF_INET6, ip.substr(0, ip.find('%')).c_str(), a) != 1) return ip;
+    if (!memcmp(a, "\0\0\0\0\0\0\0\0\0\0\xff\xff", 12)) return inet_ntop(AF_INET, a + 12, b, sizeof b) ? b : ip;  // ::ffff:1.2.3.4
+    memset(a + 8, 0, 8);
+    return inet_ntop(AF_INET6, a, b, sizeof b) ? std::string(b) + "/64" : ip;
 }
 std::string word(std::string& rest) {
     rest = trim(rest);

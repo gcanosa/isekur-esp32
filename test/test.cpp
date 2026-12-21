@@ -14,6 +14,8 @@ static bool has(const std::string& s, const std::string& x) { return s.find(x) !
 
 // what the December audit found: each of these failed before
 static void audit() {
+    assert(lock_key("1.2.3.4") == "1.2.3.4" && lock_key("::ffff:1.2.3.4") == "1.2.3.4" && lock_key("?") == "?");
+    assert(lock_key("2001:db8:1:2:3:4:5:6") == lock_key("2001:db8:1:2::9") && lock_key("2001:db8:1:3::1") != lock_key("2001:db8:1:2::9"));
     long long clock = 1000000;
     Core c;
     c.now_ms = [&] { return clock; };

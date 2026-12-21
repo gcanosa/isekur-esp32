@@ -40,6 +40,7 @@ struct Msg {
 };
 std::string trim(const std::string& s);
 std::vector<std::string> split(const std::string& s, char sep);
+std::string lock_key(const std::string& ip);  // what failed logins are counted by: IPv4 as it is, IPv6 by its /64 (one person has all of that)
 std::string word(std::string& rest);  // takes the first word ("in quotes" too) off rest
 Ini ini_parse(std::string_view text, bool comments);
 std::string ini_write(const Ini& ini);
