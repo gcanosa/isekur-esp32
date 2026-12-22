@@ -4,3 +4,5 @@ file(STRINGS main/irc.h ver REGEX "#define ISEKUR_VERSION")
 string(REGEX REPLACE ".*\"(.*)\".*" "\\1" PROJECT_VER "${ver}")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(isekur-esp32)
+# a version bump alone has to reconfigure, or the image keeps the old number
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS main/irc.h)
