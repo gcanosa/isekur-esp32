@@ -57,7 +57,7 @@ std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":" + json_str(opt("general", "web_font") == "theme" ? "" : opt("general", "web_font")) +
                     ",\"fsize\":" + json_str(opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")) +
                     ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":" + json_str(opt("general", "timestamp_hover")) + ",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
-                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
+                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"compact\":" + json_str(opt("general", "web_compact")) + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     bool wt = tinted() && opt("twilight", "where") != "terminal";
     if (wt) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,%d]", tint[0], tint[1], tint[2], on("twilight", "media") ? 1 : 0);
@@ -148,7 +148,7 @@ static std::string desk_group(const Key& k) {
         {"quit_message", "Messages"}, {"part_message", "Messages"}, {"ctcp_version", "Messages"}, {"ctcp_time", "Messages"}, {"ctcp_ping", "Messages"}, {"send_typing", "Messages"},
         {"complete_suffix", "Messages"}, {"paste_confirm", "Messages"},
         {"join_filter", "Channels"}, {"log_keep", "Logs"}, {"lock_idle", "Security"},
-        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
+        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"web_compact", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
         {"hilight_window", "Messages"}, {"bell_notifications", "Messages"}, {"activity", "Messages"}, {"e2e_effect", "Channels"}};
     auto it = G.find(k.key);
     return it == G.end() ? k.group : it->second;
@@ -156,7 +156,7 @@ static std::string desk_group(const Key& k) {
 static int key_pos(const std::string& key) {  // where iSekur lists it in its group; the board's own keys after
     static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "keep_nick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
         "nick_width", "typing_effect", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "input_prompt", "mouse", "cursor", "web_font", "web_font_size",
-        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "paste_confirm", "complete_suffix", "send_typing",
+        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "web_compact", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "paste_confirm", "complete_suffix", "send_typing",
         "quit_message", "part_message", "ctcp_version", "ctcp_time", "ctcp_ping", "join_filter", "e2e_effect", "log_keep", "lock_idle"};
     auto it = std::find(O.begin(), O.end(), key);
     return it == O.end() ? 1000 : (int)(it - O.begin());
@@ -250,7 +250,7 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     }
     else if (t == "font") {  // Alt+[ / Alt+] in the webchat: web_font_size a step
         int was = atoi((opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")).c_str());
-        if (was < 8 || was > 40) was = 14;
+        if (was < 8 || was > 40) was = 16;
         cfg["general"]["web_font_size"] = std::to_string(std::clamp(was + (m["d"] == "-1" ? -1 : 1), 8, 40)), save = true;  // as iSekur's
         if (cast) cast(web_theme());
     }

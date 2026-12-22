@@ -153,7 +153,7 @@ int main(int, char** argv) {
     std::string themes((std::istreambuf_iterator<char>(f)), {});
     themes_blob = themes;
     for (auto& n : theme_names()) { Theme t; assert(load_theme(n, t) && !t.el.empty()); }
-    assert(theme_names().size() == 46);
+    assert(theme_names().size() == 48);
     audit();
 
     long long clock = 1000000;
@@ -1366,7 +1366,8 @@ int main(int, char** argv) {
         assert(load_theme("nord", nord) && nord.self_nick >= 0 && std::find(nord.nicks.begin(), nord.nicks.end(), nord.self_nick) == nord.nicks.end());
         c.exec(b, "/set general.web_tree_width 300"), c.exec(b, "/set general.web_tree_width 90"), assert(b->lines.back().kind == LK::ERROR);
         assert(has(c.web_theme(), "\"treew\":\"300\"") && has(c.web_theme(), "\"tsa\":\"left\""));
-        c.web_input("{\"t\":\"font\",\"d\":\"1\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.opt("general", "web_font_size") == "15");
+        assert(has(c.web_theme(), "\"compact\":\"off\"")), c.exec(b, "/set general.web_compact on"), assert(has(c.web_theme(), "\"compact\":\"on\"")), c.exec(b, "/set general.web_compact off");
+        c.web_input("{\"t\":\"font\",\"d\":\"1\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.opt("general", "web_font_size") == "17");
         c.cfg["general"]["web_font_size"] = "22", c.web_input("{\"t\":\"font\",\"d\":\"1\",\"buf\":" + std::to_string(b->id) + "}"), assert(c.opt("general", "web_font_size") == "23");
         assert(!c.value_err("general", "web_font_size", "41").empty() && c.value_err("general", "web_font_size", "40").empty());
         // log_keep, check_updates
@@ -1431,7 +1432,7 @@ int main(int, char** argv) {
         c.exec(c.home, "/theme install evil"), assert(has(c.home->lines.back().text, "checksum doesn't match") && user_themes.empty());
         c.exec(c.home, "/theme install nord"), assert(has(c.home->lines.back().text, "comes with the firmware"));
         c.exec(c.home, "/theme install ocean"), assert(c.theme.name == "ocean" && c.themes_save && has(user_themes, "%%ocean\n" + ocean));
-        assert(theme_names().size() == 47 && c.theme.get("default").bg == 0x001020);
+        assert(theme_names().size() == 49 && c.theme.get("default").bg == 0x001020);
         c.exec(c.home, "/theme update"), assert(has(c.home->lines.back().text, "up to date"));
         ocean += "[layout]\nnick_width = 10\n", net["https://cat.example/themes/ocean.theme"] = ocean;
         net["https://cat.example/index.json"] = "[{\"name\":\"ocean\",\"sha256\":\"" + hx(sha256(ocean)) + "\"}]";
@@ -1444,7 +1445,7 @@ int main(int, char** argv) {
             net["https://cat.example/themes/ocean.theme"] = ocean, net["https://cat.example/index.json"] = "[{\"name\":\"ocean\",\"sha256\":\"" + hx(sha256(ocean)) + "\"}]";
             clock += 400000, c.exec(c.home, "/theme update");
         }
-        c.exec(c.home, "/theme remove ocean"), assert(user_themes.empty() && c.theme.name == "default" && theme_names().size() == 46);
+        c.exec(c.home, "/theme remove ocean"), assert(user_themes.empty() && c.theme.name == "default" && theme_names().size() == 48);
         c.exec(c.home, "/theme remove nord"), assert(c.home->lines.back().kind == LK::ERROR);
         {  // /theme alone in a terminal: the picker; arrows preview, Esc goes back, Enter keeps
             std::string had = c.theme.name;
@@ -1482,7 +1483,7 @@ int main(int, char** argv) {
         t.resize(100, 30), c.select(b);
         c.exec(c.home, "/set tab_bar_position top"), c.exec(c.home, "/set colors 256"), c.exec(c.home, "/set cursor off");
         std::string o = t.render();
-        assert(has(o, "38;5;") && !has(o, "38;2;") && !has(o, "\x1b[?25h") && has(o, " 1:iSekur "));
+        assert(has(o, "38;5;") && !has(o, "38;2;") && !has(o, "\x1b[?25h") && has(o, " 1:CMD "));
         c.exec(c.home, "/set tab_bar_position foo"), assert(c.home->lines.back().kind == LK::ERROR);
         c.exec(c.home, "/set nick_width 30"), assert(c.home->lines.back().kind == LK::ERROR);
         c.exec(c.home, "/set cpu_levels 90 50 10"), assert(c.home->lines.back().kind == LK::ERROR);
