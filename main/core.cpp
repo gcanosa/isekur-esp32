@@ -1352,6 +1352,7 @@ void Core::numeric(Server* s, const Msg& m) {
     bool here = n >= 400 || (n >= 301 && n <= 319) || n == 330 || n == 338 || n == 341 || n == 367 || n == 671 || n == 378 || n == 379;
     Buffer* typed = s->typed_in && time(nullptr) - s->typed_at <= 30 ? by_id(s->typed_in) : nullptr;  // as iSekur's: the answer goes where the command was typed
     bool status_only = n == 372 || n == 375 || n == 376 || n == 422 || n == 396 || (s->state != SS::CONNECTED || !s->up_at ? false : n < 300 && now_ms() - s->up_at < 15000);  // the MOTD and the connect burst stay in the server tab
+    if (n == 372 || n == 375 || n == 232 || n == 308 || n == 720 || n == 721) next_badge = 'm';  // MOTD, rules, oper MOTD: monospaced in the webchat and sized to fit a phone, as iSekur's
     print(b ? b : status_only ? s->status : typed && typed->srv == s ? typed : here && n < 900 && active->srv == s ? active : s->status, n >= 400 && n < 600 ? LK::ERROR : n >= 902 && n <= 906 && n != 903 ? LK::ERROR : LK::INFO, rest);
 }
 

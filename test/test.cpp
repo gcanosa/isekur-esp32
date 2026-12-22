@@ -688,6 +688,9 @@ int main(int, char** argv) {
             feed(":x 318 me_ bob :End of /WHOIS list.\r\n"), assert(last(b).rfind("\u2514", 0) == 0 && s->whois.empty());
             feed(":x 312 me_ bob x :y\r\n"), assert(!has(last(b), "server"));  // after the end: a plain line again
         }
+        for (const char* n : {"372", "375", "232", "308", "720", "721"})  // MOTD and rules lines, "- " in front or not
+            feed(std::string(":x ") + n + " me_ :  /\\_/\\  art\r\n"), assert(has(last(s->status), "art") && has(c.web_line(s->status->lines.back()), "\"bk\":\"m\""));
+        feed(":x 376 me_ :End of /MOTD command.\r\n"), assert(!s->status->lines.back().badge_kind);  // and only those
         {  // the webchat's right clicks: an op's nick menu, the channel tab's
             std::string id = std::to_string(b->id), nm = all(c.web_input("{\"t\":\"menu\",\"buf\":" + id + ",\"nick\":\"x\"}")), tm = all(c.web_input("{\"t\":\"menu\",\"buf\":" + id + "}"));
             assert(has(nm, "[\"Kickban\",\"/kickban x\"]") && has(nm, "[\"Mention\",\"x: \"]") && has(nm, "/ctcp x VERSION"));
