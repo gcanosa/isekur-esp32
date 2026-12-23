@@ -80,7 +80,11 @@ std::string ign_addr(const std::string& nick, const std::string& userhost, int t
 // one setting as the Settings windows show it (the webchat's and the console's): where it is kept, its value, default, and the group it sits in
 struct SetRow { std::string sec, key, val, def, cat, head, help; bool secret = false; std::vector<std::string> choices; };
 enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR, HOST };  // HOST (last: the numbers are kept in files): someone's host (CHGHOST) or real name (SETNAME)
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; std::string whisper = {}; };  // whisper: a private message shown in a channel's tab (+draft/channel-context), the other side's nick  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices, 'n' /names' grid  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; std::string whisper = {}; };  // whisper: a private message shown in a channel's tab (+draft/channel-context), the other side's nick  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices, 'n' /names' grid, 'm' a MOTD, 'w' a whois (one line of several rows, see whois_text), 'h' /help (the same, see help.cpp), 't' 'l' the /list table's header and rows  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+constexpr size_t WHOIS_LABEL = 11;  // a whois row's label column (whois_text)
+std::string whois_text(const std::map<std::string, std::string>& w);
+// a theme's [formats] whois: that block in the theme's own rows, colored with mIRC codes. "\v" in one: where the rows it wraps onto start
+std::vector<std::string> whois_own(const std::string& format, const std::string& block);
 // e2e_effect, as iSekur's: a line (de)crypts in E2E_FX_MS. Incoming: noise settles into the text, left to right with a little scatter;
 // your own: a band of noise sweeps over it. Text char i of n at now: the glyph to draw instead, or 0 to draw it as is
 constexpr long long E2E_FX_MS = 450;
@@ -162,7 +166,8 @@ struct Server {
     struct BanEntry { std::string mask, setter; time_t ts; };
     struct BanList { std::string chan, err; char mode = 'b'; std::vector<BanEntry> v; bool loading = false; time_t at = 0; };
     BanList bl;  // the list the webchat's ban window asked for last
-    std::string whois;  // irc_lower(nick) between its 311 and 318: the lines get a frame
+    std::string whois;  // irc_lower(nick) between its 311 and 318
+    std::map<std::string, std::string> who;  // what that whois said so far, by label ("nick": the nick itself)
     int cap_wait = 0;       // CAP REQ lines not answered yet
     std::string statusmsg;  // 005 STATUSMSG: the prefixes a message to part of a channel may have (@#chan)
     std::set<std::string> who_auto;  // channels whose WHO (after our join) is coming: its replies aren't shown
@@ -265,6 +270,14 @@ std::string rnd_bytes(size_t n);
 std::string backup_seal(const std::vector<std::pair<std::string, std::string>>& files, const std::string& key, const std::string& salt);
 std::string backup_salt(const std::string& in);
 bool help_has(const std::string& name);  // help.cpp: /help <name> has its details
+const CmdInfo* find_command(const std::string& name);  // name or alias, no "/"
+// where in a command's usage what's typed after it is: "at", the fields (from, to) of the usage; opts, the fixed words that fit; bad: none does
+struct UsageAt { std::vector<std::pair<size_t, size_t>> at; std::vector<std::string> opts; bool bad = false; };
+UsageAt usage_at(const std::string& usage, const std::string& args);
+bool nick_arg(std::string usage, size_t i, const std::string& first);  // does word i of the arguments take a nick?
+std::string perform_show(const std::string& v);  // "/cmd && /cmd" as shown: passwords as ********
+struct Key;
+const Key* key_info(const std::string& sec, const std::string& k);
 size_t guide_pages();
 const std::vector<const char*>& guide_page(size_t i);
 bool ver_newer(const std::string& a, const std::string& b);  // update.cpp: 0.2.0-esp32 after 0.1.9
@@ -443,6 +456,8 @@ struct Core {
     bool no_log = false;  // /grep: what it prints isn't logged
     bool more_cmd(Buffer* b, const std::string& cmd, std::string args);
     std::map<std::string, std::string> keymap() const;  // keys.cpp: "M-Right" -> "next_server", the defaults and [keys]
+    std::vector<std::pair<std::string, std::string>> arg_names(const Buffer* b, const std::string& cmd, const std::vector<std::string>& before) const;  // the names known for a command's next word, with a note
+    std::string web_cmds() const;                        // its "cmds": the commands and your aliases
     std::string web_keys() const;                        // the webchat's "keys" message
     void keys_cmd(Buffer* b, std::string args);
     std::function<std::string(const std::string&)> sys_part;
@@ -465,7 +480,8 @@ struct Core {
     void ban_edit(Buffer* b, char mode, bool add, const std::string& mask);
     bool ban_reply(Server* s, const Msg& m);
     bool whois_reply(Server* s, const Msg& m, Buffer* to);
-    void names_table(Buffer* to, Buffer* c);  // /names and the join's list, as iSekur's table  // /whois framed, as iSekur shows it
+    void whois_show(Server* s, Buffer* b);
+    void names_table(Buffer* to, Buffer* c);  // /names and the join's list, as iSekur's table
     std::string web_bans(Buffer* b);
     std::vector<std::pair<std::string, Style>> bar_items(Server* s);  // /statusbar's, for the console and the webchat
     std::vector<std::pair<std::string, std::string>> nick_menu(Buffer* b, const std::string& nick);  // the webchat's right clicks (webmsg.cpp)
@@ -558,6 +574,9 @@ struct Core {
     void close(Buffer* b);
     void select(Buffer* b);
     void print(Buffer* b, LK k, const std::string& text, const std::string& nick = "", bool self = false);
+    void did(const std::string& text);  // a command's "it's done": the first tab and the status bar, not the chat
+    std::string flash;  // that word, until flash_until
+    long long flash_until = 0;
     void info_note(Buffer* b, const std::string& text);  // an iSekur notice: its text behind an INFO badge
     char next_badge = 0;
     void exec(Buffer* b, const std::string& text);  // what was typed in tab b: a command or a message
@@ -602,6 +621,7 @@ private:
     void changed(Buffer* b, bool nicks = false) { b->web_dirty = true, b->web_nicks |= nicks, ver++; }
 };
 struct Key { const char *sec, *key, *def, *choices; bool secret; const char* group; const char* help = ""; };
+std::string key_show(const Key& k, const std::string& v);  // a setting's value as shown: a secret, or a password in perform, as ********
 extern const std::vector<Key> KEYS;  // every setting; sec "server": each [server.<name>]
 std::string net_label(const Server* s);
 std::string ctcp_version();  // as iSekur's: client, version, where it runs, a tagline and a link (CTCP VERSION and /sv)
@@ -632,19 +652,22 @@ private:
     int hist_tab = 0;  // whose Buffer::sent hist_at counts in
     bool paste = false, stale = true, unfold = false;  // unfold: Alt+E, every event as its line
     long long bottom = -1;  // scrolled back: the line number at the bottom; -1: the newest
-    int scr_buf = 0, page = 10;
+    int skip = 0, move = 0;  // how many of its rows are below the edge; rows to scroll at the next draw (up: > 0)
+    int scr_buf = 0, page = 10;  // page: a screen of rows, less one
     unsigned seen = ~0u, tint_seen = 0;
     Saver saver;
     long long saver_at = 0;
-    std::string clock, comp_head, comp_tail;
+    std::string clock;
     std::vector<std::string> comp;
-    size_t comp_at = 0;
+    size_t comp_at = 0, comp_start = 0;
     void key(uint32_t cp);
     void sequence(const std::string& s);
     void enter_key();
     void complete();
-    bool emoji_word() const;
-    std::vector<std::pair<std::string, std::string>> suggest() const;
+    struct Sugg { std::string word, sep, val; bool last = false, info = false; std::vector<std::pair<size_t, size_t>> at = {}; bool bad = false; };  // last: no space after it; info: to read, not to pick; at: the marked fields of sep
+    int suggest(std::vector<Sugg>& out) const;  // where in the line what they replace starts; -2: only something to read, -1: nothing
+    size_t taken_to(size_t from, const std::string& w) const;
+    std::array<int, 5> sugg_box = {};  // the list as drawn: x, y, x1, its rows, the first one shown
     int sugg_sel = -1;      // Up/Down's highlight in that list, -1 none; Enter or Tab puts it in the line
     bool browsing() const;  // the line is the history entry Up/Down brought back, unedited: no list then (Up/Down are history's)
     void sugg_take();

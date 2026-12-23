@@ -572,7 +572,7 @@ extern "C" void app_main() {
     core.start_net = net_start;
     core.wifi_apply = [] { do_wifi = true; };
     core.web_apply = [] { do_web = true; };
-    core.login_changed = [] { do_web = do_bnc = true; };
+    core.login_changed = [] { web_logout(), do_web = do_bnc = true; };
     core.reboot = [] { do_reboot = true; };
     ota_start();
     core.board_files = [] { return std::vector<std::pair<std::string, std::string>>{{"bnc.crt", board_crt}, {"bnc.key", board_key}}; };

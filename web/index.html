@@ -246,16 +246,41 @@ a.chan, .who { cursor: context-menu; } .who:hover { text-decoration: underline; 
 .l:is(.art, .motd, .names) .tx, #abanner { font-family: var(--grid); }
 html.propfont .l:is(.art, .motd, .names) .tx { font-size: .85em; }  /* beside a proportional font (lounge) a monospaced one of the same size looks much bigger */
 .l.art > :is(.ts, .nk, .tx) { padding-block: 0; line-height: 1; }  /* the banner's block letters (██╗): rows touch, as in the terminal */
+/* a whois: a card in the theme's colors, the terminal's block (whois_rows) with the same fields. --nc: the nick's color */
+.l.whois .nk { visibility: hidden; } .l.whois .tx { padding-block: .375rem; white-space: normal; }
+.wc { max-width: 40rem; overflow: hidden; border: 1px solid var(--t-win-line); border-radius: var(--rad2); background: var(--t-card); color: var(--t-card-fg, var(--fg)); font: .9375rem/1.5 var(--ui); }
+.wc .top { display: flex; align-items: center; gap: .75rem; padding: .75rem 1rem; border-bottom: 1px solid var(--t-rail); }
+.wc .av::before { content: attr(data-c); }  /* not text: a copy leaves it out */
+.wc .av { flex: none; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 50%; font-size: 1.125rem; font-weight: 700; color: var(--nc); background: color-mix(in srgb, var(--nc) 16%, transparent); }
+.wc .id { flex: 1; min-width: 0; line-height: 1.375rem; overflow-wrap: anywhere; } .wc .id > * { display: block; } .wc .id b { font-size: 1.0625rem; color: var(--nc); }
+.wc .tags { flex: none; align-self: start; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .375rem; max-width: 50%; }
+.wc .tags span { display: inline-flex; align-items: center; gap: .3125rem; padding: 0 .5625rem; border-radius: 99px; font-size: .8125rem; line-height: 1.5rem; color: var(--t-tag-fg, inherit); background: color-mix(in srgb, var(--tc) 16%, transparent); }
+.wc .tags svg { flex: none; width: .875rem; height: .875rem; color: var(--tc); }
+.wc dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .375rem 1.25rem; margin: 0; padding: .75rem 1rem; }
+.wc dt { color: var(--t-dim); } .wc dd { margin: 0; overflow-wrap: anywhere; } .wc dd > div { display: block; } .wc dd small { font-size: inherit; color: var(--t-dim); } .wc code { font: .875em/1.5 var(--grid); }
+.l .wc a:not(.chan) { color: inherit; }
+.wc .chs { display: flex; flex-wrap: wrap; gap: .25rem .375rem; } .wc .chs span { padding: 0 .5rem; border-radius: 5px; background: var(--soft); }
+.l .wc a.chan { color: var(--t-card-link); text-decoration: none; } @media (hover: hover) { .l .wc a.chan:hover { text-decoration: underline; } }
+.wc .chs i { margin-right: .125rem; font-weight: 700; color: var(--t-chop); } .wc .chs i.v { color: var(--t-chv); }
+:is(.win-95, .classic) .wc :is(.av, .tags span, .chs span), :is(.win-95, .classic) .wc { border-radius: 0; }
 .l .nc { display: inline-block; white-space: pre; } .l .nc .nb { color: var(--t-dim); } .l .nc .nn { color: var(--fg); }  /* /names */
 .l .nc .op { color: var(--nicklist_op-fg, #ff9e64); } .l .nc .voice { color: var(--nicklist_voice-fg, #9ece6a); }
 .l.table { display: block; } .l.table > :is(.ts, .nk) { display: none !important; } .l.table .tx { padding: 0; border: 0; }  /* the /list table and the guide: the whole width */
-.l.hdr .tx { cursor: pointer; } @media (hover: hover) { .l.chrow:hover { background: var(--soft); cursor: pointer; } }
+/* its columns: number, name, users, topic; the header stays in sight */
+.l:is(.hdr, .chrow) .tx { display: grid; grid-template-columns: 2.75rem calc(var(--cn, 20) * var(--cw, 1.02ch)) 5rem minmax(0, 1fr); column-gap: 1rem; padding-block: .3125rem; border-bottom: 1px solid var(--t-rail); white-space: normal; }
+html.propfont .l:is(.hdr, .chrow) .tx { --cw: .85ch; }  /* a name's letters are narrower than a 0 there */
+.l.hdr { position: sticky; top: 0; z-index: 1; background: var(--bg); } .l.hdr .tx { color: var(--t-dim); } .l.hdr .tx > * { font-weight: 600; }  /* not on .tx: a bold ch is wider, its columns would be too */
+.l.hdr button { padding: 0; border: 0; background: none; text-align: left; } .l.hdr button:nth-of-type(2), .l.chrow .u { text-align: right; } @media (hover: hover) { .l.hdr button:hover { color: var(--fg); } }
+.l :is(.n, .u) { font-variant-numeric: tabular-nums; } .l:is(.hdr, .chrow) .n { text-align: right; color: var(--t-dim); }
+.l.chrow .tx > a.chan { font-weight: 600; color: var(--fg); text-decoration: none; } .l.chrow .u { color: var(--t-dim); } .l.chrow :is(.u1, .u2, .u3) { font-weight: 600; } .l.chrow .u1 { color: var(--t-ev-join); } .l.chrow .u2 { color: var(--status_warn-fg, var(--t-ev-join)); } .l.chrow .u3 { color: var(--t-marker); }
+.l.chrow .md { font-size: .8125em; color: var(--t-dim); } .l.chrow .tp { min-width: 0; }
+@media (hover: hover) { .l.chrow:hover { background: var(--soft); cursor: pointer; } }
 .l.gbtns { position: sticky; bottom: 0; z-index: 1; background: var(--bg); }  /* *guide's Prev / Next */
 /* a mark is a row like the others: its words end in the nick column, its line is in the text's */
 .newmark, .daymark { display: grid; grid-template-columns: minmax(max-content, calc(var(--time) + var(--nick) - .75rem)) .75rem minmax(0, 1fr); justify-items: end; align-items: center; padding: 0 1rem; font-size: .8125rem; line-height: 2.25rem; white-space: nowrap; }
 .newmark { font-weight: 600; color: var(--t-marker); } .daymark { color: var(--day-fg, var(--t-dim)); }
 :is(.newmark, .daymark)::after { content: ""; grid-column: 3; justify-self: stretch; align-self: stretch; border-left: 1px solid var(--t-rail); background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat; }
-.daymark::after { background-image: linear-gradient(var(--t-rail), var(--t-rail)); }
+.daymark::after { background-image: linear-gradient(color-mix(in srgb, currentColor 50%, transparent) 0 0); }  /* half its color, as in the inline layout */
 /* timestamp_align = right: the time in its own column at the right edge */
 .tsright .l { grid-template: "nk tx ts" / var(--nick) minmax(0, 1fr) var(--time); } .tsright .l .ts { text-align: right; }
 .tsright :is(.newmark, .daymark) { grid-template-columns: minmax(max-content, calc(var(--nick) - .75rem)) .75rem minmax(0, 1fr); }
@@ -266,6 +291,16 @@ html.propfont .l:is(.art, .motd, .names) .tx { font-size: .85em; }  /* beside a 
 .inline .l { display: block; padding: .0625rem 1rem; }
 .inline .l > :is(.ts, .nk, .tx) { display: inline; margin: 0; padding: 0; border: 0; border-radius: 0; font-size: 1rem; line-height: inherit; }
 .inline .l.art { padding-block: 0; line-height: 1; }
+/* /help: one block, the list in two columns; a row's rest goes on under its text */
+.l.lhelp > .tx { white-space: normal; } .inline .l.lhelp { display: flex; gap: 1ch; } .inline .l.lhelp > .tx { flex: 1; min-width: 0; } .inline .l.lhelp > .nk { display: none; } .inline.tsright .l.lhelp > .ts { order: 1; }
+.help { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); column-gap: 2ch; max-width: 80ch; color: var(--fg); overflow-wrap: anywhere; } .help > div { grid-column: 1 / -1; } .help > span:nth-of-type(odd) { padding-left: 1ch; }
+.help .nb { white-space: nowrap; } .help .gap { height: .75em; } .help .pt { display: grid; grid-template-columns: 2ch minmax(0, 1fr); } .help .in { padding-left: 3ch; text-indent: -2ch; }
+.help .c { font-weight: 600; color: var(--link, var(--accent2)); } .help .a { color: var(--t-dim); } .help .in .c { font-weight: 400; } .help .h { font-weight: 700; } .help a.chan { color: inherit; text-decoration: none; }
+/* a whois in a theme's own wording: a row each, a long one goes on --h characters in; --tw: its time's */
+.l.wown .tx { white-space: normal; } .wr { white-space: pre-wrap; overflow-wrap: anywhere; } div.wr { padding-left: calc((var(--h) + var(--tw)) * 1ch); text-indent: calc((var(--h) + var(--tw)) * -1ch); }
+.inline .wr .ts { margin: 0; padding: 0; font-size: 1rem; } .inline .l .wr span.ts::after { content: none; }
+/* the /list table keeps its columns there, close together as a terminal has them */
+.inline .l:is(.hdr, .chrow) > .tx { display: grid; --cw: 1ch; column-gap: 2ch; } .inline .l.hdr > .tx { border-bottom: 1px solid var(--t-dim); }
 .inline .l :is(.ts, .nk):not(:empty)::after { content: " "; }
 .inline.tsright .l { display: flow-root; }  /* an empty line keeps its floated time, not the next line's row */
 .inline.tsright .l .ts { float: right; margin-left: .75rem; } .inline.tsright .l .ts::after { content: none; }
@@ -632,6 +667,7 @@ kbd { display: inline-block; min-width: 1.75em; padding: .125rem .4375rem; borde
 #sugg div { padding: .1875rem .625rem; border-radius: var(--rad); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 #sugg div.info { cursor: default; white-space: normal; }  /* a /set key's value and what it is: read, not picked */
 #sugg .w { color: var(--set_key-fg, var(--t-win-accent)); } #sugg .s { color: var(--sugg_usage-fg, var(--muted)); } #sugg .v { color: var(--set_value-fg, var(--fg)); } #sugg .cmd .v { color: var(--sugg_desc-fg, var(--muted)); }
+#sugg .f { color: var(--set_key-fg, var(--t-win-accent)); font-weight: 600; text-decoration: underline; text-underline-offset: .2em; } #sugg .f.bad { color: var(--dlg-err, var(--err)); }  /* a command's usage: the field being typed; what's typed can't be one */
 #sugg div.on { background: var(--sel-bg); color: var(--sel-fg); } #sugg div.on span { color: inherit !important; }  /* a nick's own color is set on it */
 #sugg.nk { background: var(--t-bg); --fg: var(--t-fg); --muted: var(--t-dim); }  /* nicks in their colors, which are made for the chat's background; where each was seen in a quieter one */
 #sugg .n.away { opacity: .55; } #sugg .n .t { margin-left: .625rem; font-size: .8125rem; color: var(--muted); }
@@ -729,10 +765,13 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
   .l.hl { margin-top: var(--lgap); padding-block: .375rem; } .l.hl .nk { margin: 0 0 .125rem; } :where(.hlflat) .l.hl .nk { margin: 0; padding: 0; }
   /* "nick text" in one flow: a theme without a nick column, and web_compact, which keeps the time (at the right) */
   :is(.inline, .compact) .l { display: flow-root; margin: 0; padding-block: .125rem; } :is(.inline, .compact) .l.art { padding-block: 0; }
+  .l .wr { --tw: 0 !important; } .l .wr.far { --h: 2 !important; }  /* its time isn't shown; a long nick would leave a strip for the text */
   :is(.inline, .compact) .l > :is(.nk, .tx) { display: inline; padding: 0; font-size: 1rem; line-height: 1.45; } .compact .l .nk { padding-right: .5rem; } .compact .l .ts { display: block; float: right; margin-left: .75rem; } .inline .l .ts { display: none; }
   .compact .l.hl .nk { margin-right: .5rem; padding: 0 .375rem; }
   /* a MOTD (and /whois) is drawn in columns: text as small as its widest row needs (--cols: motdFit()), so none wraps. .62: a monospaced letter's width */
   :root .l.l.motd { display: block; margin: 0; padding: 0 max(.875rem, env(safe-area-inset-right)) 0 max(.875rem, env(safe-area-inset-left)); } :root .l.l.motd > :is(.nk, .ts) { display: none; }
+  .l:is(.hdr, .chrow) .tx { grid-template-columns: minmax(0, 1fr) auto; } .l:is(.hdr, .chrow) .n, .l.hdr .tx > :last-child { display: none; } .l.chrow .tp { grid-column: 1 / -1; }  /* /list: name and users, the topic under them */
+  .l.l.whois { display: block; } .l.whois .nk { display: none; } .wc .top { flex-wrap: wrap; } .wc .tags { flex-basis: 100%; justify-content: flex-start; max-width: none; }  /* a whois: the whole width, its tags under the name */
   :root .l.l.motd > .tx { display: block; line-height: 1.4; font-size: min(.8125rem, calc((100vw - max(.875rem, env(safe-area-inset-left)) - max(.875rem, env(safe-area-inset-right))) / (var(--cols, 80) * .62))); }
   :is(.newmark, .daymark) { display: flex; gap: .75rem; padding: 0 .875rem; }
   :is(.newmark, .daymark)::before, :is(.newmark, .daymark)::after { content: ""; flex: 1; height: 1px; align-self: center; border: 0; background: currentColor; opacity: .5; }
@@ -1189,7 +1228,7 @@ const MARK = {join: "→", part: "←", quit: "←", error: "!"}, MARK_TERM = {j
 // a line made only of block and box-drawing characters (the startup banner's letters): its rows must touch, so no line spacing
 const isArt = x => { const p = (x || "").replace(/\x03(?:\d{1,2}(?:,\d{1,2})?)?|\x04(?:[0-9a-fA-F]{6}(?:,[0-9a-fA-F]{6})?)?|[\x02\x0f\x16\x1d\x1f]/g, ""); return /^[\s\u2500-\u259f]+$/.test(p) && /[\u2550-\u256c\u2580-\u259f]{4}/.test(p); };
 // a server's MOTD, oper MOTD or rules: marked "m" by iSekur. One restored from the log or the last session has only its text: "- " starts it on most servers (not InspIRCd)
-const isMotd = l => l.bk === "m" || l.k === "info" && !l.bd && !l.bk && /^-( |$)/.test(l.x || "");
+const isMotd = l => l.bk === "m" || l.k === "info" && !l.bd && !l.bk && /^(-( |$)|[╭│╰][ ─])/.test(l.x || "");
 const topTab = b => b.name === "*channels" || b.name === "*guide";  // read from the top, in the whole width
 // /names: one box per "[@nick   ]" cell, so a line never breaks inside one; colors as tui.cpp's
 function namesGrid(tx, x) {
@@ -1200,6 +1239,121 @@ function namesGrid(tx, x) {
     tx.append(box);
   });
 }
+// /whois: iSekur's block (whois_text: "╭─ nick ───", "│ Label      value" rows, "╰───") as a card; the terminal draws the same fields in a frame
+const WHOIS_LABEL = 11, WHOIS_ICO = {Secure: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', Logged: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  Bot: '<rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9V5M9 14h.01M15 14h.01"/>', oper: '<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/>'};
+WHOIS_ICO.Registered = WHOIS_ICO.Logged;
+// /help's block (Core::help): bold is a command, italic what it takes, underlined a heading; a tab starts the second column
+function helpEl(tx, x) {
+  const box = tx.appendChild(el("div", "help"));
+  const put = (e, s) => { mirc(e, s); for (const t of e.children) { const y = t.style; t.className = y.textDecoration ? "h" : y.fontStyle ? "a" : y.fontWeight ? "c" : ""; t.removeAttribute("style"); if (!t.children.length) t.replaceChildren(...t.textContent.split(/(\s+)/).map(w => /^-./.test(w) ? el("span", "nb", w) : w)); } return e; };  // "-name" isn't broken after its dash
+  for (const r of x.split("\n")) {
+    const [a, v] = r.split("\t");
+    if (v !== undefined) box.append(put(el("span"), a.trim()), " ", put(el("span"), v), "\n");
+    else if (r[0] === "•") { const d = el("div", "pt"); d.append(el("span", "", "• "), put(el("span"), r.slice(2))); box.append(d, "\n"); }
+    else box.append(put(el("div", !r ? "gap" : r[0] === " " ? "in" : ""), r.trim()), "\n");
+  }
+}
+function whoisEl(b, x) {
+  const rows = x.split("\n"), nick = rows[0].replace(/^╭─ /, "").replace(/ ─+$/, ""), f = new Map(); let k = "";
+  for (const r of rows.slice(1, -1)) {
+    k = r.slice(2, 2 + WHOIS_LABEL).trim() || k;
+    f.set(k, [...(f.get(k) || []), r.slice(2 + WHOIS_LABEL)]);
+  }
+  const c = el("div", "wc"), top = el("div", "top"), id = el("div", "id"), who = el("b", "", nick), name = el("span"), dl = el("dl");
+  let col = rgb(ircLower(nick) === ircLower(b.me || "") ? theme.self || ((theme.el || {}).msg_self || {}).fg : nickColor(nick));
+  const card = rgb(getComputedStyle(document.documentElement).getPropertyValue("--t-card"));
+  for (let i = 0; col && card && i < 4; i++) col = readOn([col], mixc(card, col, .16));  // it reads on the card and on its own circle, a tint of it
+  c.style.setProperty("--nc", col ? hexc(col) : "var(--t-card-fg, var(--fg))");
+  if (b.type && b.type !== "status") who.className = "who", who.dataset.nick = nick;  // right click: the nick's menu
+  mirc(name, (f.get("Name") || [""]).join(" "));
+  id.append(who, "\n", name);
+  const av = el("span", "av"); av.dataset.c = ([...nick][0] || "").toUpperCase();
+  top.append(av, id);  // the "\n" and " " between the pieces aren't drawn: they are for a copy
+  const tags = (f.get("Status") || []).join("  ").split(/\s*✓ /).filter(Boolean);
+  if (tags.length) {
+    const t = el("div", "tags");
+    for (const s of tags) {
+      const kind = /^(Secure|Logged|Registered|Bot)\b/.exec(s)?.[1] || "oper", e = el("span");
+      e.style.setProperty("--tc", kind === "oper" ? "var(--status_warn-fg, #e6a23c)" : "var(--t-ok)");
+      e.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${WHOIS_ICO[kind]}</svg>`;  // ours, no text in it
+      e.append(s); t.append(" ", e);
+    }
+    top.append("\n", t);
+  }
+  for (const [key, vals] of f) {
+    if (key === "Name" || key === "Status") continue;
+    const d = el("dd");
+    if (key === "Channels") {
+      d.className = "chs";
+      for (const ch of vals.join(" ").split(/ +/).filter(Boolean)) {
+        const m = /^([~&@%+!]*)(?=[#&+!])(.*)$/.exec(ch) || ["", "", ch], s = el("span"), a = el("a", "chan", m[2]);  // "@#chan", "@&local", "&local": the marks before the name
+        if (m[1]) s.append(el("i", m[1] === "+" ? "v" : "", m[1]));
+        a.title = "Right click or double click: join " + m[2]; s.append(a); d.append(" ", s);
+      }
+    } else if (key === "Server") {
+      const [srv, ...about] = vals.join(" ").split("  "), s = el("small"); mirc(s, about.join("  ")); d.append(srv, " ", s);
+    } else for (const v of vals) { const r = el(/^(Address|Real host|TLS)$/.test(key) ? "code" : "div"); mirc(r, v); d.append(r); }
+    dl.append("\n", el("dt", "", key), " ", d);
+  }
+  c.append(top, dl); return c;
+}
+// a theme's [formats] whois (irssi, bitchx, mirc...): the block in that client's rows; whois_own in src/irc.cpp is the same and explains it
+const WHOIS_WORD = {Name: "name", Away: "away", Address: "address", "Real host": "real", Server: "server", Channels: "channels", Modes: "modes", Idle: "idle", "Signed on": "signon", TLS: "tls"};
+const WHOIS_COL = {k: "01", r: "05", g: "03", y: "07", b: "02", m: "06", p: "06", c: "10", w: "15", K: "14", R: "04", G: "09", Y: "08", B: "12", M: "13", P: "13", C: "11", W: "00"};
+function whoisOwn(fmt, x) {
+  const v = {nick: "", about: "", status: "", info: ""}, many = {status: [], info: []}, out = []; let k = "";
+  for (const w of Object.values(WHOIS_WORD)) v[w] = "";
+  for (const r of noMirc(x).split("\n")) {
+    if (r.startsWith("╭─ ")) { v.nick = r.slice(3).replace(/ ─+$/, ""); continue; }
+    if (!r.startsWith("│ ")) continue;
+    const t = r.slice(2 + WHOIS_LABEL); k = r.slice(2, 2 + WHOIS_LABEL).trim() || k;
+    if (k === "Info") many.info.push(t);
+    else if (k === "Status") many.status.push(...t.split(/ *✓ /).filter(Boolean).map(s => s === "Secure" ? "using a secure connection" : s.startsWith("Logged in") ? "l" + s.slice(1)
+      : s === "Registered" ? "a registered nick" : s === "Bot" ? "a bot" : (/^[AEIOU]/.test(s) ? "an " : "a ") + s));
+    else if (Object.hasOwn(WHOIS_WORD, k)) v[WHOIS_WORD[k]] = t;
+  }
+  const at = v.server.indexOf("  "); if (at >= 0) v.about = v.server.slice(at + 2), v.server = v.server.slice(0, at);
+  if (v.tls) many.status = many.status.map(s => s === "using a secure connection" ? s + " [" + v.tls + "]" : s);
+  v.channels = v.channels.replace(/  +/g, " ");
+  const paint = t => t.replace(/%([krgybmpcwKRGYBMPCWn_|])/g, (_, c) => c === "n" ? "\x0f" : c === "_" ? "\x02" : c === "|" ? "\v" : "\x03" + WHOIS_COL[c]);
+  for (const row of fmt.split("\\n")) {
+    const w = row.includes("$status") ? "status" : row.includes("$info") ? "info" : "";
+    for (const val of w ? many[w] : [""]) {
+      if (w) v[w] = val;
+      const o = barFormat("{" + row + "}", v).map(([t, isVal]) => isVal ? t : paint(t)).join("");
+      if (o) out.push(o);
+    }
+  }
+  return out;
+}
+// ... drawn: a block per row, the time in front of each where the line has no columns
+function whoisRows(tx, fmt, x, ts) {
+  const inline = (theme.lay || {}).nick_width === "0", t = inline && ts && theme.tsa !== "right" ? ts + " " : "";
+  whoisOwn(fmt, x).forEach((row, i) => {
+    const d = el(i ? "div" : "span", "wr"), h = row.indexOf("\v");
+    const n = h < 0 ? 0 : noMirc(row.slice(0, h)).length;
+    d.style.setProperty("--h", n); d.style.setProperty("--tw", t.length); d.classList.toggle("far", n > 20);
+    if (i && t) d.append(el("span", "ts", t));
+    const lead = row.slice(0, Math.max(h, 0));
+    mirc(d, (/^[^ ]+ [^ ]*$/.test(lead) ? lead.replace(" ", "\u00a0") : lead) + row.slice(h + 1));  // "*** ", "[nick] ": what follows stays beside it, however long
+    tx.append(i ? "\n" : "", d);
+  });
+}
+// a row of the /list table (list_table: "  1.  #chan     12  topic", or its header) in its columns. --cn: the name column, as wide as iSekur made it
+function listRow(tx, l) {
+  const from = (/^ *(#|\d+\.)  /.exec(l.x) || [""])[0].length, to = l.bk === "t" ? l.x.lastIndexOf("  Topic") : (/^ *\d+\. +\S+ +\d+/.exec(l.x) || [""])[0].length;
+  tx.style.setProperty("--cn", Math.min(30, Math.max(7, to - 9 - from)));  // 9: "  " and the users, 7 wide
+  if (l.bk === "t") {
+    const by = (w, k) => { const s = el("button", "", (l.x.match(new RegExp(w + "( [\u25B2\u25BC])?")) || [w])[0]); s.type = "button"; s.dataset.sort = k; s.title = "Sort by " + (k === "name" ? "name" : "users"); return s; };
+    tx.append(el("span", "n", "#"), " ", by("Channel", "name"), " ", by("Users", "users"), " ", el("span", "", "Topic"));
+  } else {
+    const [, n, c, u, t] = /^ *(\d+)\. +(\S+) +(\d+)(?:  )?(.*)$/.exec(l.x) || ["", "", "", "", l.x], a = el("a", "chan", c), tp = el("span", "tp"), m = /^(\[\+[^\]]*\]) ?(.*)$/.exec(t);
+    if (m) tp.append(el("span", "md", m[1]), " ");  // the server's modes
+    mirc(tp, m ? m[2] : t);
+    tx.append(el("span", "n", n), " ", a, " ", el("span", "u" + (u >= 1000 ? " u3" : u >= 100 ? " u2" : u >= 10 ? " u1" : ""), u), " ", tp);
+  }
+}
 function lineEl(b, l) {
   const d = document.createElement("div");
   // noise: a join, part, quit, nick or host change of someone else, or a channel mode change (a kick and a topic change aren't); idle: they hadn't spoken lately (/quiet smart hides those)
@@ -1209,6 +1363,7 @@ function lineEl(b, l) {
   d.de_ = l.de, d.dy_ = l.dy;
   const nk = document.createElement("span"); nk.className = "nk";
   const tx = document.createElement("span"); tx.className = "tx";
+  const own = (theme.fm || {}).whois;  // a theme that words a whois as the client it copies
   if (l.k === "msg") {
     const e = b.nickmap && b.nickmap.get(ircLower(l.n));
     nk.textContent = (e && e[0] ? e[0][0] : "") + l.n;
@@ -1222,20 +1377,21 @@ function lineEl(b, l) {
     mirc(tx, l.x); tx.src_ = l.x;
   } else if (l.k === "action") { nk.textContent = "*"; mirc(tx, tx.src_ = l.n + " " + l.x); }
   else if (l.k === "notice") { nk.textContent = "-" + l.n + "-"; mirc(tx, tx.src_ = l.x); }
-  else { nk.textContent = classicTheme() ? MARK_TERM[l.k] || "--" : MARK[l.k] || "·"; l.bk === "n" ? namesGrid(tx, l.x) : mirc(tx, l.x); }
+  else { nk.textContent = classicTheme() ? MARK_TERM[l.k] || "--" : MARK[l.k] || "·"; l.bk === "h" ? helpEl(tx, l.x) : l.bk === "n" ? namesGrid(tx, l.x) : l.bk === "w" ? own !== undefined ? whoisRows(tx, own, l.x, ts.textContent) : tx.append(whoisEl(b, l.x)) : l.bk === "l" || l.bk === "t" ? listRow(tx, l) : mirc(tx, l.x); }
   if (l.k !== "msg" && l.k !== "notice" && l.k !== "action" && (theme.lay || {}).event_marker) {  // [colors] event_marker(_mid), as tui.cpp
     const m = [...(l.k === "info" && b.home ? "" : theme.lay.event_marker)];
     nk.textContent = "";
     if (m.length) nk.append(el("span", "mk", m[0]), el("span", "mkm", m.slice(1, -1).join("")), el("span", "mk", m.length > 1 ? m[m.length - 1] : ""));
   }
   if (l.bk === "n") nk.textContent = "", d.classList.add("names");
+  if (l.bk === "h") nk.textContent = "", d.classList.add("lhelp");
+  if (l.bk === "w") d.classList.add(own === undefined ? "whois" : "wown");
+  if (l.bk === "w" && own !== undefined && (theme.lay || {}).nick_width === "0") nk.textContent = "";  // the format writes the marker its client has, or none
   nk.title = l.n;
-  if (b.name === "*channels") {  // the /list table: hints, and the header gets a hand on its column names
-    if (/^\s+#\s+Channel/.test(tx.textContent)) d.classList.add("hdr"), d.title = "Click Channel or Users to sort";
-    else if (/^\s+\d+\.\s+[#&]/.test(tx.textContent)) d.classList.add("chrow"), d.title = "Double click to join";
-  }
+  if (l.bk === "t") d.classList.add("hdr");
+  if (l.bk === "l") d.classList.add("chrow"), d.title = "Double click to join";
   if (l.n && !l.s && b.type !== "status" && (l.k === "msg" || l.k === "notice")) nk.classList.add("who"), nk.dataset.nick = l.n;
-  (tx.mark_ = () => markNicks(tx, b, l))();
+  (tx.mark_ = () => l.bk === "h" || l.bk === "w" && own === undefined || markNicks(tx, b, l))();  // a whois has its nick marked already
   d.oncontextmenu = e => { const w = e.target.closest(".who"); if (w) askMenu(e, w.dataset.nick, b.id); };  // b.id: a /split pane's own tab
   if (l.bd) tx.prepend(el("span", "badge " + (l.bk || "p"), l.bd), " ");  // iSekur's notices (INFO), a plugin's lines (its name)
   if (topTab(b)) d.classList.add("table");  // the /list table and the guide: no time, no "--" column, the whole width
@@ -1868,7 +2024,7 @@ document.addEventListener("copy", e => {
     out.push([ts, nk && d.classList.contains("k-msg") && !br ? "<" + nk + ">" : nk, tx].filter(Boolean).join(" "));
   }
   if (!out.length) return;
-  e.clipboardData.setData("text/plain", out.join("\n")); e.preventDefault();
+  e.clipboardData.setData("text/plain", out.join("\n").replace(/\u00a0/g, " ")); e.preventDefault();
 });
 $("#msgs2").addEventListener("click", () => { if (split !== null && (getSelection() || "").toString() === "") select(split); });
 
@@ -2104,15 +2260,19 @@ function tokens() {
   // the empty line's hint is quiet and what you type is strong, or the one looks like the other
   const box = up(bg), hint = readOn([cr(dim, box) < cr(fg, box) * .7 ? dim : mixc(fg, box, .45)], box);
   let typed = fg; for (let i = 0; i < 20 && cr(typed, box) < 1.5 * cr(hint, box); i++) typed = mixc(typed, ink(box), .1);
+  const card = up(bg), ok = readOn([fgOf("join"), [63, 185, 80]], dlg);
   const t = {
     bg, fg, panel, "side-fg": sideFg, "side-dim": readOn([fgOf("tab_quiet") || dim], up(panel, sideFg)), chip, "on-chip": readOn([sideFg], chip), badge, "on-badge": ink(badge),
     upd: readOn([fgOf("input_prompt"), fgOf("tab_data"), fgOf("tab_msg"), fgOf("tabbar")], panel),
     bar, "bar-fg": barFg, "bar-dim": readOn([mixc(barFg, bar, .3)], bar), "bar-seam": cr(bar, bg) < 1.06 ? mixc(bg, line, .55) : bar,
+    // a whois' card, a channel's chip on it (chop, chv: its rank mark), and its tags' text on their tints
+    card, "card-fg": readOn([fg], card), "card-link": readOn([v("--link") || fg], up(card)), chop: readOn([fgOf("nicklist_op"), fg], up(card)), chv: readOn([fgOf("nicklist_voice"), fg], up(card)),
+    "tag-fg": readOn([readOn([fg], mixc(card, ok, .16))], mixc(card, fgOf("status_warn") || [230, 162, 60], .16)),
     dim, rail: mixc(bg, line, .6), marker: readOn([fgOf("marker") || accent], bg), "hl-row": row, "hl-text": readOn([fgOf("hilight_text"), fg], txt), "hl-dim": readOn([dim], row),
     "ev-join": calm(fgOf("join")), "ev-part": calm(fgOf("part")), "ev-quit": calm(fgOf("quit") || fgOf("part")), "ev-info": calm(fgOf("event") || fgOf("info")),
     typed, hint, "nick-dim": readOn([fgOf("nicklist_title") || dim], up(nicks)), more: readOn([bgOf("hilight"), fgOf("hilight"), fgOf("status_hi"), fg], sbar),
     "act-data": readOn([fgOf("tab_data") || fg], sbar), "act-msg": readOn([fgOf("tab_msg") || fg], sbar), "act-hl": readOn([fgOf("tab_hilight") || hl], own || sbar),
-    field, "win-fg": readOn([fg], field), "win-dim": readOn([v("--dlg-dim") || dim], field), "win-line": mixc(dlg, line, .55), "win-accent": readOn([accent || fg], dlg), "go-fg": ink(accent), ok: readOn([fgOf("join"), [63, 185, 80]], dlg),
+    field, "win-fg": readOn([fg], field), "win-dim": readOn([v("--dlg-dim") || dim], field), "win-line": mixc(dlg, line, .55), "win-accent": readOn([accent || fg], dlg), "go-fg": ink(accent), ok,
   };
   for (const [k, c] of Object.entries(t)) set("--t-" + k, c);
 }
@@ -2140,6 +2300,7 @@ function onMsg(ev) {
     if (Date.now() - fontAsked < 2000) flashMsg("Text size " + (parseInt(m.fsize) || 16) + "px", 1500);
   }
   else if (m.t === "themecat") themeCat(m);
+  else if (m.t === "flash") flashMsg(m.x, 4000);  // a command's "it's done": its line is in the console
   else if (m.t === "themesay") m.err ? askBox({title: m.title, text: m.x}) : flashMsg(m.x, 3000);  // why a theme wasn't installed; what uninstalling did
   else if (m.t === "hist") {  // on connect: what was typed in each tab, here or elsewhere (iSekur keeps it until it restarts)
     hists.clear();
@@ -2263,6 +2424,8 @@ function onMsg(ev) {
     $("#app").classList.toggle("flip", split !== null && m.first);
   } else if (m.t === "emoji") {
     emojis = m.list; renderSugg();
+  } else if (m.t === "args") {
+    if (m.key === argKey) argList = m.list, renderSugg();
   } else if (m.t === "cmds") {
     cmds = m.list;
   } else if (m.t === "keys") {
@@ -4126,7 +4289,7 @@ $("#nickbtn").onclick = () => {
   try { localStorage.setItem("nicks", off ? "0" : "1"); } catch (e) {}
 };
 
-let comp = null, cmds = [], setCache = [], setAsked = false, suggSel = -1;
+let comp = null, cmds = [], setCache = [], setAsked = false, suggSel = -1, argKey = "", argList = [];  // argList: the names for the word being typed, argKey: which
 const line = $("#line");
 // the input line shows formatting codes as ␂␃␏␖␝␟ and a paste's newlines as ↵ (the terminal shows
 // them reversed); they go out as the real thing. One character each way, so positions match.
@@ -4217,15 +4380,16 @@ function suggest(s) {
   }
   if (s[0] !== "/" || s.startsWith("//")) return [-1, []];
   const sp = s.indexOf(" "), out = [];
-  const cm = (pfx, slash) => { for (const [n, u, sum] of cmds) if (n.startsWith(ircLower(pfx))) out.push([(slash ? "/" : "") + n, (u ? " " + u : "") + "  ", sum]); };
-  if (sp < 0) { cm(s.slice(1), true); return [0, out]; }
+  if (sp < 0) return [0, cmdRows(s.slice(1), "/")];
   const cmd = ircLower(s.slice(1, sp)), arg = s.slice(sp + 1);
   // "/msg al", "/op alice bo": nicks for the word being typed
   const at = s.lastIndexOf(" ") + 1, word = s.slice(at), nk = cmds.find(c => c[0] === cmd || (c[3] || "").split(" ").includes(cmd)), b = bufs.get(active);
   const words = arg.split(" "), wi = words.length - 1, first = words[0], name = nk ? nk[0] : "";
+  // the usage over the rows that can be picked, the field being typed marked in it ("/kick #chan al": nick)
+  const ua = nk ? usageAt(nk[1], arg) : {at: [], opts: []}, hint = rows => (ua.at.length ? [["/" + cmd, " " + nk[1] + "  ", nk[2], null, 1, ua.at.map(r => [r[0] + 1, r[1] + 1]), ua.bad]] : []).concat(rows);
   if (nk && b && b.net) {
     const cr = chanRows(b, name, nk[1], wi, word);
-    if (cr.length) return [at, cr];
+    if (cr.length) return [at, hint(cr)];
   }
   // "/mode +o al", "/mode #chan +b al": nicks after modes that take one
   const m = /^[+-]/.test(first) ? 0 : 1, modeNick = name === "mode" && wi > m && /[qaohvb]/.test(words[m]);
@@ -4233,7 +4397,7 @@ function suggest(s) {
   const nb = (wi && b && b.net && /^[#&]/.test(first) && [...bufs.values()].find(x => x.net === b.net && ircLower(x.name) === ircLower(first))) || b;
   if (word && nk && b && b.net && (modeNick || nickArg(nk[1], wi, first))) {
     const nr = nickRows(nb, word, true);
-    if (nr.length) return [at, nr];
+    if (nr.length) return [at, touch ? nr : hint(nr)];  // on a phone they are a row of chips
   }
   if (cmd === "set" && wi) {  // "/set cursor b": what it is now and what it is, for as long as the value is typed; under them the values it takes (like the terminal)
     if (!setAsked) setAsked = true, send({t: "settings", buf: active});
@@ -4243,7 +4407,7 @@ function suggest(s) {
     out.push([first, " = ", +secret ? (v ? "********" : "(not set)") : v || (def ? def + "  (default)" : "(not set)"), null, 1]);
     if (hint) out.push(["", "  ", hint, null, 1]);
     const n = out.length;
-    if (wi === 1 && !+secret) for (const o of choices || []) if (o.toLowerCase().startsWith(word.toLowerCase())) out.push([o, "  ", o === v ? "(current)" : ""]);
+    if (wi === 1 && !+secret) for (const o of choices || []) if (o.toLowerCase().startsWith(word.toLowerCase())) out.push([o, "  ", o === v ? "(current)" : "", null, 0, null, false, true]);
     return [out.length > n ? at : -2, out];
   }
   if (name === "setname") {  // like a /set value: the usage and the real name now (a channel's nicklist knows it), for as long as the name is typed
@@ -4253,7 +4417,6 @@ function suggest(s) {
     if (now) out.push(["real name", " = ", now, null, 1]);
     return [-2, out];
   }
-  if (arg.includes(" ")) return [-1, []];
   if (cmd === "set") {  // config keys containing what's typed
     if (!setAsked) setAsked = true, send({t: "settings", buf: active});
     for (const [sec, k, v, def, , secret] of setCache) {
@@ -4262,15 +4425,127 @@ function suggest(s) {
     }
     return [sp + 1, out];
   }
-  if (cmd === "theme") {  // installed themes containing what's typed
+  if (cmd === "theme" && !wi) {  // installed themes containing what's typed
     for (const n of theme.themes || []) if (n.toLowerCase().includes(arg.toLowerCase())) out.push([n, "  ", n === theme.name ? "(current)" : ""]);
     if (arg && "update".startsWith(arg.toLowerCase())) out.push(["update", "  ", "the catalog's themes you have, to their newest version"]);
     return [sp + 1, out];
   }
-  if (cmd === "help") { cm(arg, false); return [sp + 1, out]; }
-  const k = cmds.find(c => c[0] === cmd || (c[3] || "").split(" ").includes(cmd));
-  if (k) { out.push(["/" + k[0], (k[1] ? " " + k[1] : "") + "  ", k[2]]); return [-2, out]; }
-  return [-1, []];
+  if (cmd === "help" && !wi) return [sp + 1, cmdRows(arg, "")];
+  if (!nk) return [-1, []];
+  // the fixed words that fit here ("on", "del", "-tls"), then the names iSekur knows (networks, backups, plugins...)
+  for (const o of ua.opts) out.push([o, "  ", ""]);
+  const before = words.slice(0, -1).filter(Boolean).join(" ").toLowerCase(), key = active + " " + name + (before ? " " + before : "");
+  if (ARG_NAMES.test(name + (before ? " " + before : ""))) {
+    if (argKey !== key) argKey = key, argList = [], send({t: "args", buf: active, key, cmd: name, before});
+    for (const [n, note] of argList) if (ircLower(n).startsWith(ircLower(word))) out.push([n, "  ", note]);
+  }
+  if (out.length === 1 && ircLower(out[0][0]) === ircLower(word)) out.length = 0;  // typed out already: Up is history's
+  const rows = !nk[1] && !wi ? [["/" + cmd, "  ", nk[2], null, 1], ...out] : hint(out);  // no usage: it takes nothing, or is your alias
+  return [out.length ? at : rows.length ? -2 : -1, rows];
+}
+// the commands whose next word iSekur has a list for (Core::arg_names in src/backup.cpp): asked for once per word, only with these words, never with what else is on the line
+const ARG_NAMES = /^(?:connect|servers|restore|alias(?: del)?|win|unignore|server (?:del|rename)|theme update|perform preset|(?:hilight|notify) del|keys (?:set|add|default)|plugin (?:install|remove|update|reload|enable|disable|set(?: \S+)?))$/;
+// the commands starting with what's typed (an alias too), else those containing it; the one typed out first. Like cmds() in Tui::suggest()
+function cmdRows(typed, slash) {
+  const pfx = ircLower(typed), out = [], add = (n, u, sum) => out.push([slash + n, (u ? " " + u : "") + "  ", sum]);
+  for (const inside of [false, true]) {
+    const hit = n => inside ? pfx.length > 1 && n.includes(pfx) : n.startsWith(pfx);
+    for (const [n, u, sum, al] of cmds) {
+      if (hit(n)) { add(n, u, sum); continue; }
+      const a = pfx && (al || "").split(" ").find(x => x && hit(x));
+      if (a) add(a, u, "/" + n + ": " + sum);
+    }
+    if (out.length) break;
+  }
+  const i = out.findIndex(r => r[0] === slash + pfx);
+  if (i > 0) out.unshift(...out.splice(i, 1));
+  return out;
+}
+// where in a command's usage you are: at: the fields the word being typed can be ([from, to] in usage), opts: the fixed words that fit there,
+// bad: it can be none of them. Like usage_at() in src/help.cpp, which explains each step
+const USAGE_NAMES = new Set("nick mask number name path N M text minutes topic item host target page station".split(" ")), IGNORE_TYPES = "-pcntidjkx";
+function usageParse(u) {
+  const alts = [{pos: [], flags: []}], count = (t, c) => t.split(c).length - 1;
+  let depth = 0, flagIn = -1;
+  for (let i = 0; i < u.length;) {
+    if (u[i] === " ") { i++; continue; }
+    if (u[i] === "|") { alts.push({pos: [], flags: []}); flagIn = -1; i++; continue; }
+    let e = i;
+    while (e < u.length && u[e] !== " " && !(u[e] === "|" && e > i && u[e - 1] === "]")) e++;
+    const w = {a: i, b: e, rep: false, args: []}, d = depth, alt = alts[alts.length - 1];
+    let t = u.slice(i, e);
+    i = e;
+    depth += count(t, "[") - count(t, "]");
+    w.opt = d > 0 || t[0] === "["; w.open = depth > d;
+    while (t[0] === "[") t = t.slice(1), w.a++;
+    while (t.endsWith("]") && count(t, "]") > count(t, "[")) t = t.slice(0, -1), w.b--;
+    if (t.endsWith("...")) w.rep = true, t = t.slice(0, -3);
+    if (t.includes("[")) t = t.slice(0, t.indexOf("["));
+    if (!t) { if (w.rep && alt.pos.length) alt.pos[alt.pos.length - 1].rep = true; continue; }
+    if (w.rep && t.endsWith("|")) w.rep = false, t += "?";
+    w.opts = t.split("|").filter(Boolean);
+    const flag = t[0] === "-", arg = flagIn >= 0 && !flag;
+    w.lit = w.opts.map(o => /^[A-Za-z-][A-Za-z0-9-]*$/.test(o) && (flag || o === "del" || o === "here" || (w.opts.length > 1 && (arg || !USAGE_NAMES.has(o)))));
+    if (flag) { if (w.open) flagIn = d; alt.flags.push(w); }
+    else if (arg) alt.flags[alt.flags.length - 1].args.push(w);
+    else alt.pos.push(w);
+    if (flagIn >= 0 && depth <= flagIn) flagIn = -1;
+  }
+  if (alts.length > 1) for (const {pos: [p], flags: [f]} of alts)
+    if (p && p.opts.length === 1 && (!f || f.a > p.a) && !USAGE_NAMES.has(p.opts[0]) && /^[a-z]+$/.test(p.opts[0])) p.lit[0] = true;
+  return alts;
+}
+function usageAt(usage, args) {
+  const out = {at: [], opts: [], bad: false}, alts = usageParse(usage), W = args.split(" ").filter(Boolean);
+  if (!args || args.endsWith(" ")) W.push("");
+  const now = W[W.length - 1], is = (o, w, cur) => cur ? ircLower(o).startsWith(ircLower(w)) : ircLower(o) === ircLower(w);
+  const one = (u, i, w, cur) => {
+    const o = u.opts[i], chan = /^[#&]/.test(w);
+    return u.lit[i] ? is(o, w, cur) : o[0] === "#" ? chan : o === "nick" ? !chan : o === "target" && u.opt ? !/^[+-]/.test(w)
+      : /^(N|M|number|minutes|port)$/.test(o) ? /^\d+$/.test(w) : /^\d/.test(o) ? /^\d/.test(w) : true;
+  };
+  const fits = (u, w, cur) => !w || u.opts.some((o, i) => one(u, i, w, cur));
+  const mark = u => {
+    if (!out.at.some(r => r[0] === u.a)) out.at.push([u.a, u.b]);
+    u.opts.forEach((o, i) => { if (u.lit[i] && is(o, now, true) && o !== IGNORE_TYPES && !out.opts.includes(o)) out.opts.push(o); });
+  };
+  const walk = ({pos, flags}) => {
+    let pend = [], at = 0, again = false;
+    const used = new Set();
+    for (let k = 0; k < W.length; k++) {
+      const w = W[k], cur = k + 1 === W.length;
+      if (pend.length) { if (cur) mark(pend[0]); pend = pend.slice(1); continue; }
+      if (w[0] === "-") {
+        let hit = false;
+        for (const f of flags) {
+          if (!((f.opts[0] === IGNORE_TYPES && [...w].every(c => IGNORE_TYPES.includes(c))) || f.opts.some(o => is(o, w, cur))) || (cur && used.has(f.a))) continue;
+          hit = true;
+          if (cur) mark(f); else { used.add(f.a); pend = f.args; break; }
+        }
+        if (hit) continue;
+      }
+      let j = at + (again && w && at + 1 < pos.length && pos[at + 1].lit[0] && fits(pos[at + 1], w, cur) ? 1 : 0);
+      while (j < pos.length && pos[j].opt && !fits(pos[j], w, cur)) j++;
+      const miss = j >= pos.length || !fits(pos[j], w, cur);
+      if (miss) j = at;
+      if (!cur) { again = j < pos.length && pos[j].rep; at = again ? j : j + 1; continue; }
+      if (j >= pos.length) return;
+      if (w) mark(pos[j]), out.bad = miss && pos[j].lit.every(Boolean);
+      else for (; j < pos.length; j++) { mark(pos[j]); if ((!pos[j].opt && !again) || pos[j].open) break; again = false; }
+    }
+  };
+  let f = 0;
+  while (f + 1 < W.length && W[f][0] === "-") f++;
+  const cur = f + 1 === W.length, takes = (a, lit) => {
+    if (!W[f] || W[f][0] === "-") return true;
+    for (const p of a.pos) { if (p.opts.some((o, i) => lit ? p.lit[i] && is(o, W[f], cur) : one(p, i, W[f], cur))) return true; if (!p.opt) break; }
+    return false;
+  };
+  let any = false;
+  for (const lit of [true, false]) for (const a of alts) if ((cur ? !lit : !any) && takes(a, lit)) any = true, walk(a);
+  if (!any && cur) alts.forEach(walk);
+  if (out.opts.length === 1 && is(out.opts[0], now, false)) out.opts = [];
+  return out;
 }
 // "/part ", "/mode #", "/msg #is": the network's channels, this tab's first. /join: those you're not in; /mode: those
 // where you can set modes (more than voice); /part and /cycle: any tab. Like Tui::suggest() in src/tui.cpp
@@ -4419,31 +4694,48 @@ function renderSugg() {
   renderMask();
   const box = $("#sugg"), v = dec(line.value.slice(0, line.selectionStart));
   if (!/^\/set /i.test(v)) setAsked = false;  // the next /set asks for fresh values
+  if (!v.includes(" ")) argKey = "";  // so does the next command
   const [, sg] = browsing() ? [-1, []] : suggest(v);  // going through history: no list (Up/Down are history's)
   if (suggSel >= sg.length) suggSel = -1;
   box.textContent = "";
   // nicks: in their colors with @/+, away ones dimmed; on a phone a row of chips that scrolls sideways
-  const nicks = sg.length && sg[0][3];
+  const nicks = sg.some(r => r[3]);
   box.className = nicks ? "nk" + (touch ? " chips" : "") : "";
-  sg.forEach(([w, sp, val, e, info], i) => {
+  sg.forEach(([w, sp, val, e, info, at, bad], i) => {
     const d = el("div", (i === suggSel ? "on" : "") + (e ? " n" + (e[2] ? " away" : "") : sp !== " = " ? " cmd" : "") + (info ? " info" : ""));
     if (e) {
       const nm = el("span", "w", (e[0] ? e[0][0] : "") + w);
       nm.style.color = nickColor(e[1]);
       d.append(nm);
       if (val) d.append(el("span", "t", val));
-    } else d.append(el("span", "w", w), el("span", "s", sp), el("span", "v", val));
+    } else {
+      const u = el("span", "s", at ? "" : sp);
+      let p = 0;
+      for (const [x, y] of (at || []).slice().sort((x, y) => x[0] - y[0])) u.append(sp.slice(p, x), el("span", "f" + (bad ? " bad" : ""), sp.slice(x, y))), p = y;  // the field being typed
+      if (at) u.append(sp.slice(p));
+      d.append(el("span", "w", w), u, el("span", "v", val));
+    }
     d.onmousedown = ev => { ev.preventDefault(); if (!info) suggSel = i, take(); };
     box.append(d);
   });
   const on = box.querySelector(".on");
   if (on) on.scrollIntoView({block: "nearest"});
 }
+// where the text a completion replaces ends: the cursor, or further when what follows is the rest of the same word ("/jo|in"),
+// and the space after it when the completion brings its own
+function takenTo(from, w) {
+  const v = line.value, at = line.selectionStart;
+  let e = at;
+  while (e < v.length && v[e] !== " ") e++;
+  if (!ircLower(w).startsWith(ircLower(v.slice(from, e)))) e = at;  // other text: it stays
+  return v[e] === " " && w.endsWith(" ") ? e + 1 : e;
+}
 // the highlighted suggestion into the input line, not sent
 function take() {
   const [from, sg] = suggest(dec(line.value.slice(0, line.selectionStart)));
   if (from < 0 || !sg[suggSel] || sg[suggSel][4]) return false;
-  line.setRangeText(sg[suggSel][0] + " ", from, line.selectionStart, "end");
+  const w = sg[suggSel][0] + (sg[suggSel][7] ? "" : " ");
+  line.setRangeText(w, from, takenTo(from, w), "end");
   suggSel = -1, comp = null; renderSugg();
   return true;
 }
@@ -4597,7 +4889,12 @@ palbtn.onmousedown = ev => {
   if (document.activeElement !== line) { const a = line.selectionStart, z = line.selectionEnd; line.focus(); line.setSelectionRange(a, z); }  // the keyboard first: iOS moves the caret as it comes up
   palOpen(true);
 };
-document.addEventListener("selectionchange", () => { if (document.activeElement === line) renderPal(); });
+let suggAt = -1;  // the caret when it last moved: the marked field follows it (a click, the arrow keys)
+document.addEventListener("selectionchange", () => {
+  if (document.activeElement !== line) return;
+  renderPal();
+  if (line.value[0] === "/" && line.selectionStart !== suggAt && suggSel < 0) suggAt = line.selectionStart, renderSugg();
+});
 if (vv) for (const e of ["resize", "scroll"]) vv.addEventListener(e, () => { if (pal.open) renderPal(); });  // the keyboard came up: over the line where it is now (after fitView moved #app)
 new ResizeObserver(() => { if (pal.open) renderPal(); }).observe($("#app"));  // and where the page itself changes size
 // +typing: iSekur says "active" at most every 3s and "done" when the line empties; tell it when that may have changed
@@ -4692,7 +4989,7 @@ line.addEventListener("keydown", e => {
     if (!comp) {
       const v = inp.value, end = inp.selectionStart, [from, sg] = suggest(dec(v.slice(0, end)));
       let start = v.lastIndexOf(" ", end - 1) + 1, list;
-      if (from >= 0) start = from, list = sg.filter(g => !g[4]).map(g => g[0] + " ");  // a command, a config key
+      if (from >= 0) start = from, list = sg.filter(g => !g[4]).map(g => g[0] + (g[7] ? "" : " "));  // a command, a config key
       else {
         const pfx = ircLower(v.slice(start, end)), rk = nickRank(b);  // those you talk with first, then by name
         if (!pfx) return;
@@ -4700,11 +4997,11 @@ line.addEventListener("keydown", e => {
           .sort((x, y) => ((rankOf(rk, x) - rankOf(rk, y)) || 0) || ircLower(x).localeCompare(ircLower(y))).map(n => n + (start === 0 ? csuffix() + " " : " "));
       }
       if (!list.length) return;
-      comp = {list, i: -1, start, end, v};
+      comp = {list, i: -1, start, ends: list.map(w => takenTo(start, w)), v};
     }
     comp.i = (comp.i + 1) % comp.list.length;
     const word = comp.list[comp.i];
-    inp.value = comp.v.slice(0, comp.start) + word + comp.v.slice(comp.end);
+    inp.value = comp.v.slice(0, comp.start) + word + comp.v.slice(comp.ends[comp.i]);
     inp.selectionStart = inp.selectionEnd = comp.start + word.length;
     renderSugg();
     return;
@@ -5104,7 +5401,7 @@ function wordAt(e) {
   if (!n || n.nodeType !== 3) return "";
   const t = n.textContent, i = r.startOffset;
   const a = t.lastIndexOf(" ", i - 1) + 1, z = t.indexOf(" ", i);
-  return t.slice(a, z < 0 ? t.length : z).replace(/[,.;:!?)\]}'"]+$/, "").replace(/^[(\[{'"]+/, "");
+  return t.slice(a, z < 0 ? t.length : z).replace(/[,.;:!?)\]}'"]+$/, "").replace(/^[(\[{'"]+/, "").replace(/^[~&@%+!]+(?=#)/, "");  // "@#chan" in a whois: the channel
 }
 const isChan = w => /^[#&][^\s,]+$/.test(w);
 // a plain click on the chat keeps the keyboard in the input line, like in the terminal. Not when it ends with text selected (to copy),
@@ -5115,9 +5412,8 @@ $("#msgs").addEventListener("mouseup", e => {
 });
 // *channels: a click on the Channel or Users header sorts by it
 $("#msgs").addEventListener("click", e => {
-  const b = bufs.get(active), w = wordAt(e);
-  if (b && b.name === "*channels" && (w === "Channel" || w === "Users") && e.target.closest(".l.hdr"))
-    send({t: "input", buf: active, text: "/list sort " + (w === "Channel" ? "name" : "users")});
+  const k = e.target.closest(".l.hdr [data-sort]");
+  if (k) send({t: "input", buf: active, text: "/list sort " + k.dataset.sort});
 });
 // *guide: its Prev / Next / Done buttons and the "Don't show this at startup" box
 $("#msgs").addEventListener("click", e => {
@@ -5147,9 +5443,8 @@ document.addEventListener("contextmenu", e => {
 $("#msgs").addEventListener("dblclick", e => {
   const b = bufs.get(active);
   if (!b || !b.srv) return;
-  let w = wordAt(e);
-  const row = e.target.closest(".l");
-  if (!isChan(w) && b.name === "*channels" && row) w = (row.querySelector(".tx").textContent.match(/[#&][^\s,]+/) || [""])[0];
+  let w = e.target.closest("a.chan")?.textContent || wordAt(e);
+  if (!isChan(w)) w = e.target.closest(".l.chrow")?.querySelector("a.chan").textContent || "";
   if (isChan(w)) { window.getSelection().removeAllRanges(); askJoin(w); }
 });
 window.addEventListener("focus", seen);

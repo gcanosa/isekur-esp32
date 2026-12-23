@@ -39,7 +39,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"sv", "[-yes]", "Your iSekur version; -yes shows it off here", ""},
     {"statusbar", "[on|off] | item... [on|off]", "up, cpu, mem, temp, lag at the right of the console's status bar", ""},
     {"guide", "[next|prev|N|on|off]", "The first steps, a page at a time", ""},
-    {"split", "[side|stack] [N|name|off]", "Two tabs at once in the SSH console; Alt+O or a click switches", ""},
+    {"split", "[side|stack|auto] [N|name|off]", "Two tabs at once in the SSH console; Alt+O or a click switches", ""},
     {"unsplit", "", "Back to one tab at a time", ""},
     {"update", "[status | now | force | rollback | https://...bin]", "A new firmware from update.url or https://<board>/update, checked, with a way back", ""},
     {"restore", "passphrase [file.isebak]", "Put a backup back (this board's or iSekur's) and start again", ""},
@@ -54,7 +54,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"set", "[section.key [value]]", "Show or change a setting (\"\" clears it)", ""},
     {"theme", "[name] | available | install name | update [name] | remove name", "Show or change the theme; more from the community catalog", ""},
     {"clear", "", "Empty this tab", ""},
-    {"screensaver", "[matrix|particles|stars]", "Start a screensaver; any key ends it", ""},
+    {"screensaver", "[matrix|particles|stars|random]", "Start a screensaver; any key ends it", ""},
     {"twilight", "[preview | off [minutes] | auto | 1000..6500]", "Warmer colors at night", ""},
     {"awaylog", "[clear]", "What came for you while you were away (awaylog plugin)", ""},
     {"seen", "nick", "When and where a nick was last seen (seen plugin)", ""},
@@ -86,13 +86,13 @@ const std::vector<CmdInfo> COMMANDS = {
     {"autoconnect", "[on|off]", "Connect this network when the board starts", ""},
     {"cycle", "", "Leave this channel and join it again", ""},
     {"setname", "real name", "Change your real name without reconnecting", ""},
-    {"ctcp", "nick VERSION|PING|TIME [args]", "Send a CTCP request", ""},
+    {"ctcp", "nick VERSION|PING|TIME|... [args]", "Send a CTCP request", ""},
     {"ignore", "[-pcntidjkx] [-w] [-r] [-u time] [nick|mask [0-9]]", "Ignore someone on this network (-w: on all; p private c channel n notice t CTCP i invite j joins and parts k colors x exception); alone, the list", ""},
     {"unignore", "[-w] nick|mask", "Stop ignoring", ""},
     {"hilight", "[add|del word]", "Words that light up besides your nick, on this network", ""},
     {"notify", "[add|del nick [nick...]]", "Be told when a nick comes online or goes", ""},
     {"mute", "[on|off]", "Nothing in this tab lights up", ""},
-    {"quiet", "[off|smart|all]", "Hide joins, parts, quits and mode changes in this tab", ""},
+    {"quiet", "[off|smart|all|on]", "Hide joins, parts, quits and mode changes in this tab", ""},
     {"alias", "[name [/command && /command]] | del name", "Your own commands ($1..$9, $1-, $*, $nick, $channel, $server)", ""},
     {"grep", "[-all] text", "Search the lines in this tab (-all: every tab)", ""},
     {"win", "N", "Go to tab N", ""},
@@ -322,7 +322,8 @@ const std::vector<Key> KEYS = {
     {"server", "sasl_fail_disconnect", "", ONOFF, false, "Login", "this network's; empty: general's"},
     {"server", "pre_away", "", ONOFF, false, "Login", "this network's; empty: general's"},
 };
-static const Key* key_info(const std::string& sec, const std::string& k) {
+std::string key_show(const Key& k, const std::string& v) { return v.empty() ? v : k.secret ? "********" : !strcmp(k.key, "perform") ? perform_show(v) : v; }
+const Key* key_info(const std::string& sec, const std::string& k) {
     std::string s = sec.rfind("server.", 0) == 0 ? "server" : sec;
     for (auto& i : KEYS) if (s == i.sec && k == i.key) return &i;
     return nullptr;
@@ -683,7 +684,7 @@ void Core::connected(Server* s) {
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
     s->join_hold = 0, s->utf8only = false;
     s->cap_wait = 0, s->cap_vals.clear(), s->statusmsg.clear(), s->monitor = s->whox = s->listing = false, s->tagdeny.clear(), s->botflag.clear(), s->hist_max = 0;
-    s->multi.clear(), s->splits.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear();  // what the last connection was waiting for
+    s->multi.clear(), s->splits.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear(), s->whois.clear(), s->who.clear();  // what the last connection was waiting for
     if (on(sec, "cap")) send(s, "CAP LS 302");
     if (!pass.empty()) send(s, "PASS :" + pass);
     send(s, "NICK " + s->nick);
@@ -1632,7 +1633,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
                 std::string l;
                 for (auto& t : bufs) if (t->srv == x.get() && t->type == BT::CHANNEL && t->joined) l += (l.empty() ? "" : ",") + t->name + (t->key.empty() ? "" : " " + t->key);
                 cfg["server." + x->name]["autojoin"] = l, save = true;
-                print(b, LK::INFO, x->name + ": " + (l.empty() ? "no autojoin now" : "joins " + l + " at every connect"));
+                did(x->name + ": " + (l.empty() ? "no autojoin now" : "joins " + l + " at every connect"));
             }
             return;
         }
@@ -1642,15 +1643,16 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
             if (!v.empty() && v != "on" && v != "off") return usage();
             if (!v.empty()) cfg["server." + s->name]["autojoin_sync"] = v, save = true;
             autojoin_open(s);
-            return print(b, LK::INFO, std::string("Autojoin auto is ") + (son(s, "autojoin_sync") ? "on" : "off") + " on " + s->name + (v.empty() ? " (/autojoin auto on|off)" : " (saved)"));
+            std::string is = std::string("Autojoin auto is ") + (son(s, "autojoin_sync") ? "on" : "off") + " on " + s->name;
+            return v.empty() ? print(b, LK::INFO, is + " (/autojoin auto on|off)") : did(is + " (saved)");
         }
         if (w == "add" || w == "del") {
             std::string ch = word(args);
             if (ch.empty()) ch = b->type == BT::CHANNEL ? b->name : "";
             if (!chan(ch)) return usage();
             Buffer* o = find(s, ch);
-            bool did = autojoin_edit(s, ch, !args.empty() ? args : o ? o->key : "", w == "add");
-            return print(b, did ? LK::INFO : LK::ERROR, ch + (did ? w == "add" ? " is joined at every connect now" : " is out of the autojoin" : w == "add" ? " was already in the autojoin" : " wasn't in the autojoin"));
+            if (!autojoin_edit(s, ch, !args.empty() ? args : o ? o->key : "", w == "add")) return err(ch + (w == "add" ? " was already in the autojoin" : " wasn't in the autojoin"));
+            return did(ch + (w == "add" ? " is joined at every connect now" : " is out of the autojoin"));
         }
         if (!w.empty()) return usage();
         std::string v = opt("server." + s->name, "autojoin"), l;  // "#a keyA,#b": as iSekur, "#a (key), #b"
@@ -1664,7 +1666,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
     }
     else if (cmd == "screensaver") {
         std::string k = word(args);
-        if (!k.empty() && (" random " + std::string(ci->usage)).find(k) == std::string::npos) return usage();
+        if (!k.empty() && std::string(ci->usage).find(k) == std::string::npos) return usage();
         if (!saver_start(k.empty() ? opt("screensaver", "saver") : k)) err("No terminal or webchat attached to show it on");
     } else if (cmd == "plugin" || cmd == "plugins") plugin_cmd(b, args);
     else if (cmd == "e2e") e2e_cmd(b, args);
@@ -1707,7 +1709,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
         word(args);
         std::string w = word(args), n = word(args);
         auto v = ssh_keys();
-        if (w == "clear") return cfg["login"].erase("ssh_keys"), save = true, print(b, LK::INFO, "No SSH keys now: SSH asks the password again");
+        if (w == "clear") return cfg["login"].erase("ssh_keys"), save = true, did("No SSH keys now: SSH asks the password again");
         if (w == "del") {
             size_t i = (size_t)atoi(n.c_str());
             if (i < 1 || i > v.size()) return err("Usage: /login keys del N (N from /login keys)");
@@ -1715,7 +1717,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
             std::string o;
             for (auto& e : v) o += (o.empty() ? "" : ",") + e;
             cfg["login"]["ssh_keys"] = o, save = true;
-            return print(b, LK::INFO, "Key " + n + " removed");
+            return did("Key " + n + " removed");
         }
         if (!w.empty()) return err("Usage: /login keys [del N | clear]");
         if (v.empty()) return print(b, LK::INFO, "No SSH keys: from your computer, ssh-copy-id " + opt("login", "user") + "@this-board adds yours (the password once)");
@@ -1730,9 +1732,10 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
         std::string u = word(args), p = word(args);
         if (u.empty() || p.empty()) return usage();
         if (std::string e = login_check(u, p); !e.empty()) return err(e);
-        run([h = hash_pw, p] { return h(p); }, [this, id = b->id, u](const std::string& hash) {
+        run([h = hash_pw, p] { return h(p); }, [this, u](const std::string& hash) {
+            bool had = !cfg["login"]["hash"].empty();
             set_login(u, hash);
-            print(by_id(id) ? by_id(id) : home, LK::INFO, "Saved: SSH and the webchat take " + u + " and that password now");
+            did("Saved: SSH and the webchat take " + u + " and that password now" + (had ? "; every browser has to log in again" : ""));
         });
     } else if (cmd == "wifi") {
         std::string n = word(args), p = word(args);
@@ -1780,7 +1783,7 @@ void Core::server_cmd(Buffer* b, std::string args) {
         if (pos[0] == "rename") {
             if (!name_ok(to) || by_name(to)) return err("That name can't be used");
             cfg["server." + to] = cfg[old], s->name = s->status->name = to;
-            changed(s->status);
+            changed(s->status), did("Renamed " + pos[1] + " to " + to);
         } else {
             int id = b->id;
             drop_server(s);
@@ -1876,11 +1879,11 @@ void Core::set(Buffer* b, std::string args) {
     if (size_t dot = k.rfind('.'); dot != std::string::npos) sec = k.substr(0, dot), k = k.substr(dot + 1);
     if (k.empty()) {
         for (auto& i : KEYS)
-            if (std::string(i.sec) != "server") print(b, LK::INFO, std::string(i.sec) + "." + i.key + " = " + opt(i.sec, i.key));
+            if (std::string(i.sec) != "server") print(b, LK::INFO, std::string(i.sec) + "." + i.key + " = " + key_show(i, opt(i.sec, i.key)));
         for (auto& s : servers)
             for (auto& i : KEYS)
                 if (std::string(i.sec) == "server")
-                    if (auto x = opt("server." + s->name, i.key); !x.empty()) print(b, LK::INFO, "server." + s->name + "." + i.key + " = " + (i.secret ? "********" : x));
+                    if (auto x = opt("server." + s->name, i.key); !x.empty()) print(b, LK::INFO, "server." + s->name + "." + i.key + " = " + key_show(i, x));
         return;
     }
     if (sec == "wifi" && k == "network") {  // not a setting kept: the picker (Core::wifi_pick)
@@ -1894,7 +1897,7 @@ void Core::set(Buffer* b, std::string args) {
         bool set = c != cfg.end() && c->second.count(k) && !c->second.at(k).empty();
         std::string def = i->def;
         if (std::string t = sec == "general" ? theme.lay(k, "") : ""; !set && def.empty() && !t.empty()) def = t + ", the theme's";
-        print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? (set ? "********" : "(not set)") : set ? opt(sec, k) : def.empty() ? "(not set: default)" : def + "  (default)"));
+        print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? (set ? "********" : "(not set)") : set ? key_show(*i, opt(sec, k)) : def.empty() ? "(not set: default)" : def + "  (default)"));
         if (i->secret) return;
         if (i->choices && std::string(i->choices) != "theme") {
             std::string l;
@@ -1927,7 +1930,7 @@ void Core::set(Buffer* b, std::string args) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));
     }
-    print(b, LK::INFO, sec + "." + k + " = " + (i->secret ? "********" : v));
+    did(sec + "." + k + " = " + (v.empty() ? "(default)" : key_show(*i, v)));
     if (sec == "web" && web_apply) web_apply();
     if (k == "power_save" && power_apply) power_apply();
     if (k == "power_save" && cast) cast(std::string("{\"t\":\"ps\",\"on\":") + (on("general", "power_save") ? "true}" : "false}"));
@@ -1936,6 +1939,7 @@ void Core::set(Buffer* b, std::string args) {
 
 void Core::tick() {
     long long now = now_ms();
+    if (!flash.empty() && now >= flash_until) flash.clear(), ver++;
     for (auto& s : servers) {
         if (s->state < SS::REGISTERING) continue;
         if (now - s->rx_at > 180000) { if (s->rx_at) print(s->status, LK::ERROR, "No answer for 3 minutes"), s->gen++, s->rx_at = now; }
@@ -1958,69 +1962,144 @@ void Core::tick() {
     web_flush();
 }
 
-// /whois as iSekur shows it (irc.cpp): a framed block in the tab you asked from; labels gray, the values that matter bold
+// ---- /whois ----------------------------------------------------------------
+// one reply into the block's fields (label -> value). What has no field of its own keeps the server's words, under Info
+static void whois_add(std::map<std::string, std::string>& w, const Msg& m, bool nonick) {
+    const std::string& cmd = m.cmd;
+    auto more = [&](const char* k, const std::string& v, const char* sep) { std::string& o = w[k]; o += (o.empty() || v.empty() ? "" : sep) + v; };
+    auto tag = [&](const std::string& t) { if (w["Status"].find("✓ " + t) == std::string::npos) more("Status", "✓ " + t, "  "); };
+    std::string txt;  // the words, without the nick
+    if (nonick) txt = m.p(1).substr(m.p(1).find(' ') + 1);
+    else for (size_t i = 2; i < m.params.size(); i++) txt += (i > 2 ? " " : "") + m.params[i];
+    std::string low = txt;
+    for (auto& c : low) c = (char)tolower((unsigned char)c);
+    auto cut = [&](const char* pre) { size_t n = strlen(pre); return low.rfind(pre, 0) == 0 && txt.size() > n ? txt.substr(n) : ""; };
+    if (cmd == "317") {  // nick idle signon :seconds idle, signon time
+        long idle = atol(m.p(2).c_str());
+        std::string t;
+        if (idle >= 86400) t += std::to_string(idle / 86400) + "d ";
+        if (idle >= 3600) t += std::to_string(idle / 3600 % 24) + "h ";
+        if (idle >= 60) t += std::to_string(idle / 60 % 60) + "m ";
+        w["Idle"] = t + std::to_string(idle % 60) + "s";
+        if (m.params.size() > 4) w["Signed on"] = fmt_time(atol(m.p(3).c_str()), "%Y-%m-%d %H:%M");
+    } else if (cmd == "312") w["Server"] = m.p(2) + (m.params.size() > 3 && !m.p(3).empty() ? "  " + m.p(3) : "");
+    else if (cmd == "319") {
+        for (auto& c : split(m.p(2), ' ')) if (!c.empty()) more("Channels", c, "  ");
+    } else if (cmd == "301") w["Away"] = m.p(2).empty() || m.p(2) == "*" ? "yes" : m.p(2);  // draft/pre-away: * = not present, no reason
+    else if (cmd == "330" && m.params.size() > 3) tag(m.p(2) == w["nick"] ? "Logged in" : "Logged in as " + m.p(2));
+    else if (cmd == "307") tag("Registered");
+    else if (cmd == "335") tag("Bot");
+    else if (cmd == "313") {  // "is an IRC operator", "is a Network Administrator": the server's own title
+        std::string t = cut("is an ");
+        if (t.empty()) t = cut("is a ");
+        if (t.empty() || t.size() > 40) tag("IRC operator"), more("Info", txt, "\n");
+        else t[0] = (char)toupper((unsigned char)t[0]), tag(t);
+    } else if ((cmd == "671" || cmd == "275") && (low.find("secur") != std::string::npos || low.find("ssl") != std::string::npos || low.find("tls") != std::string::npos)) {
+        tag("Secure");
+        size_t a = txt.find('['), z = txt.rfind(']');  // "is using a secure connection [TLSv1.3, ...]"
+        if (a != std::string::npos && z != std::string::npos && z > a + 1) w["TLS"] = txt.substr(a + 1, z - a - 1);
+    } else if (cmd == "338" && m.params.size() > 3) {  // nick [user@host] ip :actually using host
+        w["Real host"].clear();
+        for (size_t i = 2; i + 1 < m.params.size(); i++) more("Real host", m.params[i], "  ");
+    } else if (std::string h = cut("is connecting from ") + cut("is actually connecting from "); !h.empty()) w["Real host"] = h;
+    else if (std::string o = cmd == "379" ? cut("is using modes ") : ""; !o.empty()) w["Modes"] = o;
+    else if (!txt.empty()) more("Info", txt, "\n");
+}
+
+// The block: "╭─ nick ───", a "│ Label      value" row each (WHOIS_LABEL columns for the label, a row's own label blank when
+// it goes on), "╰───". Plain text, so a log or a copy reads well; the screens color it by its shape (badge_kind 'w': whois_rows
+// in tui.cpp, whoisEl in web/index.html)
+std::string whois_text(const std::map<std::string, std::string>& w) {
+    auto get = [&](const char* k) { auto it = w.find(k); return it == w.end() ? std::string() : it->second; };
+    std::string o = "╭─ " + get("nick") + " ─────────";
+    for (const char* k : {"Name", "Status", "Away", "Address", "Real host", "Server", "Channels", "Modes", "Idle", "Signed on", "TLS", "Info"}) {
+        std::string label = k, v = get(k);
+        if (v.empty()) continue;
+        for (auto& r : split(v, '\n')) label.resize(WHOIS_LABEL, ' '), o += "\n│ " + label + r, label.clear();
+    }
+    return o + "\n╰─────────";
+}
+
+// The themes that copy a client word a whois as it does. "\n" in the format starts a row, a row with an empty $word is left out,
+// one with $status or $info comes once for each of them. %K %G ... are irssi's and BitchX's colors, %n back to the text's,
+// %| (irssi's too) where a long row goes on. whoisOwn in web/index.html is the same
+std::vector<std::string> whois_own(const std::string& format, const std::string& block) {
+    static const std::map<std::string, const char*> WORD = {{"Name", "name"}, {"Away", "away"}, {"Address", "address"}, {"Real host", "real"}, {"Server", "server"},
+        {"Channels", "channels"}, {"Modes", "modes"}, {"Idle", "idle"}, {"Signed on", "signon"}, {"TLS", "tls"}};
+    std::map<std::string, std::string> v = {{"nick", ""}, {"about", ""}, {"status", ""}, {"info", ""}};
+    for (auto& [k, w] : WORD) v[w] = "";
+    std::vector<std::string> status, info;
+    std::string label;
+    for (auto& r : split(block, '\n')) {
+        r = mirc_strip(r);
+        if (r.rfind("╭─ ", 0) == 0) { v["nick"] = r.substr(strlen("╭─ "), r.rfind(" ─") - strlen("╭─ ")); continue; }
+        if (r.rfind("│ ", 0) != 0) continue;
+        r = r.substr(strlen("│ "));
+        std::string l = r.substr(0, WHOIS_LABEL), x = r.size() > WHOIS_LABEL ? r.substr(WHOIS_LABEL) : "";
+        if (l.find_first_not_of(' ') != std::string::npos) label = l.substr(0, l.find_last_not_of(' ') + 1);
+        if (label == "Info") info.push_back(x);
+        else if (label == "Status") {
+            for (size_t i = 0, e; (i = x.find("✓ ", i)) != std::string::npos; i = e) {
+                i += strlen("✓ "), e = std::min(x.size(), x.find("  ✓ ", i));
+                std::string t = x.substr(i, e - i);
+                status.push_back(t == "Secure" ? "using a secure connection" : t.rfind("Logged in", 0) == 0 ? "l" + t.substr(1) : t == "Registered" ? "a registered nick" : t == "Bot" ? "a bot"
+                    : (strchr("AEIOU", t[0]) ? "an " : "a ") + t);
+            }
+        } else if (auto w = WORD.find(label); w != WORD.end()) v[w->second] = x;
+    }
+    if (size_t e = v["server"].find("  "); e != std::string::npos) v["about"] = v["server"].substr(e + 2), v["server"].resize(e);
+    if (!v["tls"].empty()) for (auto& t : status) if (t == "using a secure connection") t += " [" + v["tls"] + "]";
+    for (size_t i; (i = v["channels"].find("  ")) != std::string::npos;) v["channels"].erase(i, 1);
+    auto paint = [](const std::string& t) {
+        static const char* const LET = "krgybmpcwKRGYBMPCW";
+        static const char* const NUM[] = {"01", "05", "03", "07", "02", "06", "06", "10", "15", "14", "04", "09", "08", "12", "13", "13", "11", "00"};
+        std::string o;
+        for (size_t i = 0; i < t.size(); i++) {
+            char c = t[i] == '%' && i + 1 < t.size() ? t[i + 1] : 0;
+            const char* p = c ? strchr(LET, c) : nullptr;
+            if (p) o += std::string("\x03") + NUM[p - LET], i++;
+            else if (c == 'n') o += '\x0f', i++;
+            else if (c == '_') o += '\x02', i++;
+            else if (c == '|') o += '\v', i++;
+            else o += t[i];
+        }
+        return o;
+    };
+    std::vector<std::string> out;
+    for (size_t i = 0, e; i <= format.size(); i = e + 2) {
+        e = std::min(format.size(), format.find("\\n", i));
+        std::string row = format.substr(i, e - i);
+        const char* many = row.find("$status") != std::string::npos ? "status" : row.find("$info") != std::string::npos ? "info" : nullptr;
+        for (auto& x : !many ? std::vector<std::string>{""} : *many == 's' ? status : info) {
+            if (many) v[many] = x;
+            std::string o;
+            for (auto& [t, val] : bar_format("{" + row + "}", v)) o += val ? t : paint(t);
+            if (!o.empty()) out.push_back(o);
+        }
+    }
+    return out;
+}
+
+void Core::whois_show(Server* s, Buffer* b) {
+    next_badge = 'w', print(b, LK::INFO, whois_text(s->who));
+    s->whois.clear(), s->who.clear();
+}
+// collected until its 318, then one block in the tab you asked from: what matters most (oper, a secure connection, the account)
+// comes last on most servers
 bool Core::whois_reply(Server* s, const Msg& m, Buffer* to) {
     const std::string& cmd = m.cmd;
-    auto lab = [](const char* l) { return std::string("\x03" "14") + l + "\x0f"; };
-    // 'm': monospaced in the webchat, or a proportional theme font (lounge) breaks the frame and the channel indent
-    auto row = [&](const std::string& t) { next_badge = 'm', print(to, LK::INFO, t); };
-    auto boxed = [&](std::string t) {  // wrapped at ~60 columns (at a space, else hard, UTF-8 safe) so a long host keeps the frame
-        const size_t W = 60;
-        auto width = [](const std::string& x) { size_t w = 0; mirc_walk(x, {}, [&](uint32_t, const Style&) { w++; }); return w; };
-        for (bool first = true;; first = false) {
-            std::string pre = first ? "\u2502 " : "\u2502   ";
-            if (width(t) <= W) return row(pre + t);
-            size_t cut = t.rfind(' ', W);
-            if (cut == std::string::npos || cut < W / 3) {
-                cut = W;
-                while (cut && (t[cut] & 0xc0) == 0x80) cut--;
-                if (!cut) cut = W;  // not UTF-8 (a realname can be raw bytes): cut anyway, never loop on it
-            }
-            row(pre + t.substr(0, cut));
-            t = t.substr(cut + (t[cut] == ' '));
-        }
-    };
     if (cmd == "311" && m.params.size() > 4) {  // "me nick user host * :real name"; some servers leave out the "*"
+        if (!s->whois.empty()) whois_show(s, to);  // the one before never got its 318
         s->whois = irc_lower(m.p(1));
-        row("\u250c\u2500 whois \x02" + m.p(1) + "\x02 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
-        boxed("\x02" + m.p(1) + "\x02 (" + m.p(2) + "@" + m.p(3) + "): " + m.params.back());
+        s->who = {{"nick", m.p(1)}, {"Address", m.p(2) + "@" + m.p(3)}, {"Name", m.params.back()}};
         return true;
     }
     // Unreal's 275 has no nick parameter: "me :Nick is connected via SSL (secure link)"
     bool nonick = cmd == "275" && m.params.size() == 2 && m.p(1).find(' ') != std::string::npos && irc_lower(m.p(1).substr(0, m.p(1).find(' '))) == s->whois;
     if (s->whois.empty() || !((m.params.size() > 2 && irc_lower(m.p(1)) == s->whois) || nonick)) return false;
-    if (cmd == "318") return s->whois.clear(), row("\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"), true;
-    if (cmd[0] == '4' || cmd[0] == '5') return false;  // every reply about this nick goes in the frame (275, 308, 310, 616...); errors don't
-    std::string txt;
-    if (cmd == "317") {  // nick idle signon :seconds idle, signon time
-        long idle = atol(m.p(2).c_str());
-        std::string t;
-        if (idle >= 86400) t += std::to_string(idle / 86400) + "d";
-        if (idle >= 3600) t += std::to_string(idle / 3600 % 24) + "h";
-        if (idle >= 60) t += std::to_string(idle / 60 % 60) + "m";
-        t += std::to_string(idle % 60) + "s";
-        txt = lab("idle") + " \x02" + t + "\x02";
-        if (m.params.size() > 4) txt += ", " + lab("signed on") + " " + fmt_time(atol(m.p(3).c_str()), "%Y-%m-%d %H:%M");
-    } else if (cmd == "312") txt = lab("server") + " \x02" + m.p(2) + "\x02" + (m.params.size() > 3 ? " (" + m.p(3) + ")" : "");
-    else if (cmd == "319") {  // wrapped at ~60 columns so the frame survives a long list
-        std::string ln = lab("channels");
-        size_t vis = 8;
-        for (auto& c : split(m.p(2), ' ')) {
-            if (c.empty()) continue;
-            if (vis > 9 && vis + 1 + c.size() > 60) row("\u2502 " + ln), ln = "        ", vis = 8;
-            ln += " " + c, vis += 1 + c.size();
-        }
-        txt = ln;
-    } else if (cmd == "301") txt = "\x02" "away\x02: " + m.p(2);
-    else if (cmd == "330" && m.params.size() > 3) txt = lab("logged in as") + " \x02" + m.p(2) + "\x02";
-    else if (nonick) txt = "\x02" + m.p(1).substr(m.p(1).find(' ') + 1) + "\x02";
-    else {
-        for (size_t i = 2; i < m.params.size(); i++) txt += (i > 2 ? " " : "") + m.params[i];
-        // what you'd look for in a whois: oper, bot, a secure connection, the real address
-        if (cmd == "313" || cmd == "335" || cmd == "275" || cmd == "671") txt = "\x02" + txt + "\x02";
-        else if (cmd == "338" && m.params.size() > 3) txt = "\x02" + m.p(2) + "\x02" + txt.substr(m.p(2).size());
-    }
-    boxed(txt);
+    if (cmd == "318") return whois_show(s, to), true;
+    if (cmd[0] == '4' || cmd[0] == '5') return false;  // every reply about this nick goes in the block (275, 308, 310, 616...); errors don't
+    whois_add(s->who, m, nonick);
     return true;
 }
 
@@ -2114,6 +2193,14 @@ std::string Core::ssh_key_add(const std::string& line) {
     return "";
 }
 
+// "it's done" (a setting changed, a theme installed): a line in the first tab and a word on the status bar, not in the chat you typed
+// it in. Errors and answers stay there (print)
+void Core::did(const std::string& text) {
+    int was = home->activity;  // no mark on that tab: you just saw it
+    print(home, LK::INFO, text), home->activity = was;
+    flash = mirc_strip(text), flash_until = (now_ms ? now_ms() : 0) + 4000;
+    if (cast) cast("{\"t\":\"flash\",\"x\":" + json_str(flash) + "}");
+}
 void Core::info_note(Buffer* b, const std::string& text) { next_badge = 'i', print(b ? b : home, LK::INFO, text), next_badge = 0; }
 
 std::string ctcp_version() {

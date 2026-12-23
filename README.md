@@ -29,7 +29,7 @@ To update a board that already runs it and keep its settings (`new-board.bin` er
 
 ## First start
 
-There is no default user or password: you set them here. Running `login` again changes them.
+There is no default user or password: you set them here. Running `login` again changes them, and every browser has to log in again.
 
 **With a phone or laptop:** the board opens its own Wi-Fi, `iSekur-XXXX` (open), while it has none to join. Join it and open https://192.168.4.1 (accept the certificate warning): the page asks for your login and lists the networks the board sees. Save, and it shows the board's new address. The setup network closes 2 minutes after the board is on your Wi-Fi.
 
@@ -93,7 +93,7 @@ A channel you join is added to its network's autojoin, and leaving it (`/part`, 
 
 ## The console
 
-While you type a command its usage shows above the line (with `/set `, the settings and their values); Tab completes it. Tab on a nick offers the people you talk with first: those you named in your messages, then those who mentioned you, then those who spoke, then the rest by name (the webchat too). The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys, the same as the full iSekur's (Ctrl+N / Ctrl+P or Alt+↑ / Alt+↓ change tabs, Alt+← / Alt+→ go to the next server, Ctrl+W closes a tab, Ctrl+L hides the nick list); `/keys set close_tab M-q` changes one, for the console and the webchat (`/help keys`).
+While you type a command its usage shows above the line with the argument you are typing marked in it, and under it what fits there: the fixed words, channels, nicks, networks, aliases, plugins (with `/set `, the settings, their values and what they take). Tab, or Up/Down and Enter, or a click completes it, inside a word too. Tab on a nick offers the people you talk with first: those you named in your messages, then those who mentioned you, then those who spoke, then the rest by name (the webchat too). The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys, the same as the full iSekur's (Ctrl+N / Ctrl+P or Alt+↑ / Alt+↓ change tabs, Alt+← / Alt+→ go to the next server, Ctrl+W closes a tab, Ctrl+L hides the nick list); `/keys set close_tab M-q` changes one, for the console and the webchat (`/help keys`).
 
 The console's look, as in the full iSekur: `tab_bar_position left|right|top`, `tab_bar_width`, `nicklist_width`, `nick_width` (empty: the theme's), `colors 256` for a terminal without 24-bit color, `cursor blink|block|off`, `complete_suffix` (`:` gives "bob: "), `bell_notifications` (the terminal's bell for private messages, mentions and invites), `e2e_effect`, `cpu_levels` and `mem_levels` for `/statusbar`, `banner_mono`. A paste of several lines sends each as a message; more than `paste_confirm` lines (5) asks first.
 
@@ -101,7 +101,7 @@ The console's look, as in the full iSekur: `tab_bar_position left|right|top`, `t
 
 `/statusbar up cpu mem temp lag` puts the board's uptime, load, free memory, temperature and the network's lag at the right of the status bar (`/statusbar off` takes them away). `/spoiler text` sends text hidden black on black (a click shows it in the webchat, `/reveal` in the console); `/sv` shows the version, `/sv -yes` shows it off.
 
-`/help` lists every command by group; `/help <command>` explains it, with examples. `/guide` is the first steps, page by page (Left and Right turn them); it opens by itself at the first start, until a network is added or `/guide off`.
+`/help` lists every command by group; `/help <command>` explains it, with examples. What a command changed ("Saved...") is said in the first tab and for 4 seconds on the status bar, not in the chat you typed it in; errors and answers stay there. `/guide` is the first steps, page by page (Left and Right turn them); it opens by itself at the first start, until a network is added or `/guide off`.
 
 `/split` shows a second tab next to the one you're in (the next tab, or `/split 3`, `/split #chan`): side by side on a wide window, one over the other on a narrow one (`/split side`, `/split stack`). Alt+O or a click in the other pane types there; `/unsplit` closes it.
 
@@ -110,6 +110,8 @@ The console's look, as in the full iSekur: `tab_bar_position left|right|top`, `t
 As in the full iSekur, a `/command` the board doesn't know goes to the server as typed, from a network's tab, with a `:` before the free text where the server needs one: `/kill nick reason`, `/gline`, `/kline`, `/rehash`, `/sajoin`, `/wallops`, `/chghost`... (`/help` has them under IRC operator). `/oper user` alone asks for the password, hidden and kept out of the history; `/umode +x` sets your own modes from any tab.
 
 `/list` fills a `*channels` tab, as in the full iSekur: busiest first, `/list sort name|users` (again reverses), and a word typed in that tab filters by name or topic (`/list filter` alone shows all). On a very big network the board keeps the busiest 3000 or fewer, with topics cut to 160 bytes. In a `/rawlog` tab, what you type goes to the server as it is.
+
+`/whois nick` comes as one block: a frame in the console, a card in the webchat; a theme that copies a client (irssi, weechat, bitchx, mirc...) words it as that client does (its `[formats] whois`).
 
 - `/ignore nick` (this network) or `/ignore -w nick` (all of them), `/unignore`; `/hilight add word` lights up lines with it (`*` works: `ger*`)
 - `/notify add nick`: "nick is online" in the network's tab (MONITOR, or ISON once a minute)

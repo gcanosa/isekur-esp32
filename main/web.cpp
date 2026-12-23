@@ -23,6 +23,7 @@ extern const uint8_t apple_start[] asm("_binary_apple_touch_icon_png_start"), ap
 // everything here under core.mu
 static httpd_handle_t server;
 static std::map<std::string, long long> logins;  // cookie -> until (ms since boot). ponytail: in RAM, a reboot asks for the password again
+static unsigned logins_gen;                      // web_logout() calls: a password checked before one doesn't log in after it
 static std::map<int, uint64_t> clients;          // a WebSocket's fd -> the first message that is for it (what came before is in its snapshot)
 static std::deque<std::string> outbox;           // messages to every browser; only the server's task sends them
 static uint64_t out_first = 0;                   // the number of outbox[0]
@@ -208,6 +209,8 @@ static esp_err_t post_login(httpd_req_t* r) {
     auto m = json_flat(body);
     int wait = 0;
     std::string ip = peer_ip(httpd_req_to_sockfd(r));
+    unsigned gen;
+    { std::lock_guard<std::recursive_mutex> l(core.mu); gen = logins_gen; }
     bool ok = login_ok(m["user"], m["pass"], ip, &wait);
     ESP_LOGI(TAG, "login %s from %s", ok ? "accepted" : "refused", ip.c_str());
     {
@@ -223,6 +226,7 @@ static esp_err_t post_login(httpd_req_t* r) {
     for (unsigned char c : random_bytes(32)) sid += H[c >> 4], sid += H[c & 15];
     {
         std::lock_guard<std::recursive_mutex> l(core.mu);
+        if (gen != logins_gen) return answer(r, "401 Unauthorized", "{}");
         while (logins.size() >= 16) logins.erase(std::min_element(logins.begin(), logins.end(), [](auto& a, auto& b) { return a.second < b.second; }));
         logins[sid] = core.now_ms() + SESSION_TTL * 1000LL;
     }
@@ -625,6 +629,11 @@ std::string web_state() {
     return "listening on https port " + std::to_string(web_port) + ", " + std::to_string(n) + (n == 1 ? " browser" : " browsers");
 }
 
+void web_logout() {
+    std::lock_guard<std::recursive_mutex> l(core.mu);
+    logins.clear(), logins_gen++;
+    for (auto& c : clients) httpd_sess_trigger_close(server, c.first);
+}
 void web_start(bool on) {
     if (!on) {
         httpd_handle_t h;

@@ -1,6 +1,7 @@
 // The terminal screen over SSH: topic, tabs, chat, nick list, status and input line, in the theme's colors.
 // It draws into a grid of cells and sends only what changed.
 #include "irc.h"
+#include <set>
 #include <cmath>
 #include <algorithm>
 #include <climits>
@@ -65,14 +66,190 @@ static std::string rank_name(const std::string& prefix) {  // [layout] nicklist_
     }
 }
 
+// ---- a line's rows: a whois, /help. A wide character is two cells, its second with ch 0 ---------------------
+using Row = std::vector<Cell>;
+static double contrast(RGB a, RGB b) {
+    auto lum = [](RGB c) {
+        auto lin = [](int v) { double x = v / 255.0; return x <= 0.03928 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4); };
+        return 0.2126 * lin(c >> 16 & 255) + 0.7152 * lin(c >> 8 & 255) + 0.0722 * lin(c & 255) + 0.05;
+    };
+    double x = lum(a), y = lum(b);
+    return x > y ? x / y : y / x;
+}
+// c, or if it doesn't read on bg (4.5:1), c toward black or white until it does (the webchat's readOn)
+static RGB readable(RGB c, RGB bg) {
+    if (c < 0 || bg < 0 || contrast(c, bg) >= 4.5) return c;
+    RGB to = contrast(0x000000, bg) > contrast(0xffffff, bg) ? 0x000000 : 0xffffff, out = c;
+    for (double k = 0.05; contrast(out, bg) < 4.5 && k <= 1.0; k += 0.05) {
+        auto mix = [&](int sh) { int a = c >> sh & 255, b = to >> sh & 255; return (int)std::lround(a + (b - a) * k) << sh; };
+        out = mix(16) | mix(8) | mix(0);
+    }
+    return out;
+}
+static void cells(Row& r, const std::string& s, Style st) {
+    mirc_walk(s, st, [&](uint32_t cp, const Style& a) {
+        int cw = cp_width(cp);
+        if ((cp >= 0x7f && cp <= 0x9f) || !cw) return;  // C1 controls: never to the terminal
+        r.push_back({cp, a});
+        if (cw == 2) r.push_back({0, a});
+    });
+}
+static void clip(Row& r, size_t w) {
+    if (r.size() <= w) return;
+    r.resize(std::max<size_t>(w, 1));
+    if (cp_width(r.back().ch) == 2) r.pop_back();  // a wide one cut in half
+    if (!r.empty()) r.back().ch = r.back().ch ? 0x2026 : 0;
+}
+// how many of a row's cells from i on fit in room, broken at a space if there is one (not before cell `from`)
+static size_t fit(const Row& v, size_t i, int room, size_t from = 0) {
+    size_t j = std::min(v.size(), i + (size_t)std::max(room, 1)), sp = 0;
+    if (j == v.size() || v[j].ch == ' ') return j;
+    for (size_t k = i; k < j; k++) if (v[k].ch == ' ' && k >= from) sp = k;
+    if (sp > i) return sp + 1;
+    if (!v[j].ch && j > i + 1) j--;  // not through a wide one
+    return j;
+}
+
+// a whois in the wording of a theme with [formats] whois (irssi, bitchx, mirc...). starts: which rows aren't the rest of a long one
+static std::vector<Row> whois_own_rows(const std::string& f, const std::string& block, int avail, Style info, Style def, std::vector<bool>& starts) {
+    std::vector<Row> out;
+    for (auto t : whois_own(f, block)) {
+        Row row, lead;
+        size_t h = t.find('\v');
+        if (h != std::string::npos) cells(lead, t.substr(0, h), info), t.erase(h, 1);
+        cells(row, t, info);
+        int hang = (int)lead.size();
+        if (avail - hang < 16) hang = std::min(2, avail / 4);
+        for (size_t i = 0; i < row.size();) {
+            Row r(i ? (size_t)hang : 0, Cell{' ', def});
+            size_t j = fit(row, i, avail - (i ? hang : 0), lead.size());  // "***" doesn't stay alone on a row
+            r.insert(r.end(), row.begin() + (long)i, row.begin() + (long)j);
+            out.push_back(r), starts.push_back(!i);
+            for (i = j; i < row.size() && row[i].ch == ' ';) i++;
+        }
+    }
+    return out;
+}
+
+// a whois (whois_text): its frame as wide as the room (72 at most), the nick in its color, dim labels, and a value too long for
+// its row goes on under itself, inside the frame (a narrow screen has no label column: the value follows its label). The webchat's whoisEl draws the same as a card
+static std::vector<Row> whois_rows(const Theme& T, const std::string& block, int avail, Style body, const std::function<RGB(const std::string&)>& nick_color) {
+    const Style dim = over(T.get("timestamp"), body);
+    auto col = [&](RGB fg) { Style s = body; if (fg >= 0) s.fg = readable(fg, body.bg); return s; };
+    const int W = std::min(avail, 72), lw = (int)WHOIS_LABEL;
+    const bool narrow = W < 36;
+    std::vector<Row> out;
+    std::string label;  // whose value it is: a row without one goes on with the last one's
+    for (auto& t : split(block, '\n')) {
+        Row r;
+        bool top = t.rfind("╭─ ", 0) == 0;
+        if (top || t.rfind("╰", 0) == 0) {
+            if (top) {
+                std::string nick = t.substr(strlen("╭─ "));
+                nick = nick.substr(0, nick.rfind(" ─"));  // the last space is the one before the line
+                Style ns = col(nick_color(nick));
+                ns.attr |= A_BOLD;
+                cells(r, "╭─ ", dim), cells(r, nick, ns), clip(r, (size_t)std::max(4, W - 3)), cells(r, " ", dim);
+            } else cells(r, "╰", dim);
+            while ((int)r.size() < W) r.push_back({U'─', dim});
+            out.push_back(r);
+            continue;
+        }
+        t = t.substr(std::min(t.size(), strlen("│ ")));
+        std::string lab = t.substr(0, WHOIS_LABEL), v = t.size() > WHOIS_LABEL ? t.substr(WHOIS_LABEL) : "";
+        if (lab.find_first_not_of(' ') != std::string::npos) label = lab.substr(0, lab.find_last_not_of(' ') + 1);
+        Row val;
+        if (label == "Channels") {
+            Style ls = col(T.get("link", "info").fg);
+            for (auto& ch : split(v, ' ')) {
+                if (ch.empty()) continue;
+                size_t k = 0;  // "@#chan", "@&local", "&local": the marks before the name
+                while (k + 1 < ch.size() && strchr("~&@%+!", ch[k]) && strchr("~&@%+!#", ch[k + 1])) k++;
+                if (!val.empty()) cells(val, "  ", body);
+                if (k) cells(val, ch.substr(0, k), col(T.get(ch[0] == '+' ? "nicklist_voice" : "nicklist_op", "nicklist").fg));
+                cells(val, ch.substr(k), ls);
+            }
+        } else if (label == "Server") {
+            size_t e = std::min(v.size(), v.find("  "));
+            cells(val, v.substr(0, e), body), cells(val, v.substr(e), dim);
+        } else {
+            cells(val, v, body);
+            if (label == "Status")  // ✓ in green, or the warning color for what gives power: an operator
+                for (size_t k = 0; k + 2 < val.size(); k++)
+                    if (val[k].ch == U'✓') {
+                        std::string w;
+                        for (size_t j = k + 2; j < val.size() && val[j].ch != ' '; j++) utf8_put(w, val[j].ch);
+                        bool good = w == "Secure" || w == "Logged" || w == "Registered" || w == "Bot";
+                        val[k].st = col(good ? T.get("join").fg : T.el.count("status_warn") ? T.get("status_warn").fg : 0xe6a23c);
+                    }
+        }
+        size_t i = 0;
+        do {
+            Row lead;
+            cells(lead, i || lab.find_first_not_of(' ') == std::string::npos ? "" : narrow ? label + " " : label, dim);
+            while ((int)lead.size() < (narrow ? 2 : lw)) lead.push_back({' ', body});
+            size_t j = val.empty() ? 0 : fit(val, i, std::max(8, W - 2 - (int)lead.size()));
+            r.clear();
+            cells(r, "│ ", dim);
+            r.insert(r.end(), lead.begin(), lead.end());
+            r.insert(r.end(), val.begin() + (long)i, val.begin() + (long)j);
+            out.push_back(r);
+            for (i = j; i < val.size() && val[i].ch == ' ';) i++;
+        } while (i < val.size());
+    }
+    return out;
+}
+
+// /help's block (Core::help_cmd): commands in the theme's link color, what they take dim, headings bold; a row's rest goes on under
+// its text, a second column under itself. The webchat's helpEl draws the same
+static std::vector<Row> help_rows(const Theme& T, const std::string& block, int avail, Style body) {
+    const Style dim = over(T.get("timestamp"), body);
+    Style cmd = body;
+    if (RGB l = T.get("link", "info").fg; l >= 0) cmd.fg = readable(l, body.bg);
+    auto add = [&](Row& r, const std::string& t) {
+        cells(r, t, body);
+        for (auto& x : r) {
+            if (x.st.attr & A_UNDER) x.st.attr = body.attr | A_BOLD;
+            else if (x.st.attr & A_ITALIC) x.st = dim;
+            else if (x.st.attr & A_BOLD) x.st = cmd;
+        }
+    };
+    auto rows = split(block, '\n');
+    int col = 0;
+    for (auto& t : rows)
+        if (size_t k = t.find('\t'); k != std::string::npos) { Row r; add(r, t.substr(0, k)), col = std::max(col, (int)r.size() + 2); }
+    col = std::min(col, avail / 2);
+    std::vector<Row> out;
+    for (auto& t : rows) {
+        Row lead, v;
+        size_t k = t.find('\t');
+        add(v, k == std::string::npos ? t : t.substr(k + 1));
+        int hang = col;
+        if (k == std::string::npos) {
+            hang = 0;
+            while (hang < (int)v.size() && v[(size_t)hang].ch == ' ') hang++;
+            hang += v.empty() || t.rfind("•", 0) == 0 || hang || t.rfind("\x02/", 0) == 0 ? 2 : 0;
+        } else add(lead, t.substr(0, k)), clip(lead, (size_t)std::max(1, col - 1));
+        for (size_t i = 0; !i || i < v.size();) {
+            while ((i || k != std::string::npos) && (int)lead.size() < hang) lead.push_back({' ', body});
+            size_t j = v.empty() ? 0 : fit(v, i, std::max(8, avail - (int)lead.size()), i || k != std::string::npos ? 0 : (size_t)hang);  // a bullet or an indent doesn't stay alone
+            lead.insert(lead.end(), v.begin() + (long)i, v.begin() + (long)j);
+            out.push_back(lead), lead.clear();
+            for (i = std::max<size_t>(j, 1); i < v.size() && v[i].ch == ' ';) i++;
+        }
+    }
+    return out;
+}
+
 void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus: the pane typed in, the one that scrolls back
     long long keep = -1, &bottom = focus ? this->bottom : keep;
+    int whole = 0, &skip = focus ? this->skip : whole;
     const Theme& T = c.theme;
     Style def = T.get("default");
-    if (focus && scr_buf != b->id) scr_buf = b->id, bottom = -1;
+    if (focus && scr_buf != b->id) scr_buf = b->id, bottom = -1, skip = move = 0;
     long long first = b->added - (long long)b->lines.size();
-    if (bottom >= 0 && bottom < first) bottom = first;  // what it showed is gone (scrollback, /clear)
-    if (bottom >= b->added - 1) bottom = -1;  // at the end: a tab with one line too
+    if (bottom >= 0 && bottom < first) bottom = first, skip = 0;  // what it showed is gone (scrollback, /clear)
+    if (bottom >= b->added - 1 && !skip) bottom = -1;  // at the end: a tab with one line too
     std::string tf = c.opt("general", "timestamp");
     if (tf.empty()) tf = T.lay("timestamp", "%H:%M");
     bool bare = !b->srv && b->name == "*guide";  // a page: no time, no nick column
@@ -82,7 +259,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
     bool ts_right = c.opt("general", "timestamp_align") == "right";  // the time at the right edge of the first row, the text wraps short of it
     RGB self_fg = c.on("general", "own_nick_color") ? T.self_nick : -1;  // own_nick_color: a color none of the others has
     long long now = c.now_ms ? c.now_ms() : 0;
-    int y = y1, drawn = 0;
+    int y = y1, drawn = 0;  // drawn: rows of lines
     int ef = unfold ? 0 : c.fold_flags();
     auto folds = [&](long long n) { int k = fold_kind(b->lines[n - first]); return k >= 0 && (ef & (16 << k)) ? k : -1; };
     static const char* WORD[][2] = {{"joined", "joined"}, {"left", "left"}, {"renamed", "renamed"}, {"", ""}, {"mode set", "modes set"}, {"kicked", "kicked"}, {"topic changed", "topics changed"}};
@@ -91,55 +268,11 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
     const bool days = !bare && b->name.rfind("*", 0) != 0 && time(nullptr) > 1700000000;
     Day last{0, ""};
     auto day_at = [&](time_t t) -> const Day& { if (t >= last.end || t < last.end - 82800) last = day_of(t); return last; };  // mostly the same one: mktime is slow here (23 h: a day the clock changes)
-    std::vector<time_t> upto;
-    if (days) for (auto& l : b->lines) upto.push_back(std::max(l.ts, upto.empty() ? 0 : upto.back()));
-    time_t below = bottom < 0 || !days ? time(nullptr) : upto[bottom + 1 - first];
-    auto rule = [&](const std::string& label) {
-        if (y <= y0) return;
-        int cols = (int)label.size() + 2, lead = std::max(0, (x1 - x - cols) / 2);
-        std::string bar;
-        for (int k = 0; k < lead; k++) bar += "─";
-        bar += " " + label + " ";
-        for (int k = lead + cols; k < x1 - x; k++) bar += "─";
-        put(x, --y, x1, bar, over(T.get("day", "timestamp"), def));
-    };
-    for (long long n = bottom < 0 ? b->added - 1 : bottom; n >= first && y > y0; n--, drawn++) {
-        time_t day = 0;  // the midnight this line's day ends at
-        if (days) {
-            Day d = day_at(upto[n - first]);
-            if (below >= d.end) rule("start of " + day_of(below).name), rule("end of " + d.name);
-            if (y <= y0) break;
-            below = upto[n - first], day = d.end;
-        }
-        auto same = [&](long long m) { return !days || day_at(upto[m - first]).end == day; };  // a fold doesn't cross midnight
-        const Line* lp = &b->lines[n - first];
-        Line run;  // eventshidemgr: two or more events in a row are one line
-        if (ef && folds(n) >= 0 && n > first && folds(n - 1) >= 0 && same(n - 1)) {
-            int cnt[7] = {};
-            std::vector<std::string> who[7];
-            long long m = n;
-            for (; m >= first && folds(m) >= 0 && same(m); m--) {
-                int k = folds(m);
-                const Line& e = b->lines[m - first];
-                cnt[k]++;
-                if (std::find(who[k].begin(), who[k].end(), e.nick) == who[k].end()) who[k].insert(who[k].begin(), e.nick);
-            }
-            std::string t;
-            for (int k = 0; k < 7; k++) {
-                if (!cnt[k]) continue;
-                t += (t.empty() ? "⇄ " : ", ") + std::to_string(cnt[k]) + " " + WORD[k][cnt[k] > 1];
-                if (ef & 2) {
-                    std::string w;
-                    for (size_t i = 0; i < who[k].size() && i < 3; i++) w += (i ? ", " : "") + who[k][i];
-                    t += " (" + w + (who[k].size() > 3 ? ", +" + std::to_string(who[k].size() - 3) : "") + ")";
-                }
-            }
-            run = Line{lp->ts, LK::NICK, "", t + " ›"};
-            lp = &run, n = m + 1;
-            if (days) below = upto[n - first];
-        }
-        const Line& l = *lp;
-        std::string ts = bare ? "" : fmt_time(l.ts, tf), nick = bare ? "" : l.nick, text = l.text;
+    // a line's rows, and which of them the time and the marker go on (the first, or each in a theme's own whois)
+    struct Laid { std::vector<Row> rows; std::vector<bool> head; std::string ts, nk; int nwid = 0, tx = 0, nx = 0, tsw = 0; Style ns; };
+    auto laid = [&](const Line& l) {
+        Laid o;
+        std::string ts = o.ts = bare ? "" : fmt_time(l.ts, tf), nick = bare ? "" : l.nick, text = l.text;
         Style ns = def, st = def;
         static const char* EL[] = {"default", "action", "notice", "join", "part", "quit", "event", "event", "event", "info", "error", "event"};
         static const char* MARK[] = {"", "*", "", "-->", "<--", "<--", "--", "--", "--", "--", "!!", "--"};
@@ -160,6 +293,9 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         size_t fx0 = 0;  // e2e_effect: where the text starts (after the lock)
         if (l.e2e) text = "\xf0\x9f\x94\x92 " + text, fx0 = 3;  // the lock is 2 columns, then a space
         bool typing = l.typed_at && now - l.typed_at < 2100;  // typing_effect: the part typed so far, and the cursor
+        auto wf = T.formats.find("whois");
+        const bool own = l.badge_kind == 'w' && wf != T.formats.end(), block = l.badge_kind == 'w' || l.badge_kind == 'h', table = l.badge_kind == 't' || l.badge_kind == 'l';
+        if (block) text.clear();
         // the text as cells, then cut into rows at spaces
         std::vector<Cell> cells;
         mirc_walk(text, st, [&](uint32_t cp, const Style& a) {
@@ -208,43 +344,148 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         int tx = ts_right || !tsw ? x : x + tsw + 1;  // no time: timestamp = off
         int nx = tx;
         if (nw) tx += nw + 3;
+        o.tx = tx, o.nx = nx, o.tsw = tsw;
         size_t room = std::max(8, x1 - tx - (ts_right && tsw ? tsw + 1 : 0));
         std::string nk;  // cut to its column
         int nwid = 0;
         for (size_t i = 0; i < nick.size();) { uint32_t cp = utf8_next(nick, i); int cw = cp_width(cp); if (nw && nwid + cw > nw) break; utf8_put(nk, cp), nwid += cw; }
-        if (!nw && !bare) {  // narrow: the nick goes in front of the text
+        if (l.badge_kind == 'h') nk.clear(), nwid = 0;  // goes under what was typed
+        if (!nw && !bare && !block && !table) {  // narrow: the nick goes in front of the text
             std::vector<Cell> pre;
             for (size_t i = 0; i < nk.size();) if (uint32_t cp = utf8_next(nk, i); cp >= 0x20 && (cp < 0x7f || cp > 0x9f)) pre.push_back({cp, ns});
             pre.push_back({' ', def});
             cells.insert(cells.begin(), pre.begin(), pre.end());
         }
-        std::vector<std::pair<size_t, size_t>> rows;
-        for (size_t at = 0; at < cells.size() || rows.empty();) {
-            size_t e = std::min(cells.size(), at + room);
+        o.ns = ns, o.nk = nk, o.nwid = nwid;
+        if (block) {
+            if (own) o.rows = whois_own_rows(wf->second, l.text, (int)room, over(T.get("info"), def), def, o.head);
+            else if (l.badge_kind == 'h') o.rows = help_rows(T, l.text, (int)room, def);
+            else o.rows = whois_rows(T, l.text, (int)room, def, [&](const std::string& n) { return self_fg >= 0 && b->srv && irc_lower(n) == irc_lower(b->srv->nick) ? self_fg : nick_rgb(T, n); });
+            cells.clear();
+        }
+        size_t hang = 0;  // how far the rows under the first are set in: a /list topic goes on under itself
+        if (l.badge_kind == 't') {  // the /list table's header: a line under it, the column it is sorted by in the text's color
+            Style hs = over(T.get("timestamp"), def), hot = def;
+            hs.attr |= A_BOLD | A_UNDER, hot.attr |= A_BOLD | A_UNDER;
+            while (cells.size() < room) cells.push_back({' ', hs});
+            for (size_t k = 0; k < cells.size(); k++) {
+                cells[k].st = hs;
+                if (cells[k].ch == 0x25BC || cells[k].ch == 0x25B2)
+                    for (size_t j = k + 1, sp = 0; j-- > 0 && (sp += cells[j].ch == ' ') < 2;) cells[j].st = hot;  // "Users ▼"
+            }
+        } else if (l.badge_kind == 'l') {  // its rows: number, name, users, topic
+            size_t k = 0;
+            for (int f = 0; f < 3; f++) {
+                while (k < cells.size() && cells[k].ch == ' ') k++;
+                size_t z = k;
+                long users = 0;
+                for (; z < cells.size() && cells[z].ch != ' '; z++) if (f == 2) users = users * 10 + (long)cells[z].ch - '0';
+                // busy channels stand out: 1000+, 100+, 10+, the rest dim
+                Style s2 = f == 1 ? def : over(f == 0 || users < 10 ? T.get("timestamp") : users < 100 ? T.get("join") : users < 1000 ? T.get("status_warn", "action") : T.get("tab_hilight", "action"), def);
+                s2.bg = def.bg, s2.fg = readable(s2.fg, s2.bg);
+                if (f) s2.attr |= A_BOLD;
+                for (; k < z; k++) cells[k].st = s2;
+            }
+            for (size_t n = 0; n < 2 && k < cells.size() && cells[k].ch == ' '; n++) k++;  // no topic: just the two spaces
+            hang = k;
+            if (room - std::min(room, hang) < 20) hang = std::min<size_t>(4, room / 4);  // a narrow screen: the topic takes its width under the name
+            if (k + 1 < cells.size() && cells[k].ch == '[' && cells[k + 1].ch == '+')  // the server's "[+nt] " modes
+                for (; k < cells.size() && cells[k].ch != ' '; k++) cells[k].st = over(T.get("timestamp"), def);
+        }
+        for (size_t at = 0; at < cells.size() || o.rows.empty();) {
+            size_t in = o.rows.empty() ? 0 : hang, fits = room - in, e = std::min(cells.size(), at + fits);
             bool edge = l.badge_kind == 'n' && e < cells.size() && cells[e].ch == ' ';  // /names: a cell ending at the edge stays, or the columns break
             if (e < cells.size() && !edge) {
                 size_t sp = e;
-                while (sp > at + room / 2 && cells[sp].ch != ' ') sp--;
+                while (sp > at + fits / 2 && cells[sp].ch != ' ') sp--;
                 if (cells[sp].ch == ' ' && sp > at) e = sp + 1;
                 else if (cells[e].ch == 0) e--;
             }
-            rows.push_back({at, e});
+            Row r(in, Cell{' ', def});
+            r.insert(r.end(), cells.begin() + (long)at, cells.begin() + (long)e);
+            o.rows.push_back(r);
             at = e + edge;
             if (cells.empty()) break;
         }
-        for (size_t k = l.cards.size(); k-- > 0 && y > y0;) {  // a row for each preview
-            y--;
-            if (nw) put(tx - 2, y, x1, T.lay("separator", "│"), over(T.get("separator"), def));
-            put(tx, y, x1, "└ " + l.cards[k], over(T.get("info"), def));
+        o.head.resize(o.rows.size()), o.head[0] = true;
+        for (auto& card : l.cards) {  // a row for each preview
+            Row r;
+            ::cells(r, "└ " + card, over(T.get("info"), def)), clip(r, (size_t)std::max(1, x1 - tx));
+            o.rows.push_back(r), o.head.push_back(false);
         }
-        for (size_t r = rows.size(); r-- > 0 && y > y0;) {
+        return o;
+    };
+    if (focus && move && !b->lines.empty()) {  // scroll(): so many rows up, or down if below 0; a line can be taller than the screen (/help)
+        long long at = bottom < 0 ? b->added - 1 : bottom;
+        auto height = [&](long long n) { return (int)laid(b->lines[n - first]).rows.size(); };
+        int up = skip + move;
+        for (int k; up > 0 && at > first && up >= (k = height(at)); at--) up -= k;
+        while (up < 0 && at < b->added - 1) up += height(++at);
+        if (at == first) up = std::min(up, height(first) - (y1 - y0));  // the top
+        bottom = at, skip = std::max(0, up);
+        if (at == b->added - 1 && !skip) bottom = -1;
+    }
+    if (focus) move = 0;
+    std::vector<time_t> upto;
+    if (days) for (auto& l : b->lines) upto.push_back(std::max(l.ts, upto.empty() ? 0 : upto.back()));
+    time_t below = bottom < 0 || bottom + 1 >= b->added || !days ? time(nullptr) : upto[bottom + 1 - first];  // the last line, partly below the edge: nothing after it
+    auto rule = [&](const std::string& label) {
+        if (y <= y0) return;
+        int cols = (int)label.size() + 2, lead = std::max(0, (x1 - x - cols) / 2);
+        std::string bar;
+        for (int k = 0; k < lead; k++) bar += "─";
+        bar += " " + label + " ";
+        for (int k = lead + cols; k < x1 - x; k++) bar += "─";
+        put(x, --y, x1, bar, over(T.get("day", "timestamp"), def));
+    };
+    bool rows_gone = false;  // the bottom line is drawn
+    for (long long n = bottom < 0 ? b->added - 1 : bottom; n >= first && y > y0; n--) {
+        time_t day = 0;  // the midnight this line's day ends at
+        if (days) {
+            Day d = day_at(upto[n - first]);
+            if (below >= d.end) rule("start of " + day_of(below).name), rule("end of " + d.name);
+            if (y <= y0) break;
+            below = upto[n - first], day = d.end;
+        }
+        auto same = [&](long long m) { return !days || day_at(upto[m - first]).end == day; };  // a fold doesn't cross midnight
+        const Line* lp = &b->lines[n - first];
+        Line run;  // eventshidemgr: two or more events in a row are one line
+        if (ef && folds(n) >= 0 && n > first && folds(n - 1) >= 0 && same(n - 1)) {
+            int cnt[7] = {};
+            std::vector<std::string> who[7];
+            long long m = n;
+            for (; m >= first && folds(m) >= 0 && same(m); m--) {
+                int k = folds(m);
+                const Line& e = b->lines[m - first];
+                cnt[k]++;
+                if (std::find(who[k].begin(), who[k].end(), e.nick) == who[k].end()) who[k].insert(who[k].begin(), e.nick);
+            }
+            std::string t;
+            for (int k = 0; k < 7; k++) {
+                if (!cnt[k]) continue;
+                t += (t.empty() ? "⇄ " : ", ") + std::to_string(cnt[k]) + " " + WORD[k][cnt[k] > 1];
+                if (ef & 2) {
+                    std::string w;
+                    for (size_t i = 0; i < who[k].size() && i < 3; i++) w += (i ? ", " : "") + who[k][i];
+                    t += " (" + w + (who[k].size() > 3 ? ", +" + std::to_string(who[k].size() - 3) : "") + ")";
+                }
+            }
+            run = Line{lp->ts, LK::NICK, "", t + " ›"};
+            lp = &run, n = m + 1;
+            if (days) below = upto[n - first];
+        }
+        const Line& l = *lp;
+        Laid o = laid(l);
+        size_t under = drawn || rows_gone ? 0 : std::min<size_t>((size_t)skip, o.rows.size() - 1);  // rows of the bottom line that are below the edge
+        rows_gone = true;
+        for (size_t r = o.rows.size() - under; r-- > 0 && y > y0; drawn++) {
             y--;
             if (gutter && l.hilight) put(x - 1, y, x, "\u258e", {T.get("hilight_bar").fg, def.bg, 0});
-            for (size_t i = rows[r].first; i < rows[r].second && tx + (int)(i - rows[r].first) < x1; i++) g[y * w + tx + (i - rows[r].first)] = cells[i];
-            if (nw) put(tx - 2, y, x1, T.lay("separator", "│"), over(T.get("separator"), def));
-            if (r) continue;
-            put(ts_right ? x1 - tsw : x, y, x1, ts, over(T.get("timestamp"), def));
-            if (nw) put(nx + nw - nwid, y, tx - 2, nk, ns);
+            for (size_t i = 0; i < o.rows[r].size() && o.tx + (int)i < x1; i++) g[y * w + o.tx + i] = o.rows[r][i];
+            if (nw) put(o.tx - 2, y, x1, T.lay("separator", "│"), over(T.get("separator"), def));
+            if (!o.head[r]) continue;
+            put(ts_right ? x1 - o.tsw : x, y, x1, o.ts, over(T.get("timestamp"), def));
+            if (nw) put(o.nx + nw - o.nwid, y, o.tx - 2, o.nk, o.ns);
         }
     }
     if (focus) page = std::max(1, drawn - 1);
@@ -630,7 +871,7 @@ std::string Tui::render() {
         if (any) sx = put(sx, h - 2, w, "] ", stat);
     }
     if (bottom >= 0) { Style ms = sh; ms.attr |= A_BOLD; seg("-- MORE --", ms); }
-    if (!flash.empty()) seg(flash, sh);
+    if (!flash.empty() || !c.flash.empty()) seg(flash.empty() ? c.flash : flash, sh);  // a key's, or a command's "it's done"
     sx -= 1;
     {  // /statusbar's items at the right edge, each in its level's color; the last ones drop when it won't fit
         auto bar = c.bar_items(s);
@@ -677,18 +918,48 @@ std::string Tui::render() {
     for (size_t i = from; !asked && i < line.size(); i++) if ((unsigned char)line[i] < 0x20) utf8_put(vis, 0x2400 + (unsigned char)line[i]); else vis += line[i];
     put(px, h - 1, w, asked ? std::string(std::min(dots, std::max(0, w - px - 1)), '*') : vis, in);
     int cx = std::min(w - 1, px + (asked ? dots : width(from, cur))), cy = h - 1;
-    if (!dlg && !asked) {  // live suggestions while a command, or /set's setting, is being typed: Up/Down pick, Enter or Tab take
-        auto sg = browsing() ? decltype(suggest()){} : suggest();
-        if (sugg_sel >= (int)sg.size()) sugg_sel = -1;
+    sugg_box = {};
+    std::vector<Sugg> sg;
+    if (int from = dlg || asked || browsing() ? -1 : suggest(sg); from < 0 || sugg_sel >= (int)sg.size()) {  // live suggestions: Up/Down pick, Enter, Tab or a click take
+        sugg_sel = -1;
+        if (from != -2) sg.clear();  // -2: a usage or a value to read, nothing to pick
+    }
+    if (!sg.empty()) {
         int sz = (int)sg.size(), n = std::min(sz, std::max(1, (h - 4) / 2));
         int off = std::max(0, std::min(sugg_sel >= n - 1 ? sugg_sel - n + 2 : 0, sz - n));  // the highlight stays above "... more"
+        sugg_box = {x0, h - 2 - n, x1, off + n < sz ? n - 1 : n, off};
+        // as in iSekur: a setting is key = value, a command its name, its usage in the input's own color, its summary in info's
+        Style ks = over(T.get("input"), def), kk = over(T.get("set_key", "info"), ks), kv = over(T.get("set_value", "input"), ks), ke = over(T.get("separator"), ks),
+              ku = over(T.get("sugg_usage", "input"), ks), kd = over(T.get("sugg_desc", "info"), ks), er = over(T.get("error"), ks);
+        ku.attr &= ~A_BOLD, kd.attr &= ~A_BOLD;
+        for (Style* st : {&kk, &kv, &ku, &kd, &er}) st->fg = readable(st->fg, st->bg);  // light themes: their key and info colors are for the chat's background
         for (int row = 0; row < n; row++) {
             int i = off + row, y = h - 2 - n + row;
-            Style ss = over(T.get("status"), def), sh = over(T.get("status_hi"), ss);
-            if (i == sugg_sel) ss.attr |= A_REV, sh.attr |= A_REV;
-            fill(x0, y, x1, ss);
-            if (row == n - 1 && i < sz - 1) { put(x0 + 1, y, x1, "... " + std::to_string(sz - i) + " more", ss); break; }
-            put(put(x0 + 1, y, x1, sg[i].first, sh) + 2, y, x1, sg[i].second, ss);
+            fill(x0, y, x1, ks);
+            if (row == n - 1 && i < sz - 1) { put(x0 + 1, y, x1, "... " + std::to_string(sz - i) + " more", ks); break; }
+            const Sugg& g = sg[i];
+            Style rk = kk, re = g.sep != " = " ? ku : ke, rv = g.sep != " = " ? kd : kv, rs = ks;
+            if (i == sugg_sel) { for (Style* st : {&rk, &re, &rv, &rs}) st->attr |= A_REV; fill(x0, y, x1, rs); }
+            int x = put(x0 + 1, y, x1, g.word, rk);
+            if (g.at.empty()) x = put(x, y, x1, g.sep, re);
+            else {  // a usage: the field being typed stands out; a long one (/server's) starts later, so that it is in sight
+                Style rm = g.bad ? er : kk;
+                rm.attr |= A_BOLD | A_UNDER;
+                auto at = g.at;
+                std::sort(at.begin(), at.end());
+                size_t p = 0;
+                if (int room = x1 - x - 1; (int)at[0].second > room) {
+                    p = std::min(at[0].first, g.sep.size() - std::min(g.sep.size(), (size_t)std::max(room - 3, 1)));
+                    while (p < at[0].first && g.sep[p - 1] != ' ') p++;  // from a word's start
+                    x = put(x, y, x1, " \u2026 ", re);
+                }
+                for (auto& [a, z] : at) {
+                    if (a > p) x = put(x, y, x1, g.sep.substr(p, a - p), re);
+                    x = put(x, y, x1, g.sep.substr(a, z - a), rm), p = z;
+                }
+                x = put(x, y, x1, g.sep.substr(p), re);
+            }
+            put(x, y, x1, g.val, rv);
         }
     }
     if (!dlg && !asked && pal_on()) draw_pal(h - 1);  // Ctrl+C's palette
@@ -780,11 +1051,7 @@ void Tui::step(int d) {  // the tab before or after, past a /fold'ed network's
         if (!(t->srv && t->type != BT::STATUS && t->srv->status && t->srv->status->collapsed)) return c.select(t);
     }
 }
-void Tui::scroll(int d) {
-    Buffer* b = c.active;
-    long long first = b->added - (long long)b->lines.size(), at = (bottom < 0 ? b->added - 1 : bottom) + (long long)d * page;
-    bottom = at >= b->added - 1 ? -1 : std::max(at, first);
-}
+void Tui::scroll(int d) { move -= d * page; }  // chat() knows how many rows the lines take
 
 static std::string spec_of(const std::string& s);
 void Tui::sequence(const std::string& s) {
@@ -803,6 +1070,11 @@ void Tui::sequence(const std::string& s) {
         if (bt == 2) return ctx_open(x, y);  // a right click: the nick's or the tab's menu
         if (bt == 0 && pal_on() && pal.x0 >= 0 && x - 1 >= pal.x0 && x - 1 < pal.x0 + (pal_more ? 42 : 38) && y - 1 >= pal.y0 && y - 1 < pal.y0 + (pal_more ? 15 : 8)) return pal_mouse(x - 1, y - 1);  // Ctrl+C's palette
         if (bt == 0 && pal_on()) pal_put();  // a click outside it: the pick goes in, then the click does what it does
+        if (int i = y - 1 - sugg_box[1]; bt == 0 && i >= 0 && i < sugg_box[3] && x - 1 >= sugg_box[0] && x - 1 < sugg_box[2]) {  // a suggestion: into the line
+            std::vector<Sugg> sg;
+            if (i += sugg_box[4]; suggest(sg) >= 0 && i < (int)sg.size() && !sg[i].info) sugg_sel = i, sugg_take();
+            return;
+        }
         if (bt == 64) scroll(-1);
         else if (bt == 65) scroll(1);
         else if (bt == 0 && pane[2] && x - 1 >= pane[0] && x - 1 < pane[2] && y - 1 >= pane[1] && y - 1 < pane[3]) swap_panes();
@@ -821,9 +1093,12 @@ void Tui::sequence(const std::string& s) {
     else if (bound(spec_of(s))) return;
     else if (s == "\x7f" || s == "\b") { size_t e = cur; while (cur && line[cur - 1] == ' ') cur--; while (cur && line[cur - 1] != ' ') cur--; line.erase(cur, e - cur); }  // Alt+Backspace: the word before
     else if (s == "[A" || s == "OA" || s == "[B" || s == "OB") {  // the suggestion list's while it shows, else history
-        if (auto sg = browsing() || (line.find(' ') != std::string::npos && !emoji_word() && !(line.rfind("/set ", 0) == 0 && line.find(' ', 5) == std::string::npos) && !(line.rfind("/theme ", 0) == 0 && line.find(' ', 7) == std::string::npos)) ? decltype(suggest()){} : suggest(); !sg.empty()) {  // after a command's name the line is just its usage: Up/Down stay history's
-            int n = (int)sg.size();
-            sugg_sel = s[1] == 'A' ? (sugg_sel < 0 ? n - 1 : sugg_sel - 1) : std::min(sugg_sel + 1, n - 1);  // above the first: none
+        std::vector<Sugg> sg;
+        if (browsing() || suggest(sg) < 0) sg.clear();
+        auto pick = [&](int i, int d) { for (i += d; i >= 0 && i < (int)sg.size(); i += d) if (!sg[i].info) return i; return -1; };  // a usage's row can't be taken
+        if (!sg.empty()) {
+            if (s[1] == 'A') sugg_sel = pick(sugg_sel < 0 ? (int)sg.size() : sugg_sel, -1);  // above the first: none
+            else if (int i = pick(sugg_sel, 1); i >= 0) sugg_sel = i;
             return;
         }
         if (hist_tab != c.active->id) hist_tab = c.active->id, hist_at = 0;
@@ -940,7 +1215,6 @@ void Tui::key(uint32_t k) {
         return;
     }
     if (k != 9) comp.clear();
-    if (k == 9 && sugg_sel < 0 && chord.empty() && emoji_word()) sugg_sel = 0;  // Tab: the first
     if (sugg_sel >= 0 && !paste && chord.empty() && (k == '\r' || k == '\n' || k == 9)) return sugg_take();
     sugg_sel = -1;
     if (!chord.empty() && !paste) {  // the second of two keys: a letter, or Ctrl and one
@@ -990,7 +1264,7 @@ void Tui::key(uint32_t k) {
 void Tui::enter_key() {
     std::string l;
     l.swap(line);
-    cur = hist_at = 0, bottom = -1;
+    cur = hist_at = 0, bottom = -1, skip = move = 0;
     if (c.ask_buf == c.active && !c.ask_web) return c.user_exec(c.active, l);  // what was asked for: even empty (that cancels), never in the history
     if (trim(l).empty()) return;
     std::string t = trim(l), kept = l;
@@ -1029,51 +1303,167 @@ void Tui::enter_key() {
     c.user_exec(c.active, l);
 }
 
-// what the line could become: commands with their usage while the first word is typed; settings with their value after "/set "
-// ":smi" being typed in a message, or in the text of /me, /msg, /topic...: emoji shortcodes
-bool Tui::emoji_word() const {
-    size_t at = line.rfind(' ') + 1;
-    if (paste || cur != line.size() || c.ask_buf == c.active || line.size() < at + 3 || line[at] != ':') return false;
-    if (line[0] == '/' && line.rfind("//", 0) != 0 && (!at || std::string(" me say msg notice topic reply react away quit part kick ").find(" " + irc_lower(line.substr(1, line.find(' ') - 1)) + " ") == std::string::npos)) return false;
-    return !emoji_match(line.substr(at)).empty();
-}
-std::vector<std::pair<std::string, std::string>> Tui::suggest() const {
-    std::vector<std::pair<std::string, std::string>> out;
-    if (emoji_word()) return emoji_match(line.substr(line.rfind(' ') + 1));
-    if (line.empty() || line[0] != '/' || cur != line.size() || paste) return out;
-    std::string l = irc_lower(line);
-    size_t sp = l.find(' ');
-    if (sp == std::string::npos) {
-        if (l.size() < 2) return out;
-        for (auto& k : COMMANDS)
-            if (("/" + std::string(k.name)).rfind(l, 0) == 0 && out.size() < 6) out.push_back({"/" + std::string(k.name) + " " + k.usage, k.summary});
-    } else if (l.rfind("/set ", 0) == 0 && l.find(' ', 5) == std::string::npos && l.size() > 5) {
-        std::string w = l.substr(5);
-        for (auto& k : KEYS) {
-            if (!strcmp(k.sec, "server")) continue;  // server.<name>.*: /set server lists them
-            std::string n = std::string(k.sec) + "." + k.key;
-            if ((n.rfind(w, 0) == 0 || (!strcmp(k.sec, "general") && std::string(k.key).rfind(w, 0) == 0)) && out.size() < 6) out.push_back({n + " = " + (k.secret ? "***" : c.opt(k.sec, k.key)), k.help});
+// what the line could become: the words that fit at the cursor, under the command's usage with the field being typed marked.
+// web/index.html suggest() is the same
+int Tui::suggest(std::vector<Sugg>& out) const {
+    if (paste || c.ask_buf == c.active) return -1;  // a password is not a command
+    std::string s = line.substr(0, cur);
+    size_t ws = s.rfind(' ') + 1, sp = s.find(' ');
+    std::string word = s.substr(ws), lw = irc_lower(word);
+    {  // ":smi": emoji shortcodes, in a message or in the text of /me, /msg, /topic...; Tab or Enter puts the emoji in
+        bool text = s.empty() || s[0] != '/' || s.rfind("//", 0) == 0 ||
+                    (ws && std::string(" me say msg notice topic reply react away quit part kick ").find(" " + irc_lower(s.substr(1, sp - 1)) + " ") != std::string::npos);
+        if (text && word.size() > 1 && word[0] == ':') {
+            for (auto& [e, n] : emoji_match(word)) out.push_back({e, "  ", n});
+            if (!out.empty()) return (int)ws;
         }
-    } else if (l.rfind("/set ", 0) == 0) {  // "/set key value": that setting stays shown
-        std::string w = l.substr(5, l.find(' ', 5) - 5);
-        for (auto& k : KEYS)
-            if (strcmp(k.sec, "server") && (std::string(k.sec) + "." + k.key == w || (!strcmp(k.sec, "general") && w == k.key))) {
-                out.push_back({std::string(k.sec) + "." + k.key + " = " + (k.secret ? "***" : c.opt(k.sec, k.key)), k.help});
-                break;
-            }
-    } else if (l.rfind("/theme ", 0) == 0 && l.find(' ', 7) == std::string::npos) {  // installed themes containing what's typed, as iSekur's
-        std::string w = l.substr(7);
-        for (auto& n : theme_names()) if (irc_lower(n).find(w) != std::string::npos) out.push_back({n, n == c.theme.name ? "(current)" : ""});
-        if (!w.empty() && std::string("update").rfind(w, 0) == 0) out.push_back({"update", "the catalog's themes you have, to their newest version"});
-    } else {  // a command typed in full, and on through its arguments: what it takes and does stays shown
-        std::string n = l.substr(1, sp - 1);
-        for (auto& k : COMMANDS)
-            if (n == k.name || (" " + std::string(k.aliases) + " ").find(" " + n + " ") != std::string::npos) {
-                out.push_back({"/" + std::string(k.name) + " " + k.usage, k.summary});
-                break;
-            }
     }
-    return out;
+    if (s.empty() || s[0] != '/' || s.rfind("//", 0) == 0) return -1;
+    const auto yours = c.cfg.find("alias");
+    auto cmds = [&](const std::string& typed, bool slash) {
+        std::string pfx = irc_lower(typed);
+        size_t from = out.size();
+        auto add = [&](const std::string& n, const std::string& u, const std::string& sum) { out.push_back({(slash ? "/" : "") + n, (u.empty() ? "" : " " + u) + "  ", sum}); };
+        for (bool in : {false, true}) {  // starting with it; none does: containing it ("/stats": tabstats, chanstats)
+            auto hit = [&](const std::string& n) { return in ? pfx.size() > 1 && n.find(pfx) != std::string::npos : n.rfind(pfx, 0) == 0; };
+            for (auto& k : COMMANDS) {
+                if (hit(k.name)) { add(k.name, k.usage, k.summary); continue; }
+                for (auto& al : split(k.aliases, ' '))
+                    if (!al.empty() && !pfx.empty() && hit(al)) { add(al, k.usage, "/" + std::string(k.name) + ": " + k.summary); break; }
+            }
+            if (yours != c.cfg.end()) for (auto& [k, v] : yours->second) if (!v.empty() && hit(k)) add(k, "", "alias: " + perform_show(v));
+            if (out.size() > from) break;
+        }
+        // the one typed out first: Tab on "/lock" is /lock, not /lockdown
+        std::stable_partition(out.begin() + (long)from, out.end(), [&](const Sugg& g) { return g.word.substr(slash) == pfx; });
+    };
+    if (sp == std::string::npos) { cmds(s.substr(1), true); return 0; }  // "/jo"
+    std::string cmd = irc_lower(s.substr(1, sp - 1)), arg = s.substr(sp + 1), first = arg.substr(0, arg.find(' '));
+    const CmdInfo* nk = find_command(cmd);
+    std::string usage = nk ? nk->usage : "", name = nk ? nk->name : "";
+    Buffer* b = c.active;
+    Server* sv = b->srv;
+    size_t wi = (size_t)std::count(arg.begin(), arg.end(), ' ');  // the argument being typed, 0 the first
+    auto is_chan = [&](const std::string& w) { return sv && !w.empty() && sv->chantypes.find(w[0]) != std::string::npos; };
+    const UsageAt ua = usage_at(usage, arg);
+    auto hint = [&] {  // the usage over the rows that can be picked, the field being typed marked in it ("/kick #chan al": nick)
+        if (ua.at.empty() || usage.empty()) return;
+        Sugg h{"/" + cmd, " " + usage + "  ", nk ? nk->summary : "", false, true, ua.at, ua.bad};
+        for (auto& [x, y] : h.at) x++, y++;  // sep starts with a space
+        out.insert(out.begin(), h);
+    };
+    // "/part ", "/mode #", "/msg #is": the network's channels, this tab's first. /join: those you're not in; /mode: those
+    // where you can set modes (more than voice); /part: any tab
+    if (sv && !usage.empty()) {
+        std::vector<std::string> u;
+        for (auto& x : split(usage.substr(0, usage.find(" | ")), ' ')) if (!x.empty()) u.push_back(x);
+        bool want = word.empty() ? (name == "mode" ? !wi : name != "kick" && wi < u.size() && u[wi].find("#channel") != std::string::npos)
+                                 : is_chan(word) && (usage.find("#channel") != std::string::npos || usage.find("target") != std::string::npos);
+        auto chan = [&](Buffer* x) {
+            if (x->srv != sv || x->type != BT::CHANNEL || irc_lower(x->name).rfind(lw, 0) != 0) return;
+            if (name == "join" ? x->joined : !x->joined && name != "part") return;
+            if (name == "mode" && !wi) {
+                auto me = x->nicks.find(irc_lower(sv->nick));
+                if (me == x->nicks.end() || me->second.prefix.empty() || me->second.prefix[0] == '+') return;
+            }
+            out.push_back({x->name, "  ", x == b ? "(this tab)" : ""});
+        };
+        if (want) {
+            chan(b);
+            for (auto& x : c.bufs) if (x.get() != b) chan(x.get());
+            if (out.size() == 1 && irc_lower(out[0].word) == lw) out.clear();  // typed out already: Up is history's
+            if (!out.empty()) return hint(), (int)ws;
+        }
+    }
+    bool mode_nick = false;  // "/mode +o al", "/mode #chan +b al": nicks after modes that take one
+    if (name == "mode") {
+        std::vector<std::string> a;
+        for (auto& x : split(arg, ' ')) if (!x.empty()) a.push_back(x);
+        size_t m = !first.empty() && (first[0] == '+' || first[0] == '-') ? 0 : 1;  // where the modes are
+        mode_nick = wi > m && m < a.size() && a[m].find_first_of("qaohvb") != std::string::npos;
+    }
+    if (wi && is_chan(first)) if (Buffer* x = c.find(sv, first)) b = x;  // "/kick #chan al": that channel's nicks
+    if (sv && !word.empty() && !usage.empty() && (mode_nick || nick_arg(usage, wi, first))) {  // the tab's own; without a nicklist (the server tab, a query) the network's
+        std::string me = irc_lower(sv->nick);
+        std::set<std::string> seen;
+        auto add = [&](const std::string& l, const std::string& n, const std::string& where) { if (l != me && seen.insert(l).second) out.push_back({n, "  ", where}); };
+        auto scan = [&](Buffer* x) {
+            for (auto i = x->nicks.lower_bound(lw); i != x->nicks.end() && i->first.rfind(lw, 0) == 0; ++i) add(i->first, i->second.nick, x == b ? "" : x->name);
+            if (std::string q = irc_lower(x->name); x->type == BT::QUERY && q[0] != '*' && q.rfind(lw, 0) == 0) add(q, x->name, x == b ? "" : "query");
+        };
+        scan(b);
+        if (out.size() > 1) {  // those you talk with first, then by name
+            auto rk = nick_rank(*b);
+            auto key = [&](const Sugg& g) { auto r = rk.find(irc_lower(g.word)); return r == rk.end() ? LLONG_MAX : r->second; };
+            std::stable_sort(out.begin(), out.end(), [&](auto& x, auto& y) { return key(x) < key(y); });
+        }
+        if (b->type != BT::CHANNEL) for (auto& x : c.bufs) if (x->srv == sv && x.get() != b) scan(x.get());
+        if (!out.empty()) return hint(), (int)ws;
+    }
+    if (name == "set" && wi) {  // "/set cursor b": what it is now and what it is, for as long as the value is typed; under them the values it takes
+        std::string key = first, sec = "general";
+        if (size_t dot = key.rfind('.'); dot != std::string::npos) sec = key.substr(0, dot), key = key.substr(dot + 1);
+        const Key* k = key_info(sec, key);
+        if (!k) return -1;
+        auto cs = c.cfg.find(sec);
+        bool set = cs != c.cfg.end() && cs->second.count(k->key) && !cs->second.at(k->key).empty();
+        std::string now = c.opt(sec, k->key);
+        out.push_back({first, " = ", k->secret ? (set ? "********" : "(not set)") : set ? key_show(*k, now) : *k->def ? std::string(k->def) + "  (default)" : "(not set)", false, true});
+        if (*k->help) out.push_back({"", "  ", k->help, false, true});
+        size_t info = out.size();
+        if (wi == 1 && !k->secret && k->choices && strcmp(k->choices, "wifi"))  // a one-word value
+            for (auto& o : strcmp(k->choices, "theme") ? split(k->choices, ' ') : theme_names())
+                if (!o.empty() && irc_lower(o).rfind(lw, 0) == 0) out.push_back({o, "  ", o == now ? "(current)" : "", true});
+        return out.size() > info ? (int)ws : -2;
+    }
+    if (name == "setname") {  // like a /set value: the usage and the real name now, for as long as the name is typed
+        std::string now = sv ? c.opt("server." + sv->name, "realname") : "";  // what the server got at connect, unless a channel's nicklist knows newer
+        for (auto& x : c.bufs)
+            if (auto e = sv && x->srv == sv ? x->nicks.find(irc_lower(sv->nick)) : x->nicks.end(); e != x->nicks.end() && !e->second.realname.empty()) now = e->second.realname;
+        out.push_back({"/" + cmd, " " + usage + "  ", nk->summary, false, true});
+        if (!now.empty()) out.push_back({"real name", " = ", now, false, true});
+        return -2;
+    }
+    if (!wi) {
+        if (name == "set") {  // the settings containing what's typed, those starting with it (general's by their bare name too) first
+            auto add = [&](const std::string& sec, const Key& k) {
+                std::string n = sec + "." + k.key;
+                if (irc_lower(n).find(lw) != std::string::npos) out.push_back({n, " = ", key_show(k, c.opt(sec, k.key))});
+            };
+            for (auto& k : KEYS) if (strcmp(k.sec, "server")) add(k.sec, k);
+            for (auto& x : c.servers) for (auto& k : KEYS) if (!strcmp(k.sec, "server")) add("server." + x->name, k);
+            std::stable_partition(out.begin(), out.end(), [&](const Sugg& g) { return g.word.rfind(lw, 0) == 0 || g.word.rfind("general." + lw, 0) == 0; });
+            return (int)ws;
+        }
+        if (name == "theme") {  // installed themes containing what's typed
+            for (auto& n : theme_names()) if (irc_lower(n).find(lw) != std::string::npos) out.push_back({n, "  ", n == c.theme.name ? "(current)" : ""});
+            if (!lw.empty() && std::string("update").rfind(lw, 0) == 0) out.push_back({"update", "  ", "the catalog's themes you have, to their newest version"});
+            return (int)ws;
+        }
+        if (name == "help") return cmds(arg, false), (int)ws;
+        if (!nk && yours != c.cfg.end())  // "/hi ": what your alias does
+            if (auto v = yours->second.find(cmd); v != yours->second.end() && !v->second.empty()) return out.push_back({"/" + cmd, "  ", "alias: " + perform_show(v->second), false, true}), -2;
+    }
+    // the fixed words that fit here ("on", "del", "-tls"), then the names iSekur knows (networks, aliases, plugins...)
+    for (auto& o : ua.opts) out.push_back({o, "  ", ""});
+    if (nk) {
+        std::vector<std::string> before;
+        for (auto& x : split(arg.substr(0, arg.size() - word.size()), ' ')) if (!x.empty()) before.push_back(x);
+        for (auto& [n, note] : c.arg_names(b, name, before)) if (irc_lower(n).rfind(lw, 0) == 0) out.push_back({n, "  ", note});
+    }
+    if (out.size() == 1 && irc_lower(out[0].word) == lw) out.clear();  // typed out already: Up is history's
+    bool some = !out.empty();
+    if (nk && usage.empty() && !wi) out.push_back({"/" + cmd, "  ", nk->summary, false, true});  // takes nothing
+    else hint();
+    return some ? (int)ws : out.empty() ? -1 : -2;
+}
+
+// where the text a completion replaces ends: the cursor, or further when what follows is the rest of the same word ("/jo|in"),
+// and the space after it when the completion brings its own
+size_t Tui::taken_to(size_t from, const std::string& w) const {
+    size_t e = std::min(line.find(' ', cur), line.size());
+    if (irc_lower(w).rfind(irc_lower(line.substr(from, e - from)), 0) != 0) e = cur;  // other text: it stays
+    return e < line.size() && line[e] == ' ' && !w.empty() && w.back() == ' ' ? e + 1 : e;
 }
 
 bool Tui::browsing() const {
@@ -1081,45 +1471,40 @@ bool Tui::browsing() const {
     return hist_at && hist_tab == c.active->id && hist_at <= hist.size() && line == recalled(hist[hist.size() - hist_at]);
 }
 
-// the highlighted suggestion into the line: its first word ("/join", "general.nick"), and a space for what follows
-void Tui::sugg_take() {
-    auto sg = suggest();
-    int i = std::exchange(sugg_sel, -1);
-    if (i < 0 || i >= (int)sg.size()) return;
-    size_t from = line.rfind(' ') + 1;  // a command, "/set "'s setting or "/theme "'s name
-    line = line.substr(0, from) + sg[i].first.substr(0, sg[i].first.find(' ')) + " ", cur = line.size();
+void Tui::sugg_take() {  // the highlighted suggestion into the line, without sending it
+    std::vector<Sugg> sg;
+    int from = suggest(sg), i = std::exchange(sugg_sel, -1);
+    if (from < 0 || i < 0 || i >= (int)sg.size() || sg[i].info) return;
+    std::string w = clean(sg[i].word) + (sg[i].last ? "" : " ");
+    line.replace(from, taken_to(from, w) - from, w), cur = from + w.size(), comp.clear();
 }
 
 void Tui::complete() {
-    if (comp.empty()) {
-        size_t a = line.rfind(' ', cur ? cur - 1 : 0);
-        a = a == std::string::npos || a >= cur ? 0 : a + 1;
-        std::string w = irc_lower(line.substr(a, cur - a));
-        if (a == 7 && irc_lower(line).rfind("/theme ", 0) == 0) {  // the names listed, even before a letter of one
-            for (auto& s : suggest()) comp.push_back(s.first);
-            if (!comp.empty()) comp_head = line.substr(0, a), comp_tail.clear(), comp_at = 0, line = comp_head + comp[0], cur = line.size();
-            return;
-        }
-        if (w.empty()) return;
-        comp_head = line.substr(0, a), comp_tail = line.substr(cur), comp_at = 0;
-        auto add = [&](const std::string& n, const std::string& end) { if (irc_lower(n).rfind(w, 0) == 0) comp.push_back(n + end); };
-        if (!a && w[0] == '/') for (auto& k : COMMANDS) add("/" + std::string(k.name), " ");
-        std::string sfx = c.opt("general", "complete_suffix");  // "bob: " at the start of a line
-        sfx = sfx == "off" ? " " : sfx + " ";
-        auto rk = nick_rank(*c.active);  // those you talk with first, then by name
-        auto key = [&](const std::string& n) { auto i = rk.find(irc_lower(n)); return std::make_pair(i == rk.end() ? LLONG_MAX : i->second, irc_lower(n)); };
-        std::vector<std::string> ns;
-        for (auto& [k, e] : c.active->nicks) if (!c.active->srv || e.nick != c.active->srv->nick) ns.push_back(e.nick);
-        std::sort(ns.begin(), ns.end(), [&](auto& x, auto& y) { return key(x) < key(y); });
-        for (auto& n : ns) add(n, a ? " " : sfx);
-        for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv) add(b->name, " ");
-        if (line.rfind("/set ", 0) == 0 && a == 5) for (auto& k : KEYS) if (strcmp(k.sec, "server")) {
-            std::string n = std::string(k.sec) + "." + k.key;
-            if (irc_lower(n).rfind(w, 0) == 0 || (!strcmp(k.sec, "general") && irc_lower(k.key).rfind(w, 0) == 0)) comp.push_back(n + " ");  // general's keys by their bare name too
+    const bool again = !comp.empty();  // Tab once more: the next one, over the last
+    if (!again) {
+        size_t st = cur;
+        while (st && line[st - 1] != ' ') st--;
+        std::vector<Sugg> sg;
+        if (int from = suggest(sg); from >= 0) {  // a command, its next word, a setting, an emoji
+            st = from;
+            for (auto& g : sg) if (!g.info) comp.push_back(g.word + (g.last ? "" : " "));
+        } else if (std::string w = irc_lower(line.substr(st, cur - st)); !w.empty()) {
+            auto add = [&](const std::string& n, const std::string& end) { if (irc_lower(n).rfind(w, 0) == 0) comp.push_back(n + end); };
+            std::string sfx = c.opt("general", "complete_suffix");  // "bob: " at the start of a line
+            sfx = sfx == "off" ? " " : sfx + " ";
+            auto rk = nick_rank(*c.active);  // those you talk with first, then by name
+            auto key = [&](const std::string& n) { auto i = rk.find(irc_lower(n)); return std::make_pair(i == rk.end() ? LLONG_MAX : i->second, irc_lower(n)); };
+            std::vector<std::string> ns;
+            for (auto& [k, e] : c.active->nicks) if (!c.active->srv || e.nick != c.active->srv->nick) ns.push_back(e.nick);
+            std::sort(ns.begin(), ns.end(), [&](auto& x, auto& y) { return key(x) < key(y); });
+            for (auto& n : ns) add(n, st ? " " : sfx);
+            for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv) add(b->name, " ");
         }
         if (comp.empty()) return;
+        comp_at = 0, comp_start = st;
     } else comp_at = (comp_at + 1) % comp.size();
-    line = comp_head + clean(comp[comp_at]), cur = line.size(), line += comp_tail;
+    std::string w = clean(comp[comp_at]);
+    line.replace(comp_start, (again ? cur : taken_to(comp_start, w)) - comp_start, w), cur = comp_start + w.size();
 }
 
 // ---- the /plugin window -----------------------------------------------------------------

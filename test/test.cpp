@@ -11,6 +11,18 @@
 
 static std::string all(const std::vector<std::string>& v) { std::string o; for (auto& s : v) o += s; return o; }
 static bool has(const std::string& s, const std::string& x) { return s.find(x) != std::string::npos; }
+static std::string plain(const std::string& s) {  // a drawn screen without its colors
+    std::string o;
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] == '\x1b' && i + 1 < s.size() && s[i + 1] == '[') {
+            size_t e = i + 2;
+            while (e < s.size() && !(s[e] >= 0x40 && s[e] <= 0x7e)) e++;
+            if (s[e] == 'm') { i = e + 1; continue; }
+        }
+        o += s[i++];
+    }
+    return o;
+}
 
 // what the December audit found: each of these failed before
 static void audit() {
@@ -252,8 +264,8 @@ int main(int, char** argv) {
         Buffer* first = c.bufs[0].get();
         t.input("\x1b[<0;3;2M", 9), assert(c.active == first);
         t.input("\x1b[<0;3;2m", 9), c.select(b);
-        t.input("/upd", 4), t.resize(100, 30), assert(has(t.render(), "/update [status"));
-        t.input("\x15/set general.mo", 16), t.resize(100, 30), assert(has(t.render(), "general.mouse = on"));
+        t.input("/upd", 4), t.resize(100, 30), assert(has(plain(t.render()), "/update [status"));
+        t.input("\x15/set general.mo", 16), t.resize(100, 30), assert(has(plain(t.render()), "general.mouse = on"));
         t.input("\t", 1), t.input("off\r", 4), assert(!c.on("general", "mouse") && has(t.render(), "\x1b[?1000l"));
         t.input("\x1b[<0;3;2M", 9);  // the terminal's own now: ignored all the same
         c.exec(b, "/set general.mouse on");
@@ -296,7 +308,7 @@ int main(int, char** argv) {
         c.exec(b, "/split stack"), assert(c.split_mode == 2 && c.split_buf == home);
         t.resize(100, 30), t.render();
         c.exec(b, "/split #auto"), assert(c.home->lines.size() && has(b->lines.back().text, "tab you're in"));
-        c.exec(b, "/unsplit"), assert(!c.split_buf && has(b->lines.back().text, "Split closed"));
+        c.exec(b, "/unsplit"), assert(!c.split_buf && has(home->lines.back().text, "Split closed") && c.flash == "Split closed");
         c.exec(b, "/split nope"), assert(has(b->lines.back().text, "No tab nope"));
         c.exec(b, "/split auto"), c.exec(b, "/split"), assert(c.split_buf && c.split_buf != b);
         Buffer* q = c.open(s, BT::QUERY, "zed");
@@ -679,14 +691,39 @@ int main(int, char** argv) {
             feed(":x 352 me_ #auto u h srv carol G :0 Carol\r\n"), feed(":x 315 me_ #auto :End\r\n");
             assert(b->lines.size() == n && b->nicks.count("carol") && b->nicks["carol"].away);
         }
-        {  // /whois framed, as iSekur shows it
+        {  // /whois: collected until its 318, then one line of several rows, as iSekur's
             c.select(b);
-            feed(":x 311 me_ bob ~bob 1.2.3.4 * :Bob B\r\n"), assert(has(b->lines[b->lines.size() - 2].text, "whois") && has(last(b), "(~bob@1.2.3.4): Bob B"));
-            assert(b->lines.back().badge_kind == 'm' && has(c.web_line(b->lines.back()), "\"bk\":\"m\""));  // monospaced in the webchat
-            feed(":x 312 me_ bob tantalum.libera.chat :Amsterdam, NL\r\n"), assert(has(last(b), "tantalum.libera.chat") && has(last(b), "(Amsterdam, NL)"));
-            feed(":x 317 me_ bob 3725 1700000000 :seconds idle, signon time\r\n"), assert(has(last(b), "1h2m5s") && has(last(b), "signed on"));
-            feed(":x 318 me_ bob :End of /WHOIS list.\r\n"), assert(last(b).rfind("\u2514", 0) == 0 && s->whois.empty());
-            feed(":x 312 me_ bob x :y\r\n"), assert(!has(last(b), "server"));  // after the end: a plain line again
+            long long n = b->added;  // lines.size() stops at the scrollback
+            feed(":x 311 me_ bob ~bob 1.2.3.4 * :Bob B\r\n:x 319 me_ bob :@#c #d\r\n:x 312 me_ bob tantalum.libera.chat :Amsterdam, NL\r\n:x 317 me_ bob 3725 1700000000 :seconds idle, signon time\r\n"
+                 ":x 671 me_ bob :is using a secure connection [TLSv1.3]\r\n:x 330 me_ bob bobacc :is logged in as\r\n:x 616 me_ bob :likes tea\r\n");
+            assert(b->added == n && s->who.size() > 5);
+            feed(":x 318 me_ bob :End of /WHOIS list.\r\n"), assert(b->added == n + 1 && s->whois.empty() && s->who.empty());
+            const Line wl = b->lines.back();
+            assert(wl.badge_kind == 'w' && has(c.web_line(wl), "\"bk\":\"w\""));
+            auto r = split(wl.text, '\n');
+            assert(r[0].rfind("╭─ bob ─", 0) == 0 && r[1] == "│ Name       Bob B" && r[2] == "│ Status     ✓ Secure  ✓ Logged in as bobacc" && r[3] == "│ Address    ~bob@1.2.3.4");
+            assert(r[4] == "│ Server     tantalum.libera.chat  Amsterdam, NL" && r[5] == "│ Channels   @#c  #d" && r[6] == "│ Idle       1h 2m 5s" && r.back().rfind("╰─", 0) == 0);
+            assert(has(wl.text, "│ TLS        TLSv1.3") && has(wl.text, "│ Info       likes tea"));
+            feed(":x 312 me_ bob x :y\r\n"), assert(s->who.empty());  // after the end: a plain line again
+            c.exec(b, "/grep likes tea"), assert(has(last(b), "│ Info       likes tea") && !has(last(b), "\n"));  // the row that has it, not the block
+            // a theme that copies a client words it its way: a row per \n, one with an empty $word left out, one per status and server's word
+            auto own = whois_own("%K-%n $nick : %|$name\\nin $channels\\naway $away\\n$server{ ($about)}{ $modes}\\nis $status\\n$info\\n$idle{, on $signon}\\nEnd",
+                                 whois_text({{"nick", "Al"}, {"Name", "A \x03" "04%K"}, {"Server", "irc.x  X net"}, {"Channels", "@#a  #b"}, {"Status", "✓ IRC operator  ✓ Secure"}, {"TLS", "TLSv1.3"}, {"Idle", "3s"}, {"Info", "is one\nis two"}}));
+            assert((own == std::vector<std::string>{"\x03" "14-\x0f Al : \vA %K", "in @#a #b", "irc.x (X net)", "is an IRC operator", "is using a secure connection [TLSv1.3]", "is one", "is two", "3s", "End"}));
+            b->lines.push_back(wl), b->added++, c.ver++;  // the terminal: the frame, whole, at any size; mirc's own rows
+            for (auto [w, h] : {std::pair<int, int>{100, 40}, {50, 40}, {30, 40}, {20, 6}}) {
+                Tui t2(c);
+                t2.resize(w, h);
+                std::string o = t2.render();
+                if (h == 40) assert(has(o, "╭─ ") && has(o, "╰─") && has(o, w == 30 ? "tantalum.li" : "tantalum.libera.chat") && has(o, "likes tea"));
+            }
+            Theme keep = c.theme;
+            assert(load_theme("mirc", c.theme) && c.theme.formats.count("whois"));
+            Tui t3(c);
+            t3.resize(100, 40);
+            std::string o = t3.render();
+            assert(has(o, "bob on @#c #d") && has(o, "bob is using a secure connection [TLSv1.3]") && has(o, "bob End of /WHOIS list.") && !has(o, "╭─"));
+            c.theme = keep;
         }
         for (const char* n : {"372", "375", "232", "308", "720", "721"})  // MOTD and rules lines, "- " in front or not
             feed(std::string(":x ") + n + " me_ :  /\\_/\\  art\r\n"), assert(has(last(s->status), "art") && has(c.web_line(s->status->lines.back()), "\"bk\":\"m\""));
@@ -982,10 +1019,25 @@ int main(int, char** argv) {
     {
         for (auto& k : COMMANDS) if (!help_has(k.name)) fprintf(stderr, "no help for /%s\n", k.name), assert(false);
         c.exec(c.home, "/help kb");
-        size_t n = c.home->lines.size();
-        assert(has(c.home->lines[n - 1].text, "/kb troll bye") && has(c.home->lines[n - 3].text, "Examples"));
-        { std::string all_; for (size_t i = n - 8; i < n; i++) all_ += c.home->lines[i].text + "\n"; assert(has(all_, "Also: ") && has(all_, "/kb")); }
-        c.exec(c.home, "/help"), assert(has(c.home->lines.back().text, "Type // to send a line that starts with /"));
+        std::string kb = c.home->lines.back().text;  // one line of several rows: usage, summary, aliases, the details, the examples
+        auto kr = split(kb, '\n');
+        assert(c.home->lines.back().badge_kind == 'h' && mirc_strip(kr[0]) == "/kickban nick [reason]" && kr[1] == "Ban and kick" && mirc_strip(kr[2]) == "Also /kb" && kr[3].empty() && has(kb, "\n\x1f" "Examples\x1f\n") && has(kb, "/kb troll bye"));
+        c.exec(c.home, "/help"), assert(has(c.home->lines.back().text, "\n  \x02/whois\x02\tWho someone is") && has(c.home->lines.back().text, "// sends a line that starts with /"));
+        {  // taller than the screen: PgUp goes through all of it, a screen less a row at a time, and PgDn comes back
+            c.select(c.home);
+            Tui th(c);
+            th.resize(100, 24);
+            std::string o = th.render();
+            assert(!has(o, "iSekur commands") && has(o, "// sends a line"));
+            std::string all_ = o;
+            int ups = 0;
+            for (; ups < 40 && !has(all_, "iSekur commands"); ups++) th.input("\x1b[5~", 4), th.resize(100, 24), all_ += th.render();
+            assert(ups > 3 && ups < 14);
+            for (auto& k : COMMANDS) if (find_command(k.name)) assert(has(all_, "/" + std::string(k.name)));
+            for (int i = 0; i < ups; i++) th.input("\x1b[6~", 4), th.resize(100, 24), o = th.render();
+            assert(has(o, "// sends a line") && !has(o, "-- MORE --"));
+            for (auto [w, h] : {std::pair<int, int>{20, 6}, {44, 24}, {60, 10}, {300, 120}}) for (const char* k : {"\x1b[5~", "\x1b[5~", "\x1b[6~"}) th.resize(w, h), th.render(), th.input(k, 4), th.render();
+        }
         c.exec(c.home, "/help nosuch"), assert(c.home->lines.back().kind == LK::ERROR);
         for (size_t p = 0; p < guide_pages(); p++) {
             assert(guide_page(p).size() <= 24 - 6);  // title, lines, a blank, the footer, under the topic, status and input rows
@@ -1271,10 +1323,88 @@ int main(int, char** argv) {
             sg.input("\x15/zzold\r/se\r", 12);  // /se: /set, /server... would list
             sg.input("\x1b[A", 3), sg.input("\x1b[A", 3), sg.resize(100, 30), assert(has(sg.render(), "/zzold"));
             // a bare setting name finds general's keys; a command typed in full, and its arguments, keep its usage shown
-            sg.input("\x15/set tab", 10), sg.resize(100, 30), assert(has(sg.render(), "general.tab_bar_position ="));
+            sg.input("\x15/set tab", 10), sg.resize(100, 30), assert(has(plain(sg.render()), "general.tab_bar_position ="));
             sg.input("\x15/part", 7), sg.resize(100, 30), assert(has(sg.render(), "Leave a channel"));
-            sg.input(" #x", 3), sg.resize(100, 30), assert(has(sg.render(), "[#channel] [message]"));
+            sg.input(" #x", 3), sg.resize(100, 30), assert(has(plain(sg.render()), "[#channel] [message]"));
             sg.input("\x15", 1);
+            // what Tab makes of a line; the cursor inside it: the rest of the same word goes, other text stays, no second space
+            struct { const char *in; int left; const char* want; } T[] = {
+                {"/checkc", 0, "/checkconf "}, {"/checkconf", 4, "/checkconf "}, {"/checkc x", 2, "/checkconf x"}, {"/checkczz", 2, "/checkconf zz"}, {"/lock", 0, "/lock "},
+                {"/tabst", 0, "/tabstats "}, {"/bstat", 0, "/tabstats "}, {"/web st", 0, "/web status "}, {"/keys set oth", 0, "/keys set other_pane "}, {"/set activ", 0, "/set general.activity "}, {"/set general.mouse of", 0, "/set general.mouse off"},
+                {"/theme update nord-l", 0, "/theme update nord-light "}, {"/perform preset un", 0, "/perform preset undernet "}, {"/plugin set autoa", 0, "/plugin set autoaway "}, {"/help kickb", 0, "/help kickban "}};
+            for (auto& x : T) {
+                Tui k(c);
+                k.resize(100, 30), k.input(x.in, strlen(x.in));
+                for (int i = 0; i < x.left; i++) k.input("\x1b[D", 3);
+                k.input("\t", 1);
+                std::string o = plain(k.render()), want = std::string(x.want);
+                if (!has(o, want)) fprintf(stderr, "Tab on %s\n", x.in);
+                assert(has(o, want) && !has(o, want + (want.back() == ' ' ? "x" : " x")));
+            }
+            // the usage stays over the list; a click takes a row, not the usage's; your aliases are listed, a password in one isn't
+            c.exec(b, "/alias zzhi /msg NickServ IDENTIFY hunter2 && /me waves");
+            {
+                Tui k(c);
+                k.resize(100, 30), k.input("/zzh", 4), o = plain(k.render()), assert(has(o, "/zzhi") && has(o, "********") && has(o, "waves") && !has(o, "hunter2"));
+                k.input("\x15/web ", 6), k.resize(100, 30), o = plain(k.render()), assert(has(o, "/web [status|start|stop|restart|app]") && has(o, "restart"));
+                k.input("\x1b[<0;50;23M", 11), k.resize(100, 30), assert(has(plain(k.render()), "/web [status"));  // the usage: read, not taken
+                k.input("\x1b[<0;50;24M", 11), k.resize(100, 30), o = plain(k.render()), assert(has(o, "/web status "));
+            }
+            {  // the page asks for the names; the board's commands and your aliases are its list
+                auto ask = [&](const char* cmd, const char* before) { return c.web_input("{\"t\":\"args\",\"buf\":" + std::to_string(b->id) + ",\"key\":\"k 1\",\"cmd\":\"" + cmd + "\",\"before\":\"" + before + "\"}").at(0); };
+                assert(ask("server", "del").rfind("{\"t\":\"args\",\"key\":\"k 1\",\"list\":[[\"" + s->name + "\",\"", 0) == 0 && ask("restore", "") == "{\"t\":\"args\",\"key\":\"k 1\",\"list\":[]}");
+                assert(has(ask("plugin", "set autoaway"), "[\"enabled\",") && has(ask("alias", "del"), "\"zzhi\"") && !has(ask("alias", ""), "hunter2"));
+                assert(has(c.web_cmds(), "[\"zzhi\",\"\",\"alias: /msg NickServ IDENTIFY ******** && /me waves\",\"\"]"));
+            }
+            for (const char* x : {"/alias", "/alias zzhi", "/set perform /msg X login me hunter2", "/set perform", "/set"}) {  // nor in what these say, in the chat, the first tab or the status bar
+                std::string net = "/set server." + s->name + ".", cmd = x;
+                long long bn = b->added, hn = c.home->added;
+                c.exec(b, cmd.rfind("/set p", 0) == 0 ? net + cmd.substr(5) : cmd);
+                std::string said = c.flash;
+                for (long long i = std::max(bn, b->added - (long long)b->lines.size()); i < b->added; i++) said += b->lines[b->lines.size() - (b->added - i)].text;
+                for (long long i = std::max(hn, c.home->added - (long long)c.home->lines.size()); i < c.home->added; i++) said += c.home->lines[c.home->lines.size() - (c.home->added - i)].text;
+                assert(has(said, "********") && !has(said, "hunter2"));
+            }
+            c.cfg["server." + s->name].erase("perform");
+            c.exec(b, "/alias del zzhi");
+            {  // the field being typed: marked in the usage, with the fixed words that fit (as in iSekur; web/index.html usageAt() is the same)
+                auto ua = [](const char* cmd, const char* args) {
+                    std::string u = find_command(cmd)->usage, o;
+                    UsageAt a = usage_at(u, args);
+                    for (auto& [x, y] : a.at) o += (o.empty() ? "" : ",") + u.substr(x, y - x);
+                    if (a.bad) o += "!";
+                    for (auto& w : a.opts) o += " " + w;
+                    return o;
+                };
+                assert(ua("kick", "") == "#channel,nick" && ua("kick", "#a") == "#channel" && ua("kick", "bo") == "nick" && ua("kick", "#a bo") == "nick" && ua("kick", "bob be") == "reason");
+                assert(ua("msg", "bob hi") == "text" && ua("msg", "bob hi all") == "" && ua("server", "del x") == "name" && ua("server", "x.org 66") == "port" && ua("server", "x.org -name a") == "name");
+                assert(ua("web", "") == "status|start|stop|restart|app status start stop restart app" && ua("web", "foo") == "status|start|stop|restart|app!" && ua("web", "start") == "status|start|stop|restart|app");
+                assert(ua("ignore", "-pc") == "-pcntidjkx" && ua("statusbar", "cpu o") == "on|off on off" && ua("op", "a b c") == "nick" && ua("clear", "x") == "");
+                std::ofstream dump("../build-host/usage.txt");  // every usage, whatever is typed: the marks are inside it
+                for (auto& k : COMMANDS)
+                    for (const char* a : {"", "x", "#x", "-", "- -", "on ", "o", "a b c d ", "del ", "del x", "add x y", "+o", "] [", "|", "10", "-w x", "\"net"}) {
+                        UsageAt u = usage_at(k.usage, a);
+                        dump << k.usage << '\t' << a << '\t';
+                        for (auto& [x, y] : u.at) assert(x < y && y <= strlen(k.usage)), dump << x << ',' << y << ' ';
+                        dump << '\t' << u.bad << '\t';
+                        for (auto& w : u.opts) dump << w << ' ';
+                        dump << '\n';
+                    }
+            }
+            {  // "it's done": the first tab and the status bar for 4 s, no mark on that tab, nothing in the chat; an error stays there
+                c.home->activity = 0;
+                long long bn = b->added, hn = c.home->added;
+                std::vector<std::string> sent_;
+                auto was = c.cast;
+                c.cast = [&](const std::string& m) { sent_.push_back(m); };
+                c.exec(b, "/hilight add zzword"), assert(b->added == bn && c.home->added == hn + 1 && !c.home->activity && has(c.flash, "Highlighting zzword"));
+                assert(std::any_of(sent_.begin(), sent_.end(), [](auto& m) { return m.rfind("{\"t\":\"flash\",\"x\":\"Highlighting zzword", 0) == 0; }));
+                c.cast = was;
+                Tui k(c);
+                k.resize(100, 30), assert(has(plain(k.render()), "[Highlighting zzword"));
+                clock += 5000, c.tick(), k.resize(100, 30), assert(c.flash.empty() && !has(plain(k.render()), "[Highlighting zzword"));
+                c.exec(b, "/hilight del zzword"), c.exec(b, "/hilight nope"), assert(b->added == bn + 1 && b->lines.back().kind == LK::ERROR);
+            }
             // a right click: the console tab's menu, then a nick's; Esc closes, a click on an item runs it
             c.select(b);
             Tui rc(c);
@@ -1356,7 +1486,7 @@ int main(int, char** argv) {
         std::string kept = ini_write(c.cfg);
         c.cfg_load = [&] { return kept; };
         c.cfg["general"].erase("bogus"), c.cfg["general"].erase("nick_width"), kept = ini_write(c.cfg);
-        c.cfg["general"]["theme"] = "nord", c.exec(b, "/reload"), assert(c.opt("general", "theme") != "nord" && has(b->lines.back().text, "Reloaded"));
+        c.cfg["general"]["theme"] = "nord", c.exec(b, "/reload"), assert(c.opt("general", "theme") != "nord" && has(c.home->lines.back().text, "Reloaded"));
         c.cfg_load = nullptr;
         c.exec(b, "/tabstats"), assert(b->lines.back().text.rfind("iSekur Stats: ", 0) == 0 && has(b->lines.back().text, " channels, ") && has(b->lines.back().text, "1 main"));
         c.exec(b, "/tabstats -yes"), assert(has((clock += 60000, all(c.take(s))), "PRIVMSG #auto :iSekur Stats: "));
@@ -1741,8 +1871,10 @@ int main(int, char** argv) {
         c.exec(b, "/whois bob"), assert(has(sent(), "@label=i1 WHOIS ") && s->labels["i1"] == b->id);
         s->typed_in = c.home->id, s->typed_at = 0;
         long long hn = c.home->added, bn = b->added;
-        feed("@label=i1 :x 311 me_ bob u h * :Real Name\r\n");
-        assert(b->added > bn && c.home->added == hn && !s->labels.count("i1"));
+        c.select(c.home);  // the answer, a batch as servers send it: one block, in the tab it was asked from
+        feed("@label=i1 :x BATCH +w1 labeled-response\r\n@batch=w1 :x 311 me_ bob u h * :Real Name\r\n@batch=w1 :x 318 me_ bob :End\r\n:x BATCH -w1\r\n");
+        assert(b->added == bn + 1 && b->lines.back().badge_kind == 'w' && c.home->added == hn && !s->labels.count("i1"));
+        c.select(b);
         size_t sn = s->status->lines.size();
         feed("@label=i9 :x ACK\r\n"), assert(s->status->lines.size() == sn);
         c.exec(b, "hello"), assert(!has(sent(), "@label"));  // only a typed command is labeled

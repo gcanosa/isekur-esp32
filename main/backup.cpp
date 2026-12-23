@@ -67,6 +67,7 @@ void Core::backup_cmd(Buffer* b, const std::string& args) {
             FILE* o = fopen((d + n).c_str(), "wb");
             bool ok = o && fwrite(f.data(), 1, f.size(), o) == f.size();
             if (o) ok = fclose(o) == 0 && ok;
+            if (o && !ok) remove((d + n).c_str());  // half a backup: /restore would take it for the newest
             where = ok ? "the SD card, backups" + std::string(n) + ", and " + where : where + " (the SD card didn't take it)";
         }
         print(home, LK::INFO, "Backup ready (" + std::to_string(f.size()) + " bytes): " + where + ". It holds your settings, networks and passwords; /restore <passphrase> puts it back");

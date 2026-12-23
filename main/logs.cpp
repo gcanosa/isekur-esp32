@@ -13,6 +13,11 @@ static std::string safe_name(const std::string& n) {  // a name as a file name, 
     return o.substr(0, 100);
 }
 static std::string log_fmt(const Line& l) {
+    if (l.badge_kind == 'w') {  // a whois: a log row for each of its own, load_history puts them together again
+        std::string o;
+        for (auto& r : split(l.text, '\n')) o += log_fmt(Line{l.ts, l.kind, "", r});
+        return o;
+    }
     std::string who = l.kind == LK::MSG ? "<" + l.nick + "> " : l.kind == LK::ACTION ? "* " + l.nick + " " : l.kind == LK::NOTICE ? "-" + l.nick + "- " : "-!- ";
     std::string t = mirc_strip(l.text);
     for (auto& c : t) if (c == '\n' || c == '\r') c = ' ';
@@ -105,7 +110,17 @@ void Core::load_history(Buffer* b) {
     if (hist.empty()) return;
     if (hist.size() > (size_t)n) hist.erase(hist.begin(), hist.end() - n);
     std::string me = irc_lower(b->srv->nick);
-    for (auto& l : hist) {
+    auto info = [&](size_t i, const char* pre) { return i < hist.size() && hist[i].kind == LK::INFO && hist[i].text.rfind(pre, 0) == 0; };
+    for (size_t i = 0; i < hist.size(); i++) {
+        Line l = hist[i];
+        if (info(i, "╭─ ")) {  // a whois, if all of it is there
+            size_t e = i + 1;
+            while (info(e, "│ ")) e++;
+            if (info(e, "╰─")) {
+                while (i < e) l.text += "\n" + hist[++i].text;
+                l.badge_kind = 'w';
+            }
+        }
         l.self = irc_lower(l.nick) == me;
         // "[only you] ..." in a channel: still private to /reply. A typed one only makes an answer private too
         if (std::string t = mirc_strip(l.text); b->type == BT::CHANNEL && t.rfind("[only ", 0) == 0)

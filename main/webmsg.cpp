@@ -14,7 +14,7 @@ std::string Core::web_line(const Line& l) {
     std::string f = opt("general", "timestamp");
     return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(d.name) +
            ",\"de\":" + num(d.end) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : l.badge_kind == 'n' || l.badge_kind == 'm' ? std::string(",\"bk\":\"") + l.badge_kind + "\"" : "") + "}";
+           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : l.badge_kind ? std::string(",\"bk\":\"") + l.badge_kind + "\"" : "") + "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
@@ -76,8 +76,8 @@ std::string Core::web_theme() {
         if (!theme.el.count(k)) el(k, theme.get(from));
     o += "},\"lay\":{";
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
-    o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"fm\":{";  // [formats] status and prompt: the page lays out its own status line and prompt
-    for (const char* k : {"status", "prompt"})
+    o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"fm\":{";  // [formats] status, prompt and whois: the page lays them out itself
+    for (const char* k : {"status", "prompt", "whois"})
         if (auto f = theme.formats.find(k); f != theme.formats.end()) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(f->second);
     o += "},\"nicks\":[";
     for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg, true).fg));
@@ -105,15 +105,22 @@ std::string Core::web_stat() {
 }
 
 // all of the session, for a browser that just came; "update" ends it
+std::string Core::web_cmds() const {  // [name, usage, summary, aliases]; your aliases after iSekur's own
+    std::string o = "{\"t\":\"cmds\",\"list\":[";
+    auto add = [&](const std::string& n, const std::string& u, const std::string& sum, const std::string& al) {
+        o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(n) + "," + json_str(u) + "," + json_str(sum) + "," + json_str(al) + "]";
+    };
+    for (auto& c : COMMANDS) if (std::string(c.name) != "detach") add(c.name, c.usage, c.summary, c.aliases);
+    if (auto al = cfg.find("alias"); al != cfg.end()) for (auto& [k, v] : al->second) if (!v.empty()) add(k, "", "alias: " + perform_show(v), "");
+    return o + "]}";
+}
+
 std::vector<std::string> Core::web_snapshot() {
     if (locked) return {lock_json()};  // the rest once it's unlocked
     std::vector<std::string> v = {web_theme(), std::string("{\"t\":\"ss\",\"on\":") + (saver.empty() ? "false}" : "true}")};
     for (auto& b : bufs) v.push_back(web_buf(b.get(), true));
     v.push_back(web_order());
-    std::string cm = "{\"t\":\"cmds\",\"list\":[";
-    for (auto& c : COMMANDS)
-        if (std::string(c.name) != "detach") cm += std::string(cm.back() == '[' ? "" : ",") + "[" + json_str(c.name) + "," + json_str(c.usage) + "," + json_str(c.summary) + "," + json_str(c.aliases) + "]";
-    v.push_back(cm + "]}");
+    v.push_back(web_cmds());
     v.push_back(web_keys());
     v.push_back(web_stat());
     v.push_back("{\"t\":\"active\",\"buf\":" + num(active->id) + "}");
@@ -280,6 +287,13 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     else if (t == "emoji") {  // ":smi" completion: [name, emoji] rows, asked for the first time one is typed
         std::string o = "{\"t\":\"emoji\",\"list\":[";
         emoji_each([&](std::string_view k, std::string_view e) { o += std::string(o.back() == '[' ? "" : ",") + "[\"" + std::string(k) + "\",\"" + std::string(e) + "\"]"; });
+        return {o + "]}"};
+    }
+    else if (t == "args") {  // completion: the names for a command's next word (networks, aliases...), asked for once per word
+        std::string o = "{\"t\":\"args\",\"key\":" + json_str(m["key"]) + ",\"list\":[";
+        std::vector<std::string> before;
+        for (auto& w : split(m["before"], ' ')) if (!w.empty()) before.push_back(w);
+        for (auto& [n, note] : arg_names(b, m["cmd"], before)) o += std::string(o.back() == '[' ? "" : ",") + "[" + json_str(n) + "," + json_str(note) + "]";
         return {o + "]}"};
     }
     else if (t == "plugins") return {plugins_json(b)};

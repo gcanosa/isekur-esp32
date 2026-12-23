@@ -173,5 +173,5 @@ void Core::keys_cmd(Buffer* b, std::string args) {
     for (auto it = keys.begin(); it != keys.end();) it = it->second.empty() ? keys.erase(it) : std::next(it);  // none left: the defaults again
     save = true, ver++;
     if (cast) cast(web_keys());
-    print(b, LK::INFO, "keys." + act + " = " + (v.empty() ? "(default)" : v) + "  (saved)");
+    did("keys." + act + " = " + (v.empty() ? "(default)" : v) + "  (saved)");
 }

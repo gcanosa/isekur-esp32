@@ -2,14 +2,12 @@
 // The text is const, so it stays in flash. test.cpp checks that every command in COMMANDS has its entry here.
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include "irc.h"
 
 #define B "\x02"
 #define R "\x0f"
 #define C_GROUP "\x02\x03" "08"
-#define C_CMD "\x03" "11"
-#define C_ARGS "\x03" "15"
-#define C_EX "\x03" "09"
 #define C_DIM "\x03" "14"
 
 struct HelpInfo { const char *name, *group, *details, *examples; };  // examples: one per line
@@ -81,7 +79,8 @@ static const std::vector<HelpInfo> HELP = {
     {"ghost", "People", "When your nick was in use as you connected (your old connection, not timed out yet), asks NickServ to disconnect whoever has it (GHOST), "
                         "and the board takes it back (keep_nick). The nick has to be yours: log in first, or have nickserv_pass set. It is suggested when you are "
                         "logged in, and never done by itself: it could be you, on another device.", "/ghost"},
-    {"whois", "People", "Who someone is: their host, channels, server, away and idle time.", "/whois bob"},
+    {"whois", "People", "Who someone is: their host, channels, server, away and idle time. The whole answer comes as one block: a frame in the console, a card in the webchat; "
+                         "themes that copy a client (irssi, weechat, bitchx, mirc...) word it as that client does.", "/whois bob"},
     {"setname", "People", "Changes your real name without reconnecting, where the server allows it (IRCv3 setname).", "/setname Bob the Builder"},
     {"ignore", "People", "Each network has its own list: the same nick elsewhere is often someone else; -w puts it on the list for every network. A bare nick becomes nick!*@*; "
                          "a nick and a type 0-9 takes their address from the nick lists, as mIRC does: 0 *!user@host, 1 *!*user@host, 2 *!*@host, 3 *!*user@*.host, 4 *!*@*.host, 5-9 the same with the nick. "
@@ -154,7 +153,8 @@ static const std::vector<HelpInfo> HELP = {
                       "&& runs several. Alone: the list.", "/alias hi /msg $1 hello there!\n/alias j2 /join #$1 && /msg #$1 hi all\n/alias del hi"},
     // ---- Settings and looks
     {"set", "Settings", "Alone: every setting, by section. A name: its value and what it does. With a value: changes it, kept at once. \"\" empties it; "
-                        "quotes keep spaces. server.<name>.* are a network's.",
+                        "quotes keep spaces. server.<name>.* are a network's. What it changed is said in the iSekur tab and, for a moment, on the status bar, not in the chat you typed it in "
+                        "(so do /theme, /alias, /ignore, /save...); an error or a value you asked for stays in your tab.",
      "/set\n/set general.nick\n/set general.nick bob\n/set sysinfo.separator \" / \"\n/set server.libera.sasl_pass mypassword"},
     {"theme", "Settings", "Alone: the themes and the one in use. A name: uses it, in the console and the webchat. "
                           "available lists the community catalog's (github.com/gcanosa/isekur-themes, or general.theme_url): install puts one on the board and uses it, "
@@ -193,7 +193,7 @@ static const std::vector<HelpInfo> HELP = {
                      "the clients), restart drops them and listens again. password asks, hidden, for a password of the bouncer's own, so the board's login isn't in every IRC client; "
                      "password off goes back to the board's login. Clients log in with PASS user/network:password, TLS on bnc.port.",
      "/bnc\n/bnc start\n/bnc password\n/bnc password off\n/bnc restart\n/bnc stop"},
-    {"login", "Board", "The user and password for SSH and the webchat (kept as a hash). SSH keys log in without the password: "
+    {"login", "Board", "The user and password for SSH and the webchat (kept as a hash). After a new one every browser has to log in again. SSH keys log in without the password: "
                        "ssh-copy-id user@board from your computer adds yours (the password once); keys lists them.", "/login admin a-long-password\n/login keys\n/login keys del 1"},
     {"log", "Board", "Logs channels and private chats to the SD card, only while one is in (never the board's own flash).", "/log on\n/log off"},
     {"upload", "Board", "Sends a file from the SD card (a path from the card's top, or /sdcard/...) to the file host the dropzone plugin uses (/plugin enable dropzone), in this chat; the link comes back as the plugin says. 5 MB at most. The webchat: /upload opens the file picker, or drop a file on the page.", "/upload photos/cat.jpg"},
@@ -228,48 +228,254 @@ static const HelpInfo* help_of(const std::string& n) {
 }
 bool help_has(const std::string& n) { return help_of(n) != nullptr; }
 
+static std::vector<std::string> parts(const std::string& s, char sep) {  // split(), without the empty ones
+    std::vector<std::string> v;
+    for (auto& x : split(s, sep)) if (!x.empty()) v.push_back(x);
+    return v;
+}
+
+// does word i (0 = the first after "/cmd") take a nick? From the usage: "nick", "target", "[nick|mask ...]";
+// "nick ..." repeats; a leading "[#channel]" is skipped when the first word isn't a channel ("/kick troll").
+// web/index.html nickArg() is the same
+bool nick_arg(std::string u, size_t i, const std::string& first) {
+    u = u.substr(0, u.find(" | "));
+    std::vector<std::string> t;
+    for (auto w : parts(u, ' ')) {
+        w.erase(0, w.find_first_not_of('['));
+        while (!w.empty() && w.back() == ']') w.pop_back();
+        bool rep = w.size() >= 3 && w.compare(w.size() - 3, 3, "...") == 0;
+        if (rep) w.resize(w.size() - 3);
+        if (!w.empty()) t.push_back(w);
+        if (rep) t.push_back("...");
+    }
+    if (!t.empty() && t[0] == "#channel" && (first.empty() || (first[0] != '#' && first[0] != '&'))) t.erase(t.begin());
+    if (i >= t.size()) { if (t.empty() || t.back() != "...") return false; i = t.size() - 1; }
+    while (i > 0 && t[i] == "...") i--;
+    const std::string& w = t[i];
+    return w == "nick" || w == "target" || w.rfind("nick|", 0) == 0;
+}
+
+// ---- the field being typed: "/kick #chan al" is at nick in "[#channel] nick [reason]". web/index.html usageAt() is the same
+struct UsageWord {
+    size_t a, b;                    // where it is in the usage, brackets included
+    std::vector<std::string> opts;  // "nick|mask": either
+    std::vector<bool> lit;          // that one is typed as it is ("on"), it isn't a name for something ("nick")
+    bool opt, open, rep;            // in brackets; what follows is inside its bracket ("[#channel [key]]"); "..."
+    std::vector<UsageWord> args;    // of a "[-name name]"
+};
+struct UsageAlt { std::vector<UsageWord> pos, flags; };  // one of "add word | del word"
+
+static const char* const IGNORE_TYPES = "-pcntidjkx";  // /ignore's: any of the letters, together
+
+static std::vector<UsageAlt> usage_parse(const std::string& u) {
+    static const std::set<std::string> NAMES = {"nick", "mask", "number", "name", "path", "N", "M", "text", "minutes", "topic", "item", "host", "target", "page", "station"};
+    std::vector<UsageAlt> alts(1);
+    int depth = 0, flag_in = -1;  // flag_in: inside a "[-name ...", the depth it closes at
+    for (size_t i = 0; i < u.size();) {
+        if (u[i] == ' ') { i++; continue; }
+        if (u[i] == '|') { alts.emplace_back(), flag_in = -1, i++; continue; }
+        size_t e = i;
+        while (e < u.size() && u[e] != ' ' && !(u[e] == '|' && e > i && u[e - 1] == ']')) e++;  // "[play [station]|stop": another way there too
+        UsageWord w{i, e, {}, {}, false, false, false, {}};
+        std::string t = u.substr(i, e - i);
+        i = e;
+        int in = depth;
+        for (char ch : t) depth += ch == '[' ? 1 : ch == ']' ? -1 : 0;
+        w.opt = in > 0 || t[0] == '[', w.open = depth > in;
+        while (t[0] == '[') t.erase(0, 1), w.a++;  // the word itself, not its brackets
+        while (!t.empty() && t.back() == ']' && std::count(t.begin(), t.end(), ']') > std::count(t.begin(), t.end(), '[')) t.pop_back(), w.b--;
+        if (t.size() >= 3 && t.compare(t.size() - 3, 3, "...") == 0) w.rep = true, t.resize(t.size() - 3);
+        if (size_t br = t.find('['); br != std::string::npos) t.resize(br);  // "name[@network]"
+        UsageAlt& alt = alts.back();
+        if (t.empty()) {  // "nick ..."
+            if (w.rep && !alt.pos.empty()) alt.pos.back().rep = true;
+            continue;
+        }
+        if (w.rep && t.back() == '|') w.rep = false, t += '?';  // "VERSION|TIME|...": or anything else
+        w.opts = parts(t, '|');
+        bool flag = t[0] == '-', arg = flag_in >= 0 && !flag;
+        for (auto& o : w.opts)
+            w.lit.push_back((isalpha((unsigned char)o[0]) || o[0] == '-') && std::all_of(o.begin(), o.end(), [](unsigned char ch) { return isalnum(ch) || ch == '-'; }) &&
+                            (flag || o == "del" || o == "here" || (w.opts.size() > 1 && (arg || !NAMES.count(o)))));
+        if (flag) {
+            if (w.open) flag_in = in;
+            alt.flags.push_back(w);
+        } else if (arg) alt.flags.back().args.push_back(w);
+        else alt.pos.push_back(w);
+        if (flag_in >= 0 && depth <= flag_in) flag_in = -1;
+    }
+    if (alts.size() > 1)  // a word that starts one of several ways says which: "del" in "add word | del word"
+        for (auto& a : alts)
+            if (!a.pos.empty() && a.pos[0].opts.size() == 1 && (a.flags.empty() || a.flags[0].a > a.pos[0].a))
+                if (const std::string& o = a.pos[0].opts[0]; !NAMES.count(o) && std::all_of(o.begin(), o.end(), [](unsigned char ch) { return islower(ch); })) a.pos[0].lit[0] = true;
+    return alts;
+}
+
+// o is what was typed, or (cur: still being typed) starts with it
+static bool usage_is(const std::string& o, const std::string& w, bool cur) {
+    std::string l = irc_lower(o), t = irc_lower(w);
+    return cur ? l.rfind(t, 0) == 0 : l == t;
+}
+static bool usage_fits(const UsageWord& u, const std::string& w, bool cur) {
+    if (w.empty()) return true;
+    bool chan = w[0] == '#' || w[0] == '&';
+    for (size_t i = 0; i < u.opts.size(); i++) {
+        const std::string& o = u.opts[i];
+        if (u.lit[i] ? usage_is(o, w, cur)
+            : o[0] == '#' ? chan
+            : o == "nick" ? !chan
+            : o == "target" && u.opt ? w[0] != '+' && w[0] != '-'  // "/mode +o bob"
+            : o == "N" || o == "M" || o == "number" || o == "minutes" || o == "port" ? std::all_of(w.begin(), w.end(), [](unsigned char ch) { return isdigit(ch); })
+            : isdigit((unsigned char)o[0]) ? isdigit((unsigned char)w[0]) != 0
+                                           : true)
+            return true;
+    }
+    return false;
+}
+
+UsageAt usage_at(const std::string& usage, const std::string& args) {
+    UsageAt out;
+    auto alts = usage_parse(usage);
+    auto W = parts(args, ' ');
+    if (args.empty() || args.back() == ' ') W.push_back("");
+    const std::string& now = W.back();
+    auto mark = [&](const UsageWord& u) {
+        if (std::pair<size_t, size_t> r{u.a, u.b}; std::find(out.at.begin(), out.at.end(), r) == out.at.end()) out.at.push_back(r);
+        for (size_t i = 0; i < u.opts.size(); i++)
+            if (u.lit[i] && usage_is(u.opts[i], now, true) && u.opts[i] != IGNORE_TYPES && std::find(out.opts.begin(), out.opts.end(), u.opts[i]) == out.opts.end()) out.opts.push_back(u.opts[i]);
+    };
+    auto walk = [&](const UsageAlt& a) {
+        std::vector<UsageWord> pend;  // a -name's own words, still to come
+        std::set<size_t> used;
+        size_t at = 0;
+        bool again = false;  // the word at `at` repeats, and was there already
+        for (size_t k = 0; k < W.size(); k++) {
+            const std::string& w = W[k];
+            bool cur = k + 1 == W.size();
+            if (!pend.empty()) {
+                if (cur) mark(pend[0]);
+                pend.erase(pend.begin());
+                continue;
+            }
+            if (w[0] == '-') {
+                bool is = false;
+                for (auto& f : a.flags) {
+                    bool hit = f.opts[0] == IGNORE_TYPES && w.find_first_not_of(IGNORE_TYPES) == std::string::npos;
+                    for (auto& o : f.opts) hit = hit || usage_is(o, w, cur);
+                    if (!hit || (cur && used.count(f.a))) continue;
+                    is = true;
+                    if (cur) mark(f);
+                    else { used.insert(f.a), pend = f.args; break; }
+                }
+                if (is) continue;
+            }
+            size_t j = at + (again && !w.empty() && at + 1 < a.pos.size() && a.pos[at + 1].lit[0] && usage_fits(a.pos[at + 1], w, cur) ? 1 : 0);  // "item... [on|off]"
+            while (j < a.pos.size() && a.pos[j].opt && !usage_fits(a.pos[j], w, cur)) j++;
+            bool miss = j >= a.pos.size() || !usage_fits(a.pos[j], w, cur);
+            if (miss) j = at;
+            if (!cur) { again = j < a.pos.size() && a.pos[j].rep, at = again ? j : j + 1; continue; }
+            if (j >= a.pos.size()) return;  // past the last: the rest of a text
+            if (!w.empty()) {
+                mark(a.pos[j]);
+                out.bad = miss && std::all_of(a.pos[j].lit.begin(), a.pos[j].lit.end(), [](bool l) { return l; });
+            } else for (; j < a.pos.size(); j++) {  // nothing typed yet: what may be left out, up to the first that must be there
+                mark(a.pos[j]);
+                if ((!a.pos[j].opt && !again) || a.pos[j].open) break;
+                again = false;
+            }
+        }
+    };
+    size_t f = 0;  // the first word that is no -option says which way it is
+    while (f + 1 < W.size() && W[f][0] == '-') f++;
+    bool cur = f + 1 == W.size();
+    auto takes = [&](const UsageAlt& a, bool lit) {
+        if (W[f].empty() || W[f][0] == '-') return true;
+        for (auto& p : a.pos) {
+            for (size_t i = 0; i < p.opts.size(); i++)
+                if (lit ? p.lit[i] && usage_is(p.opts[i], W[f], cur) : usage_fits(p, W[f], cur)) return true;
+            if (!p.opt) break;
+        }
+        return false;
+    };
+    bool any = false;
+    for (bool lit : {true, false})
+        for (auto& a : alts)
+            if ((cur ? !lit : !any) && takes(a, lit)) any = true, walk(a);
+    if (!any && cur) for (auto& a : alts) walk(a);
+    if (out.opts.size() == 1 && usage_is(out.opts[0], now, false)) out.opts.clear();  // typed out already
+    return out;
+}
+
+const CmdInfo* find_command(const std::string& name) {
+    std::string n = irc_lower(name);
+    for (auto& c : COMMANDS) if (n == c.name || (!n.empty() && (" " + std::string(c.aliases) + " ").find(" " + n + " ") != std::string::npos)) return &c;
+    return nullptr;
+}
+
+// /help is one line of several rows (badge_kind 'h'), as iSekur's: the screens give its marks the theme's colors, see help_rows
+// (tui.cpp) and helpEl (index.html). B: a command; ARGS: what it takes, or an aside; HEAD: a heading; a tab: what follows it is a second column
+#define ARGS "\x1d"
+#define HEAD "\x1f"
+static std::string usage(const std::string& name, const std::string& takes) { return B "/" + name + B + (takes.empty() ? "" : " " ARGS + takes + ARGS); }
+static std::string marked(const std::string& s) {  // the /commands in a text, marked
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        size_t e = i + 1;
+        if (s[i] == '/' && (!i || strchr(" (\"", s[i - 1]))) while (e < s.size() && isalnum((unsigned char)s[e])) e++;
+        std::string w = s.substr(i, e - i);
+        out += e > i + 1 && find_command(w.substr(1)) ? B + w + B : w;
+        i = e;
+    }
+    return out;
+}
+// a command's details, a point for each sentence ("e.g. this" isn't an end, nor is one inside parentheses)
+static std::vector<std::string> sentences(const std::string& s) {
+    std::vector<std::string> out;
+    size_t from = 0;
+    int in = 0;
+    for (size_t i = 0; i + 2 < s.size(); i++) {
+        in += (s[i] == '(') - (s[i] == ')' && in);
+        if (in || s[i] != '.' || s[i + 1] != ' ' || !(isupper((unsigned char)s[i + 2]) || strchr("/-[+\"", s[i + 2]))) continue;
+        out.push_back(s.substr(from, i + 1 - from)), from = i + 2;
+    }
+    out.push_back(s.substr(from));
+    return out;
+}
+
 void Core::help_cmd(Buffer* b, const std::string& args) {
-    std::string n = irc_lower(trim(args));
+    std::string n = irc_lower(trim(args)), text;
     if (!n.empty() && n[0] == '/') n = n.substr(1);
-    auto usage = [](const CmdInfo& c) { return std::string(C_CMD B "/") + c.name + R + (*c.usage ? std::string(" " C_ARGS) + c.usage + R : ""); };
-    if (n.empty()) {  // as iSekur's: a title, the first steps, then each group with the usage in a column and what it does
-        print(b, LK::INFO, B "iSekur commands" R C_DIM "  -  /help <command> for details and examples, Tab completes" R);
-        print(b, LK::INFO, "\x03" "01,09" B " NEW HERE? " R " " C_CMD B "/guide" R " walks you through the first steps, page by page");
+    auto row = [&](const std::string& t) { text += (text.empty() ? "" : "\n") + t; };
+    if (n.empty()) {
+        row(HEAD "iSekur commands" HEAD);
+        row(B "/help" B " " ARGS "command" ARGS " says what one takes, with examples. New here? " B "/guide" B " walks you through the first steps");
         std::vector<std::string> groups;
         for (auto& h : HELP) if (std::find(groups.begin(), groups.end(), h.group) == groups.end()) groups.push_back(h.group);
         for (auto& g : groups) {
-            print(b, LK::INFO, C_GROUP + g + R + (g == "Server" ? C_DIM " (sent to the server as typed)" R : ""));
-            for (auto& h : HELP)
-                if (g == h.group)
-                    for (auto& c : COMMANDS)
-                        if (!strcmp(c.name, h.name)) {
-                            std::string plain = "/" + std::string(c.name) + (*c.usage ? " " + std::string(c.usage) : "");
-                            print(b, LK::INFO, "  " + usage(c) + std::string(plain.size() < 34 ? 34 - plain.size() : 2, ' ') + c.summary);
-                        }
+            row(""), row(HEAD + g + HEAD);
+            for (auto& h : HELP) if (g == h.group) if (auto* c = find_command(h.name)) row("  " + usage(c->name, "") + "\t" + c->summary);
         }
-        print(b, LK::INFO, C_DIM "Anything else starting with / goes to the server unchanged. Type // to send a line that starts with /." R);
-        return;
-    }
-    const CmdInfo* ci = nullptr;
-    for (auto& c : COMMANDS) {
-        std::string al = std::string(" ") + c.aliases + " ";
-        if (n == c.name || al.find(" " + n + " ") != std::string::npos) ci = &c;
-    }
-    if (!ci) {
+        row("");
+        row(ARGS "Anything else starting with / goes to the server as typed. // sends a line that starts with /" ARGS);
+    } else if (const CmdInfo* c = find_command(n)) {
+        row(usage(c->name, c->usage)), row(c->summary);
+        std::string al;
+        for (auto& a : split(c->aliases, ' ')) if (!a.empty()) al += (al.empty() ? "" : ", ") + usage(a, "");
+        if (!al.empty()) row(ARGS "Also " ARGS + al);
+        if (const HelpInfo* h = help_of(c->name)) {
+            row("");
+            auto v = sentences(h->details);
+            for (auto& t : v) row((v.size() > 1 ? "• " : "") + marked(t));
+            auto ex = split(h->examples, '\n');
+            row(""), row(HEAD + std::string(ex.size() > 1 ? "Examples" : "Example") + HEAD);
+            for (auto& e : ex) if (!e.empty()) row("  " B + e + B);
+        }
+    } else {
         std::string near;
         for (auto& c : COMMANDS) if (std::string(c.name).find(n) != std::string::npos) near += " /" + std::string(c.name);
-        return print(b, LK::ERROR, "No such command: /" + n + (near.empty() ? " - /help lists them all. Unknown commands go to the server as typed." : ". Did you mean:" + near + "?"));
+        return print(b, LK::ERROR, "No such command: /" + n + (near.empty() ? " - /help lists them all. Unknown commands go to the server as typed" : ". Did you mean:" + near + "?"));
     }
-    print(b, LK::INFO, usage(*ci) + C_DIM "  -  " R + ci->summary);
-    if (*ci->aliases) {
-        std::string al;
-        for (auto& a : split(ci->aliases, ' ')) al += (al.empty() ? "/" : ", /") + a;
-        print(b, LK::INFO, "  " C_DIM "Also: " R C_CMD + al + R);
-    }
-    const HelpInfo* h = help_of(ci->name);
-    if (h) print(b, LK::INFO, "  " + std::string(h->details));
-    print(b, LK::INFO, "  " C_GROUP "Examples" R);
-    if (h) for (auto& e : split(h->examples, '\n')) if (!e.empty()) print(b, LK::INFO, "    " C_EX + e + R);
+    no_log = true, next_badge = 'h', print(b, LK::INFO, text), no_log = false;
 }
 
 // ---- /guide ----------------------------------------------------------------------------
