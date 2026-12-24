@@ -11,15 +11,28 @@ std::string net_label(const Server* s) { return s->network.empty() ? s->name : s
 std::string Core::web_line(const Line& l) {
     static const char* KIND[] = {"msg", "action", "notice", "join", "part", "quit", "nick", "mode", "topic", "info", "error", "host"};
     Day d = day_of(l.ts);
-    std::string f = opt("general", "timestamp");
-    return "{\"id\":" + num(l.id) + ",\"ts\":" + num(l.ts) + ",\"tf\":" + json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f)) + ",\"dy\":" + json_str(d.name) +
-           ",\"de\":" + num(d.end) + ",\"k\":\"" + KIND[(int)l.kind] + "\",\"n\":" + json_str(l.nick) + ",\"x\":" + json_str(l.text) +
-           ",\"s\":" + (l.self ? "1" : "0") + ",\"h\":" + (l.hilight ? "1" : "0") + (l.typed_at && now_ms && now_ms() - l.typed_at < 2100 ? ",\"ty\":1" : "") + (l.em.empty() ? "" : ",\"em\":[" + l.em + "]") + (l.e2e ? ",\"e\":1" : "") + (l.badge_kind == 'i' ? ",\"bd\":\"INFO\",\"bk\":\"i\"" : l.badge_kind ? std::string(",\"bk\":\"") + l.badge_kind + "\"" : "") + "}";
+    std::string f = opt("general", "timestamp"), o;
+    const LineMore& more = l.more();
+    o.reserve(200 + l.nick.size() + l.text.size() + more.em.size());
+    o += "{\"id\":", o += num(l.id), o += ",\"ts\":", o += num(l.ts), o += ",\"tf\":", o += json_str(fmt_time(l.ts, f.empty() ? theme.lay("timestamp", "%H:%M") : f));
+    o += ",\"dy\":", o += json_str(d.name), o += ",\"de\":", o += num(d.end), o += ",\"k\":\"", o += KIND[(int)l.kind];
+    o += "\",\"n\":", o += json_str(l.nick), o += ",\"x\":", o += json_str(l.text);
+    o += l.self ? ",\"s\":1" : ",\"s\":0", o += l.hilight ? ",\"h\":1" : ",\"h\":0";
+    if (l.typed_at && now_ms && now_ms() - l.typed_at < 2100) o += ",\"ty\":1";
+    if (!more.em.empty()) o += ",\"em\":[", o += more.em, o += "]";
+    if (l.e2e) o += ",\"e\":1";
+    if (l.badge_kind == 'i') o += ",\"bd\":\"INFO\",\"bk\":\"i\"";
+    else if (l.badge_kind) o += ",\"bk\":\"", o += l.badge_kind, o += "\"";
+    return o += "}";
 }
 std::string Core::web_lines(Buffer* b, const char* t, size_t from, size_t to) {
     std::string o = std::string("{\"t\":\"") + t + "\",\"buf\":" + num(b->id) + ",\"first\":" + num(b->added - (long long)b->lines.size() + (long long)from) + ",\"lines\":[";
-    for (size_t i = from; i < to; i++) o += (i > from ? "," : "") + web_line(b->lines[i]);
-    return o + "]}";
+    o.reserve(o.size() + (to - from) * 250);
+    for (size_t i = from; i < to; i++) {
+        if (i > from) o += ',';
+        o += web_line(b->lines[i]);
+    }
+    return o += "]}";
 }
 static std::string typing_json(Buffer* b) {
     std::string o;
@@ -29,9 +42,10 @@ static std::string typing_json(Buffer* b) {
     }
     return o;
 }
-static std::string nick_json(const Nick& e) {  // [prefix, nick, away, bot, account, real name]: the last two when known
+std::string Core::web_nick(Server* s, const std::string& key, const Nick& e) {  // [prefix, nick, away, bot, account, real name, avatar]: the last three when known
+    std::string av = avatar_of(s, key, e.host);
     return "[" + json_str(e.prefix) + "," + json_str(e.nick) + "," + (e.away ? "1" : "0") + "," + (e.bot ? "1" : "0") +
-           (e.account.empty() && e.realname.empty() ? "" : "," + json_str(e.account) + "," + json_str(e.realname)) + "]";
+           (e.account.empty() && e.realname.empty() && av.empty() ? "" : "," + json_str(e.account) + "," + json_str(e.realname)) + (av.empty() ? "" : "," + json_str(av)) + "]";
 }
 std::string Core::web_buf(Buffer* b, bool nicks) {
     static const char* TYPE[] = {"status", "channel", "query"};
@@ -41,9 +55,13 @@ std::string Core::web_buf(Buffer* b, bool nicks) {
                     ",\"net\":" + json_str(s ? s->name : "") + ",\"topic\":" + json_str(b->topic) + ",\"modes\":" + json_str(b->modes) + ",\"home\":" + (s ? "0" : "1") +
                     ",\"fold\":" + (b->collapsed ? "1" : "0") + ",\"q\":" + (b->quiet == 'a' ? "1" : b->quiet == 's' ? "2" : "0") + "," + (fold_flags() ? "\"ef\":" + num(fold_flags()) + "," : std::string()) + (on("dropzone", "enabled") && s && b->type != BT::STATUS ? "\"drop\":1," : "") + "\"mute\":" + std::string(b->muted ? "1" : "0") + ",\"e2e\":" + std::string(e2e_on(b) ? "1" : "0") + ",\"act\":" + num(b->activity) + ",\"unread\":" + num(b->unread) + ",\"joined\":" + (b->joined ? "1" : "0") +
                     ",\"me\":" + json_str(s ? s->nick : "") + ",\"pc\":" + std::string(plug_paste_on(b) ? "0" : "5") + "," + (ask_buf == b && ask_web ? "\"ask\":{\"title\":" + json_str(ask_title) + ",\"label\":" + json_str(ask_label) + ",\"hidden\":" + (ask_hidden ? "true" : "false") + ",\"info\":[" + ask_infos() + "]}," : std::string()) + "\"state\":\"" + (s ? STATE[(int)s->state] : "connected") + "\",\"typing\":[" + typing_json(b) + "],\"prefixes\":" + json_str(s ? s->prefix_chars : "");
+    if (s && b->type == BT::QUERY && !s->avatars.empty()) {  // no nick list there: [theirs, ours]
+        std::string them = avatar_of(s, irc_lower(b->name), ""), me = avatar_of(s, irc_lower(s->nick), "");
+        if (!them.empty() || !me.empty()) o += ",\"av\":[" + json_str(them) + "," + json_str(me) + "]";
+    }
     if (nicks) {
         o += ",\"nicks\":[";
-        for (auto& [k, e] : b->nicks) o += (o.back() == '[' ? "" : ",") + nick_json(e);
+        for (auto& [k, e] : b->nicks) o += (o.back() == '[' ? "" : ",") + web_nick(s, k, e);
         o += "]";
     }
     return o + "}";
@@ -57,7 +75,7 @@ std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":" + json_str(opt("general", "web_font") == "theme" ? "" : opt("general", "web_font")) +
                     ",\"fsize\":" + json_str(opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")) +
                     ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":" + json_str(opt("general", "timestamp_hover")) + ",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
-                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"compact\":" + json_str(opt("general", "web_compact")) + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
+                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"compact\":" + json_str(opt("general", "web_compact")) + ",\"group\":" + json_str(opt("general", "web_nick_grouping")) + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     bool wt = tinted() && opt("twilight", "where") != "terminal";
     if (wt) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,%d]", tint[0], tint[1], tint[2], on("twilight", "media") ? 1 : 0);
@@ -150,20 +168,20 @@ static std::string desk_group(const Key& k) {
     static const std::map<std::string, const char*> G = {
         {"nick", "Identity"}, {"altnick", "Identity"}, {"keep_nick", "Identity"}, {"user", "Identity"}, {"realname", "Identity"},
         {"theme", "Look"}, {"theme_dir", "Look"}, {"colors", "Look"}, {"own_nick_color", "Look"}, {"timestamp", "Look"}, {"timestamp_align", "Look"}, {"timestamp_hover", "Look"},
-        {"nick_width", "Look"}, {"typing_effect", "Look"}, {"scrollback", "Look"}, {"tab_bar_position", "Look"}, {"tab_bar_width", "Look"}, {"nicklist_side", "Look"}, {"nicklist_width", "Look"},
+        {"nick_width", "Look"}, {"typing_effect", "Look"}, {"avatars", "Look"}, {"avatar_url", "Look"}, {"scrollback", "Look"}, {"tab_bar_position", "Look"}, {"tab_bar_width", "Look"}, {"nicklist_side", "Look"}, {"nicklist_width", "Look"},
         {"statusbar", "Look"}, {"cpu_levels", "Look"}, {"mem_levels", "Look"}, {"input_prompt", "Look"}, {"mouse", "Look"}, {"cursor", "Look"}, {"web_font", "Look"}, {"web_font_size", "Look"}, {"web_tree_width", "Look"},
         {"quit_message", "Messages"}, {"part_message", "Messages"}, {"ctcp_version", "Messages"}, {"ctcp_time", "Messages"}, {"ctcp_ping", "Messages"}, {"send_typing", "Messages"},
         {"complete_suffix", "Messages"}, {"paste_confirm", "Messages"},
         {"join_filter", "Channels"}, {"log_keep", "Logs"}, {"lock_idle", "Security"},
-        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"web_compact", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
+        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"web_compact", "Look"}, {"web_nick_grouping", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
         {"hilight_window", "Messages"}, {"bell_notifications", "Messages"}, {"activity", "Messages"}, {"e2e_effect", "Channels"}};
     auto it = G.find(k.key);
     return it == G.end() ? k.group : it->second;
 }
 static int key_pos(const std::string& key) {  // where iSekur lists it in its group; the board's own keys after
     static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "keep_nick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
-        "nick_width", "typing_effect", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "input_prompt", "mouse", "cursor", "web_font", "web_font_size",
-        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "web_compact", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "paste_confirm", "complete_suffix", "send_typing",
+        "nick_width", "typing_effect", "avatars", "avatar_url", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "input_prompt", "mouse", "cursor", "web_font", "web_font_size",
+        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "web_compact", "web_nick_grouping", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "paste_confirm", "complete_suffix", "send_typing",
         "quit_message", "part_message", "ctcp_version", "ctcp_time", "ctcp_ping", "join_filter", "e2e_effect", "log_keep", "lock_idle"};
     auto it = std::find(O.begin(), O.end(), key);
     return it == O.end() ? 1000 : (int)(it - O.begin());
@@ -314,7 +332,7 @@ void Core::web_flush() {
         if (cast && !all && !b->web_nk.empty()) {  // who came, left or changed: a big channel's whole list is tens of KB
             std::string set, del;
             for (auto& k : b->web_nk)
-                if (auto it = b->nicks.find(k); it != b->nicks.end()) set += (set.empty() ? "" : ",") + nick_json(it->second);
+                if (auto it = b->nicks.find(k); it != b->nicks.end()) set += (set.empty() ? "" : ",") + web_nick(b->srv, k, it->second);
                 else del += (del.empty() ? "" : ",") + json_str(k);
             cast("{\"t\":\"nk\",\"id\":" + num(b->id) + ",\"set\":[" + set + "],\"del\":[" + del + "]}");
         }

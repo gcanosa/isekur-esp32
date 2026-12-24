@@ -81,6 +81,10 @@ static const std::vector<HelpInfo> HELP = {
                         "logged in, and never done by itself: it could be you, on another device.", "/ghost"},
     {"whois", "People", "Who someone is: their host, channels, server, away and idle time. The whole answer comes as one block: a frame in the console, a card in the webchat; "
                          "themes that copy a client (irssi, weechat, bitchx, mirc...) word it as that client does.", "/whois bob"},
+    {"avatar", "People", "Your picture, on servers that have avatars (IRCv3 metadata): an https:// address of a square one, kept for this network "
+                         "(avatar_url; /set avatar_url gives every network one). off takes it away, a nick shows theirs, alone it shows yours. The webchat draws the "
+                         "pictures; your browser loads each from the site its owner chose, which sees your address. /set avatars off turns all of it off, "
+                         "/set server.x.avatars off on one network.", "/avatar https://example.org/me.png\n/avatar off\n/avatar ethernet"},
     {"setname", "People", "Changes your real name without reconnecting, where the server allows it (IRCv3 setname).", "/setname Bob the Builder"},
     {"ignore", "People", "Each network has its own list: the same nick elsewhere is often someone else; -w puts it on the list for every network. A bare nick becomes nick!*@*; "
                          "a nick and a type 0-9 takes their address from the nick lists, as mIRC does: 0 *!user@host, 1 *!*user@host, 2 *!*@host, 3 *!*user@*.host, 4 *!*@*.host, 5-9 the same with the nick. "

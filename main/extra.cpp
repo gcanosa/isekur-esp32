@@ -317,7 +317,7 @@ void Core::preview(Buffer* b, Line& l) {  // before the line goes to the screens
         if (size_t s = path.rfind('/'), d = path.rfind('.'); s > 7 && d != std::string::npos && d > s) x = " " + path.substr(d + 1) + " ";
         const char* k = x.empty() ? "" : strstr(" png jpg jpeg gif webp avif bmp svg ", x.c_str()) ? "image" : strstr(" mp3 ogg oga opus wav m4a aac flac ", x.c_str()) ? "audio" : strstr(" mp4 webm m4v ogv mov ", x.c_str()) ? "video" : "";
         if (*k && !on("preview", k[0] == 'i' ? "images" : "media")) continue;
-        if (*k) { l.em += std::string(l.em.empty() ? "" : ",") + "{\"type\":\"" + k + "\",\"url\":" + json_str(u) + "}"; continue; }
+        if (*k) { l.edit().em += std::string(l.more().em.empty() ? "" : ",") + "{\"type\":\"" + k + "\",\"url\":" + json_str(u) + "}"; continue; }
         if (!on("preview", "links")) continue;
         std::string ask = u;
         if (h == "youtu.be" || h == "youtube.com" || (h.size() > 12 && h.compare(h.size() - 12, 12, ".youtube.com") == 0)) {  // its page is huge, this says the same
@@ -367,10 +367,10 @@ void Core::fetched(const Fetch& f) {
         if (!desc.empty()) em += ",\"desc\":" + json_str(desc);
         if (!image.empty()) em += ",\"image\":" + json_str(image);
         em += "}";
-        if (on("preview", "terminal")) l->cards.push_back(site + " · " + title + (desc.empty() ? "" : " — " + desc));
+        if (on("preview", "terminal")) l->edit().cards.push_back(site + " · " + title + (desc.empty() ? "" : " — " + desc));
     }
-    l->em += (l->em.empty() ? "" : ",") + em, ver++;
-    if (cast) cast("{\"t\":\"embed\",\"buf\":" + std::to_string(b->id) + ",\"id\":" + std::to_string(l->id) + ",\"em\":[" + l->em + "]}");
+    l->edit().em += (l->more().em.empty() ? "" : ",") + em, ver++;
+    if (cast) cast("{\"t\":\"embed\",\"buf\":" + std::to_string(b->id) + ",\"id\":" + std::to_string(l->id) + ",\"em\":[" + l->more().em + "]}");
 }
 
 void Core::extras() {

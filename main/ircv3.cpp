@@ -54,7 +54,7 @@ Line* Core::by_msgid(Buffer* b, const std::string& id) {
 Buffer* Core::whisper_buf(Server* s, const std::string& id, const std::string& peer) {
     for (auto& b : bufs)
         if (b->srv == s && b->type == BT::CHANNEL)
-            if (Line* l = by_msgid(b.get(), id); l && irc_lower(l->whisper) == irc_lower(peer)) return b.get();
+            if (Line* l = by_msgid(b.get(), id); l && irc_lower(l->more().whisper) == irc_lower(peer)) return b.get();
     return nullptr;
 }
 std::string Core::quote_of(Buffer* b, const std::string& msgid) {
@@ -204,7 +204,7 @@ bool Core::v3_line(Server* s, const Msg& m) {
             for (auto& x : bufs)
                 if (x->srv == s && x->type == BT::CHANNEL)
                     for (auto& l : x->lines)
-                        if (l.ts >= parse_server_time(m.p(2)) && irc_lower(l.whisper) == irc_lower(who)) return true;
+                        if (l.ts >= parse_server_time(m.p(2)) && irc_lower(l.more().whisper) == irc_lower(who)) return true;
         if (!b && bufs.size() < MAX_BUFS) b = open(s, BT::QUERY, who);
         if (b) hist_fetch(s, b);
         return true;
@@ -237,7 +237,7 @@ bool Core::v3_line(Server* s, const Msg& m) {
         // the log keeps the message as it was said: a deleted message can't hide abuse from the one who logs it
         log_line(b, Line{time(nullptr), LK::INFO, "", m.nick + " deleted " + (own ? "their" : l->nick + "'s") + " message " + snippet(l->text)});
         l->text = "\x1d\x03" "14[message deleted" + (own ? std::string() : " by " + m.nick) + (m.p(2).empty() ? "" : ": " + m.p(2)) + "]\x0f";
-        l->hilight = false, l->em.clear(), l->cards.clear();
+        l->hilight = false, l->extra.reset();
         redraw(*this, b);
         return true;
     }
@@ -292,6 +292,94 @@ void Core::v3_registered(Server* s) {  // after 001
         time_t now = time(nullptr), since = s->hist_since ? s->hist_since : now - 86400;
         send(s, "CHATHISTORY TARGETS timestamp=" + iso_time(since) + " timestamp=" + iso_time(now + 60) + " 50");
     }
+}
+
+// ---- avatars: IRCv3 metadata's "avatar" key, a picture's address. The webchat draws them (web/index.html) ----
+static const size_t MAX_AVATARS = 1000;  // ponytail: past that a network's newcomers go without; the addresses are the server's to choose, the memory ours
+bool avatar_ok(const std::string& v) {  // 480: with its command it has to fit a line
+    return v.rfind("https://", 0) == 0 && v.size() > 8 && v.size() <= 480 && std::none_of(v.begin(), v.end(), [](unsigned char c) { return c <= ' ' || c == 127; });
+}
+void Core::avatar_keep(Server* s, const std::string& url) {
+    std::string& was = cfg["server." + s->name]["avatar_url"];
+    if (was != url) was = url, save = true;
+}
+void Core::avatar_changed(Server* s, const std::string& k) {
+    for (auto& b : bufs) {
+        if (b->srv != s) continue;
+        if (b->nicks.count(k)) b->web_nk.insert(k);
+        else if (b->type == BT::QUERY && (k == irc_lower(s->nick) || irc_lower(b->name) == k)) b->web_dirty = true;
+    }
+}
+void Core::avatar_start(Server* s) {
+    if (!s->caps.count("draft/metadata-2")) return;
+    send(s, "METADATA * SUB avatar");
+    avatar_send(s);
+}
+void Core::avatar_send(Server* s) {
+    if (s->state != SS::CONNECTED || !s->caps.count("draft/metadata-2")) return;
+    std::string url = sopt(s, "avatar_url");
+    avatar_put(s, avatar_ok(url) ? url : "");
+}
+void Core::avatar_put(Server* s, const std::string& url) {
+    auto have = s->avatars.find(irc_lower(s->nick));
+    bool got = have != s->avatars.end();
+    if (url.empty() ? !got && s->av_sent.empty() : got && have->second == url && s->av_sent == url) return;
+    s->av_sent = url;
+    if (!url.empty()) return send(s, "METADATA * SET avatar :" + url);
+    send(s, "METADATA * CLEAR");
+    if (got) avatar_changed(s, s->avatars.extract(have).key());
+}
+void Core::avatar_switch(Server* s) {
+    bool on = son(s, "avatars"), have = s->caps.count("draft/metadata-2");
+    if (s->state != SS::CONNECTED || on == have || !s->caps_ls.count("draft/metadata-2")) return;
+    if (!on) avatar_put(s, "");  // off: nobody sees ours either
+    send(s, std::string("CAP REQ :") + (on ? "" : "-") + "draft/metadata-2");
+    if (!on) avatars_drop(s);
+}
+void Core::avatar_forget(Server* s, const std::string& nick) {
+    std::string k = irc_lower(nick);
+    if (!s->avatars.count(k) || k == irc_lower(s->nick) || s->online.count(k)) return;
+    for (auto& b : bufs)
+        if (b->srv == s && (b->nicks.count(k) || (b->type == BT::QUERY && irc_lower(b->name) == k))) return;
+    s->avatars.erase(k);
+}
+void Core::avatars_drop(Server* s) {
+    bool any = !s->avatars.empty();
+    s->avatars.clear(), s->av_sent.clear(), s->av_ask.clear(), s->av_sync.clear();
+    if (any) for (auto& b : bufs) if (b->srv == s) b->web_dirty = b->web_nicks = true;
+}
+std::string Core::avatar_of(Server* s, const std::string& key, const std::string& host) {
+    if (!s || s->avatars.empty()) return "";
+    auto a = s->avatars.find(key);
+    return a == s->avatars.end() || ignored(s, key + "!" + (host.empty() ? "@" : host)) ? "" : a->second;  // a host not known yet: nick!*@* still matches
+}
+// METADATA nick avatar * :url, or the same after a 761 and our nick (a GET, a SET; Ergo's news). No url, 766: they have none
+bool Core::avatar_line(Server* s, const Msg& m) {
+    const std::string& c = m.cmd;
+    if (c == "770") return true;  // subscribed
+    if (c == "774") {  // too big a channel to send its avatars with the join: ask in p(2) seconds, once per join
+        s->av_sync.insert({irc_lower(m.p(1)), time(nullptr) + std::clamp(atoi(m.p(2).c_str()), 1, 3600)});
+        return true;
+    }
+    size_t i = c != "METADATA";
+    if ((i && c != "761" && c != "766") || m.p(i + 1) != "avatar") return false;
+    std::string who = m.p(i) == "*" ? s->nick : m.p(i), k = irc_lower(who), url = c == "766" ? "" : m.p(i + 3);
+    if (who.empty() || s->chantypes.find(who[0]) != std::string::npos || !son(s, "avatars")) return true;
+    if (!avatar_ok(url)) url.clear();  // not an https:// address: no picture
+    bool me = k == irc_lower(s->nick), asked = s->av_ask.erase(k), had = s->avatars.count(k), changed = (had ? s->avatars[k] : "") != url;
+    if (url.empty()) s->avatars.erase(k);
+    else if (had || me || s->avatars.size() < MAX_AVATARS) s->avatars[k] = url;
+    if (asked) {
+        Buffer* to = s->typed_in && time(nullptr) - s->typed_at <= 30 ? by_id(s->typed_in) : nullptr;  // the tab it was typed in
+        print(to && to->srv == s ? to : active->srv == s ? active : s->status, LK::INFO, (me ? "Your picture on " + s->name : who + "'s picture") + ": " + (url.empty() ? "none" : url));
+        if (me && !url.empty()) avatar_keep(s, url);
+        if (!me) avatar_forget(s, who);  // asked about a stranger
+    } else if (!i && me && url.empty() && (had || !s->av_sent.empty())) {  // not our doing: an oper, or another client on this session
+        print(s->status, LK::INFO, "Your picture was taken away on " + s->name + ": /avatar sets another");
+        s->av_sent.clear(), avatar_keep(s, "off");
+    }
+    if (changed) avatar_changed(s, k);
+    return true;
 }
 
 // ---- what goes out -----------------------------------------------------------------------------
@@ -384,14 +472,14 @@ bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
     // the message it's about: the last one here, or the last by that nick
     auto pick = [&](const std::string& nick, bool mine) -> Line* {
         for (auto it = b->lines.rbegin(); it != b->lines.rend(); ++it)
-            if (talk(*it) && (!it->msgid.empty() || (!mine && !it->whisper.empty())) && (mine ? it->self : !it->self && (nick.empty() || irc_lower(it->nick) == irc_lower(nick)))) return &*it;
+            if (talk(*it) && (!it->msgid.empty() || (!mine && !it->more().whisper.empty())) && (mine ? it->self : !it->self && (nick.empty() || irc_lower(it->nick) == irc_lower(nick)))) return &*it;
         return nullptr;
     };
     if (cmd == "redact") {
         if (!s->caps.count("draft/message-redaction")) return err(s->name + " doesn't let messages be deleted");
         Line* l = pick("", true);
         if (!l) return err("No message of yours to delete here (it needs a msgid: echo-message)");
-        send(s, "REDACT " + (l->whisper.empty() ? b->name : l->whisper) + " " + l->msgid + (trim(args).empty() ? "" : " :" + trim(args)));
+        send(s, "REDACT " + (l->more().whisper.empty() ? b->name : l->more().whisper) + " " + l->msgid + (trim(args).empty() ? "" : " :" + trim(args)));
         return true;
     }
     std::string first = word(args), nick;
@@ -405,7 +493,7 @@ bool Core::v3_cmd(Buffer* b, const std::string& cmd, std::string args) {
     }
     Line* l = pick(nick, false);
     if (!l) return err(nick.empty() ? "Nothing here to answer (only messages with an id: the server gives them)" : "No message from " + nick + " here");
-    std::string id = l->msgid, peer = l->whisper;  // peer: a private line, answered privately, never in the channel
+    std::string id = l->msgid, peer = l->more().whisper;  // peer: a private line, answered privately, never in the channel
     bool tagged = !id.empty() && tag_ok(s, cmd == "reply" ? "draft/reply" : "draft/react");
     if (!tagged && (cmd == "react" || peer.empty())) return err(s->name + " doesn't take " + (cmd == "reply" ? "replies" : "reactions"));
     if (!peer.empty() && s->e2e.count(irc_lower(peer))) return err("You have an /e2e session with " + peer + ": answer in its query (/query " + peer + ")");

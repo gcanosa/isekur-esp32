@@ -298,6 +298,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         if (block) text.clear();
         // the text as cells, then cut into rows at spaces
         std::vector<Cell> cells;
+        cells.reserve(text.size() + 8);
         mirc_walk(text, st, [&](uint32_t cp, const Style& a) {
             int cw = cp_width(cp);
             if ((cp >= 0x7f && cp <= 0x9f) || !cw) return;
@@ -401,14 +402,15 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
                 if (cells[sp].ch == ' ' && sp > at) e = sp + 1;
                 else if (cells[e].ch == 0) e--;
             }
-            Row r(in, Cell{' ', def});
+            Row r;
+            r.reserve(in + e - at), r.assign(in, Cell{' ', def});
             r.insert(r.end(), cells.begin() + (long)at, cells.begin() + (long)e);
-            o.rows.push_back(r);
+            o.rows.push_back(std::move(r));
             at = e + edge;
             if (cells.empty()) break;
         }
         o.head.resize(o.rows.size()), o.head[0] = true;
-        for (auto& card : l.cards) {  // a row for each preview
+        for (auto& card : l.more().cards) {  // a row for each preview
             Row r;
             ::cells(r, "└ " + card, over(T.get("info"), def)), clip(r, (size_t)std::max(1, x1 - tx));
             o.rows.push_back(r), o.head.push_back(false);
@@ -427,6 +429,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
     }
     if (focus) move = 0;
     std::vector<time_t> upto;
+    if (days) upto.reserve(b->lines.size());
     if (days) for (auto& l : b->lines) upto.push_back(std::max(l.ts, upto.empty() ? 0 : upto.back()));
     time_t below = bottom < 0 || bottom + 1 >= b->added || !days ? time(nullptr) : upto[bottom + 1 - first];  // the last line, partly below the edge: nothing after it
     auto rule = [&](const std::string& label) {
@@ -520,7 +523,9 @@ std::string Tui::flush(bool full) {  // the cells that changed
     if (full) o += "\x1b[0m\x1b[2J";
     if (full || tint_seen != c.tint_ver) shown.assign(g.size(), {0xffffffff, {}});
     tint_seen = c.tint_ver;
+    static_assert(sizeof(Cell) == 16);  // no gaps: a row can be compared as bytes
     for (int y = 0; y < h; y++) {
+        if (!memcmp(&g[(size_t)y * w], &shown[(size_t)y * w], w * sizeof(Cell))) continue;  // most rows, most times
         int pen = -1;
         for (int x = 0; x < w; x++) {
             size_t i = (size_t)y * w + x;
@@ -610,7 +615,12 @@ std::string Tui::render() {
         saver.frame(c.saver, w, h, ms, g);
         return "\x1b[?25l" + flush(full);
     }
-    std::string now = fmt_time(time(nullptr), "%H:%M"), pre;
+    long long ms = c.now_ms ? c.now_ms() : 0;
+    bool anim = c.typing_until > ms && ms - anim_at >= 50;  // typing_effect: a line types itself out, ~20 frames a second
+    time_t t0 = time(nullptr);
+    if (!stale && seen == c.ver && !clock.empty() && t0 / 60 == clock_min && c.bells == bells_seen && osc.empty() && !anim) return "";  // 20 times a second on an idle console
+    clock_min = t0 / 60;
+    std::string now = fmt_time(t0, "%H:%M"), pre;
     if (bool m = c.on("general", "mouse") && !mouse_off; m != mouse) mouse = m, pre = m ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l";  // clicks and the wheel, as SGR reports
     if (std::string cs = c.opt("general", "cursor"); cs != cursor_was) cursor_was = cs, pre += cs == "block" ? "\x1b[2 q" : "\x1b[1 q";  // DECSCUSR
     if (!osc.empty()) pre += osc, osc.clear();
@@ -618,8 +628,6 @@ std::string Tui::render() {
         bells_seen = c.bells;
         if (c.on("general", "bell_notifications")) pre += "\a";
     }
-    long long ms = c.now_ms ? c.now_ms() : 0;
-    bool anim = c.typing_until > ms && ms - anim_at >= 50;  // typing_effect: a line types itself out, ~20 frames a second
     if (!stale && seen == c.ver && clock == now && !anim) return pre;
     if (anim) anim_at = ms;
     bool full = stale || shown.size() != (size_t)w * h;
@@ -766,14 +774,15 @@ std::string Tui::render() {
     if (right) {
         Style nl = T.get("nicklist"), bd = over(T.get("nicklist_border"), def);
         std::vector<const Nick*> v;
-        for (auto& [k, e] : b->nicks) v.push_back(&e);
-        auto rank = [&](const Nick* n) { return n->prefix.empty() ? 99 : (int)s->prefix_chars.find(n->prefix[0]); };
-        std::stable_sort(v.begin(), v.end(), [&](auto x, auto y) { return rank(x) < rank(y); });
+        std::vector<std::vector<const Nick*>> ranks(s->prefix_chars.size() + 1);  // the map is in order: each rank's nicks as they come, no sort
+        for (auto& [k, e] : b->nicks) ranks[e.prefix.empty() ? s->prefix_chars.size() : std::min(s->prefix_chars.find(e.prefix[0]), s->prefix_chars.size())].push_back(&e);
+        v.reserve(b->nicks.size());
+        for (auto& r : ranks) v.insert(v.end(), r.begin(), r.end());
         int users = (int)v.size();
         if (T.lay("nicklist_groups", "off") == "on")  // a heading over each rank: a null, its name taken from the nick under it
             for (size_t i = 0; i < v.size(); i++)
                 if (!i || v[i]->prefix.substr(0, 1) != v[i - 1]->prefix.substr(0, 1)) v.insert(v.begin() + (long)i++, nullptr);
-        for (auto n : v) nl_names.push_back(n ? n->nick : "");
+        for (size_t i = 0; i < v.size() && i < (size_t)h; i++) nl_names.push_back(v[i] ? v[i]->nick : "");  // what fits
         nl_x0 = nl0, nl_x1 = nl0 + right, nl_y0 = yt;
         for (int y = yt; y < h - 2; y++) {
             fill(nl0, y, nl0 + right, nl);

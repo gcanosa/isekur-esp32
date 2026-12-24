@@ -86,6 +86,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"autoconnect", "[on|off]", "Connect this network when the board starts", ""},
     {"cycle", "", "Leave this channel and join it again", ""},
     {"setname", "real name", "Change your real name without reconnecting", ""},
+    {"avatar", "[https://address|off|nick]", "Your picture, for the people whose client shows them", ""},
     {"ctcp", "nick VERSION|PING|TIME|... [args]", "Send a CTCP request", ""},
     {"ignore", "[-pcntidjkx] [-w] [-r] [-u time] [nick|mask [0-9]]", "Ignore someone on this network (-w: on all; p private c channel n notice t CTCP i invite j joins and parts k colors x exception); alone, the list", ""},
     {"unignore", "[-w] nick|mask", "Stop ignoring", ""},
@@ -152,6 +153,8 @@ const std::vector<Key> KEYS = {
     {"general", "input_prompt", "on", ONOFF, false, "Look", "what stands left of the input line: the tab's name, or the theme's own; off: nothing. In the webchat the empty line's hint says it instead, unless the theme has its own or looks like a terminal client"},
     {"general", "timestamp_align", "left", "left right", false, "Look", "the time at the left, or at the right edge of the chat (console and webchat)"},
     {"general", "typing_effect", "off", ONOFF, false, "Look", "other people's messages type themselves out, letter by letter (/typing)"},
+    {"general", "avatars", "on", ONOFF, false, "Look", "the pictures of the people you chat with, in the webchat, on servers that have them (IRCv3 metadata). Your browser loads each from the site its owner chose, which sees your address; off asks for none and takes yours away"},
+    {"general", "avatar_url", "", nullptr, false, "Look", "your picture: an https:// address of a square one, {size} in it becomes the pixels wanted (/avatar sets it per network); off: none"},
     {"general", "web_font", "theme", "theme mono sans serif classic terminal humanist", false, "Webchat", "the webchat's font: the theme's, or one of these"},
     {"general", "web_font_size", "", nullptr, false, "Webchat", "the webchat's text size in px (empty: the theme's, else 16; Alt+[ and Alt+] there)"},
     {"general", "web_tree_lines", "off", ONOFF, false, "Webchat", "faint lines join the webchat's channels to their network"},
@@ -159,6 +162,7 @@ const std::vector<Key> KEYS = {
     {"general", "web_tree_width", "248", nullptr, false, "Webchat", "the webchat's tab list width in px, 120 to 600"},
     {"general", "web_unread_badge", "on", ONOFF, false, "Webchat", "off: no count of unread messages beside the webchat's tabs"},
     {"general", "web_compact", "off", ONOFF, false, "Webchat", "on: the webchat's lines and lists closer together, the time and nick on every line"},
+    {"general", "web_nick_grouping", "on", ONOFF, false, "Webchat", "the webchat shows the nick once over someone's messages in a row; off: the time and nick on every line"},
     {"general", "nicklist_side", "right", "right left", false, "Console", "the console's user list: at the right of the chat, or the left"},
     {"general", "hilight_window", "on", ONOFF, false, "Chat", "a copy of every line that lights up, in the first tab (what did I miss)"},
     {"general", "activity", "all", "all messages highlights", false, "Chat", "which lines mark a tab: all (joins, parts, modes too), messages (and notices) or highlights (your nick, hilight words, private messages); the lines still show, a kick of you always marks"},
@@ -321,12 +325,22 @@ const std::vector<Key> KEYS = {
     {"server", "hilight_window", "", ONOFF, false, "Chat", "this network's; empty: general's"},
     {"server", "sasl_fail_disconnect", "", ONOFF, false, "Login", "this network's; empty: general's"},
     {"server", "pre_away", "", ONOFF, false, "Login", "this network's; empty: general's"},
+    {"server", "avatars", "", ONOFF, false, "Look", "off: no pictures of people from this network, and none of yours there; empty: general's"},
+    {"server", "avatar_url", "", nullptr, false, "Look", "your picture on this network (/avatar); empty: general's"},
 };
 std::string key_show(const Key& k, const std::string& v) { return v.empty() ? v : k.secret ? "********" : !strcmp(k.key, "perform") ? perform_show(v) : v; }
 const Key* key_info(const std::string& sec, const std::string& k) {
-    std::string s = sec.rfind("server.", 0) == 0 ? "server" : sec;
-    for (auto& i : KEYS) if (s == i.sec && k == i.key) return &i;
-    return nullptr;
+    // several times for each line and each screen, mostly for a key that isn't set: a binary search, the walk over all of them took 25 us
+    static const std::vector<const Key*> sorted = [] {
+        std::vector<const Key*> v;
+        for (auto& i : KEYS) v.push_back(&i);
+        std::stable_sort(v.begin(), v.end(), [](auto a, auto b) { int c = strcmp(a->key, b->key); return c ? c < 0 : strcmp(a->sec, b->sec) < 0; });
+        return v;
+    }();
+    const char* s = sec.rfind("server.", 0) == 0 ? "server" : sec.c_str();
+    auto order = [&](const Key* a) { int c = strcmp(a->key, k.c_str()); return c ? c : strcmp(a->sec, s); };
+    auto it = std::partition_point(sorted.begin(), sorted.end(), [&](const Key* a) { return order(a) < 0; });
+    return it != sorted.end() && !order(*it) ? *it : nullptr;
 }
 static bool name_ok(const std::string& n) {
     return !n.empty() && n.size() <= 32 && std::all_of(n.begin(), n.end(), [](unsigned char c) { return isalnum(c) || strchr("._-", c); });
@@ -546,7 +560,7 @@ void Core::select(Buffer* b) {
 void Core::print(Buffer* b, LK k, const std::string& text, const std::string& nick, bool self) {
     Line l{line_ts ? line_ts : time(nullptr), k, nick, text, self};
     l.e2e = next_e2e, next_e2e = false;
-    l.whisper.swap(next_whisper);
+    if (!next_whisper.empty()) l.edit().whisper.swap(next_whisper);
     l.badge_kind = next_badge, next_badge = 0;
     bool talk = k == LK::MSG || k == LK::ACTION || k == LK::NOTICE;
     if (talk && !self && b->srv && !b->srv->nick.empty()) {  // our nick, as a word of its own
@@ -684,7 +698,7 @@ void Core::connected(Server* s) {
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
     s->join_hold = 0, s->utf8only = false;
     s->cap_wait = 0, s->cap_vals.clear(), s->statusmsg.clear(), s->monitor = s->whox = s->listing = false, s->tagdeny.clear(), s->botflag.clear(), s->hist_max = 0;
-    s->multi.clear(), s->splits.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear(), s->whois.clear(), s->who.clear();  // what the last connection was waiting for
+    s->multi.clear(), s->splits.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear(), s->whois.clear(), s->who.clear(), s->avatars.clear(), s->av_sent.clear(), s->av_ask.clear(), s->av_sync.clear();  // what the last connection was waiting for
     if (on(sec, "cap")) send(s, "CAP LS 302");
     if (!pass.empty()) send(s, "PASS :" + pass);
     send(s, "NICK " + s->nick);
@@ -759,9 +773,9 @@ static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-pr
                                                 "draft/chathistory", "chathistory", "draft/message-redaction", "draft/read-marker", "soju.im/bouncer-networks", "setname",
                                                 "draft/pre-away", "draft/account-registration", "account-notify", "extended-join", "chghost", "userhost-in-names", "invite-notify",
                                                 "account-tag", "cap-notify", "standard-replies", "draft/channel-rename", "labeled-response", "draft/event-playback", "event-playback", "draft/multiline",
-                                                "extended-monitor", "znc.in/playback", "znc.in/server-time-iso", "znc.in/batch", "no-implicit-names", "draft/no-implicit-names"};
-static bool cap_wanted(Core& c, Server* s, const std::string& w) {  // no-implicit-names only with the network's no_implicit_names on: the nick list then needs NAMES
-    return WANT_CAPS.count(w) && (w.find("no-implicit-names") == std::string::npos || c.on("server." + s->name, "no_implicit_names"));
+                                                "extended-monitor", "znc.in/playback", "znc.in/server-time-iso", "znc.in/batch", "no-implicit-names", "draft/no-implicit-names", "draft/metadata-2"};
+static bool cap_wanted(Core& c, Server* s, const std::string& w) {  // no-implicit-names only with the network's no_implicit_names on: the nick list then needs NAMES; metadata: pictures, only with avatars on
+    return WANT_CAPS.count(w) && (w != "draft/metadata-2" || c.son(s, "avatars")) && (w.find("no-implicit-names") == std::string::npos || c.on("server." + s->name, "no_implicit_names"));
 }
 static void cap_end(Core& c, Server* s) {  // soju: a connection for one of its networks says which before registering
     if (s->state == SS::CONNECTED) return;    // a late login (/auth) ends with nothing to end
@@ -793,6 +807,7 @@ void Core::line(Server* s, const Msg& m) {
         if (m.tags.count("bot") && (c == "PRIVMSG" || c == "NOTICE")) each_nick(*this, s, m.nick, [&](Nick& e) { bool ch = !e.bot; e.bot = true; return ch; });
     }
     plug_line(s, m);
+    if (avatar_line(s, m)) return;
     if (c.size() == 3 && isdigit((unsigned char)c[0])) { numeric(s, m); return; }
     if (v3_line(s, m)) return;
     // /ignore -j: their joins, parts, quits and nick changes aren't shown (the nick list still follows)
@@ -843,7 +858,12 @@ void Core::line(Server* s, const Msg& m) {
                 }
         } else if (m.p(1) == "ACK" || m.p(1) == "NAK") {
             bool sasl_acked = false;
-            if (m.p(1) == "ACK") for (auto& w : split(m.last(), ' ')) if (!w.empty()) s->caps.insert(w), sasl_acked |= w == "sasl";
+            if (m.p(1) == "ACK") for (auto& w : split(m.last(), ' ')) {
+                if (w.empty()) continue;
+                if (w[0] == '-') { s->caps.erase(w.substr(1)); if (w == "-draft/metadata-2") avatar_switch(s); continue; }  // on again before this came
+                s->caps.insert(w), sasl_acked |= w == "sasl";
+                if (w == "draft/metadata-2" && s->state == SS::CONNECTED) avatar_start(s), avatar_switch(s);  // or off again
+            }
             if (s->cap_wait && --s->cap_wait) return;  // the answers to the other lines first
             if (s->state == SS::CONNECTED && !sasl_acked) return;  // cap-notify's late ones: nothing to start again
             // pre_away: connecting with nobody attached (back after a drop): away from the start; cleared when someone attaches
@@ -861,7 +881,10 @@ void Core::line(Server* s, const Msg& m) {
             }
             if (!req.empty()) send(s, "CAP REQ :" + req);
         } else if (m.p(1) == "DEL")
-            for (auto& w : split(m.last(), ' ')) s->caps.erase(w), s->caps_ls.erase(w);
+            for (auto& w : split(m.last(), ' ')) {
+                s->caps.erase(w), s->caps_ls.erase(w);
+                if (w == "draft/metadata-2") avatars_drop(s);
+            }
     } else if (c == "AUTHENTICATE") sasl_step(s, m.p(0));
     else if (c == "PRIVMSG" || c == "NOTICE") message(s, m);
     else if (c == "JOIN") {
@@ -875,9 +898,11 @@ void Core::line(Server* s, const Msg& m) {
             if (son(s, "autojoin_sync")) autojoin_edit(s, b->name, b->key, true);
             print(b, LK::JOIN, "You have joined " + b->name, m.nick, true);
             b->join_id = b->lines.back().id;
+            s->av_sync.erase(irc_lower(b->name));
             send(s, "MODE " + b->name);
             hist_fetch(s, b);
         } else if (b) {
+            avatar_forget(s, m.nick);  // a nick that was someone else's; its own comes after this
             std::string acct = s->caps.count("extended-join") && m.p(1) != "*" && !m.p(1).empty() ? " [" + m.p(1) + "]" : "";  // JOIN #chan account :real name
             if (in_split) gather(b);
             else if (!hidej) print(b, LK::JOIN, m.nick + host + acct + " has joined " + b->name, m.nick);
@@ -901,6 +926,8 @@ void Core::line(Server* s, const Msg& m) {
         b->nicks.erase(irc_lower(who)), nick_changed(b, who);
         if (b->typing.erase(irc_lower(who))) changed(b);
         if (mine) b->joined = b->want = false, b->nicks.clear(), changed(b, true);
+        if (!mine) avatar_forget(s, who);
+        else for (auto it = s->avatars.begin(); it != s->avatars.end();) avatar_forget(s, (it++)->first);
         if (kick && mine && son(s, "rejoin_on_kick")) {  // a ban makes it fail once (474): no loop
             std::string key = b->key;
             for (auto& x : split(opt(sec, "autojoin"), ',')) { std::string r = trim(x), ch = word(r); if (irc_lower(ch) == irc_lower(b->name) && !trim(r).empty()) key = trim(r); }
@@ -916,6 +943,8 @@ void Core::line(Server* s, const Msg& m) {
             // IDENTIFY without an account name was for the nick we had: say it again as the right one
             if (auto p = opt(sec, "nickserv_pass"); got && !p.empty() && on(sec, "auto_identify") && s->account.empty()) send(s, "PRIVMSG NickServ :IDENTIFY " + p);
         } else if (!me && irc_lower(m.nick) == irc_lower(s->keep)) keep_grab(s);  // its holder left, or renamed
+        if (auto a = s->avatars.extract(irc_lower(m.nick)); nick && a) s->avatars.erase(irc_lower(to)), a.key() = irc_lower(to), s->avatars.insert(std::move(a));
+        else if (nick) s->avatars.erase(irc_lower(to));  // whoever had that nick took theirs along
         if (nick && me) s->nick = to, print(s->status, LK::NICK, "You are now known as " + to, to, true);
         for (auto& bp : bufs) {
             Buffer* b = bp.get();
@@ -1004,6 +1033,7 @@ void Core::line(Server* s, const Msg& m) {
         if (m.p(0) == "SUCCESS") s->reg_pass.clear();
     } else if (c == "FAIL" || c == "WARN" || c == "NOTE") {  // standard replies: CMD CODE [context...] :description
         if (m.p(0) == "REGISTER" && c == "FAIL") s->reg_pass.clear();
+        if (m.p(0) == "METADATA" && c == "FAIL") s->av_ask.clear(), s->av_sent.clear();
         if (m.p(0) == "MARKREAD" && m.p(1) == "ACCOUNT_REQUIRED") s->markread_off = true;
         if (m.p(0) == "MARKREAD" || (m.p(0) == "CHATHISTORY" && m.p(1) == "INVALID_TARGET")) return;  // read markers without an account; no history for a nick
         std::string ctx;
@@ -1187,6 +1217,7 @@ void Core::numeric(Server* s, const Msg& m) {
             s->join_hold = on(sec, "join_wait") && x && !opt(sec, "perform").empty() ? time(nullptr) + 10 : 0;
         }
         if (!s->join_hold) autojoin_now(s);
+        avatar_start(s);  // behind the joins: there is one queue
         changed(s->status);
         return;
     }
@@ -1837,6 +1868,7 @@ std::string Core::value_err(const std::string& sec, const std::string& k, const 
     const Key* i = key_info(sec, k);
     if (!i) return "not a setting here";
     if (i->choices && std::string(i->choices) != "theme" && !v.empty() && (std::string(" ") + i->choices + " ").find(" " + v + " ") == std::string::npos) return k + " is one of: " + i->choices;
+    if (k == "avatar_url" && !v.empty() && v != "off" && !avatar_ok(v)) return "avatar_url is an https:// address (up to 480 characters), or off";
     if (k == "port" && !v.empty() && !number(v, 1, 65535)) return "The port is 1 to 65535";
     if (k == "scrollback" && !v.empty() && !number(v, 50, 1000)) return "scrollback is 50 to 1000 lines";
     static const struct { const char *sec, *key; long lo, hi; } RANGE[] = {{"autoaway", "idle", 0, 1440}, {"autoaway", "grace", 0, 3600}, {"screensaver", "idle", 0, 1440}, {"twilight", "night", 1000, 6500}, {"twilight", "dim", 0, 60}, {"twilight", "day", 1000, 6500}, {"twilight", "ramp", 0, 240}, {"twilight", "fade", 0, 600}, {"preview", "max", 0, 10}, {"general", "web_tree_width", 120, 600}, {"general", "web_font_size", 8, 40}, {"general", "tab_bar_width", 10, 60}, {"general", "nicklist_width", 8, 40}, {"general", "nick_width", 0, 20}, {"general", "paste_confirm", 0, 1000}, {"general", "lock_idle", 0, 1440}};
@@ -1915,6 +1947,8 @@ void Core::set(Buffer* b, std::string args) {
     for (auto& s : servers) {
         if (sec != "general" && sec != "server." + s->name) continue;
         if (k == "autojoin_sync") autojoin_open(s.get());
+        if (k == "avatars") avatar_switch(s.get());
+        if (k == "avatar_url") avatar_send(s.get());
         if (k == "keep_nick") s->notify_sent = false, s->ison_at = 0;  // the watch list again, with our nick on it or not
     }
     if (k == "timezone") setenv("TZ", tz_rule(opt(sec, k)).c_str(), 1), tzset();

@@ -110,6 +110,8 @@ bool Core::hilight_word(Server* s, const std::string& text) {  // hilight_words:
 void Core::chan_timers() {  // once a second
     time_t t = time(nullptr);
     long long now = now_ms();
+    for (auto& s : servers)
+        for (auto& [ch, at] : s->av_sync) if (at && t >= at) at = 0, send(s.get(), "METADATA " + ch + " SYNC");
     for (auto& b : bufs)
         for (auto it = b->typing.begin(); it != b->typing.end();)
             if (it->second <= now) it = b->typing.erase(it), changed(b.get());
@@ -185,7 +187,9 @@ void Core::notify_seen(Server* s, const std::string& nicks, bool on, bool all) {
             else keep_grab(s);
         }
     }
-    auto tell = [&](const std::string& n, bool up) { next_hilight = up, print(s->status, up ? LK::JOIN : LK::QUIT, n + (up ? " is online" : " went offline"), n); };
+    auto tell = [&](const std::string& n, bool up) {
+        if (std::string k = irc_lower(n); !up && s->avatars.erase(k)) avatar_changed(s, k);  // whoever comes with that nick next brings their own
+        next_hilight = up, print(s->status, up ? LK::JOIN : LK::QUIT, n + (up ? " is online" : " went offline"), n); };
     if (all) {
         for (auto it = s->online.begin(); it != s->online.end();)
             if (!std::any_of(now.begin(), now.end(), [&](auto& n) { return irc_lower(n) == *it; })) tell(*it, false), it = s->online.erase(it);
@@ -246,7 +250,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
     auto info = [&](const std::string& e) { print(b, LK::INFO, e); return true; };
     auto is = [&](std::initializer_list<const char*> l) { return std::any_of(l.begin(), l.end(), [&](const char* x) { return cmd == x; }); };
     auto put = [&](const std::string& k, const std::string& v) { cfg[sec][k] = v, save = true; };
-    if (is({"ctcp", "cycle", "setname", "halfop", "dehalfop", "kickban", "tempban", "bans", "massop", "massdeop", "massvoice", "massdevoice", "masskick", "lockdown", "unlock", "topicrotate"})) {
+    if (is({"ctcp", "cycle", "setname", "avatar", "halfop", "dehalfop", "kickban", "tempban", "bans", "massop", "massdeop", "massvoice", "massdevoice", "masskick", "lockdown", "unlock", "topicrotate"})) {
         if (!s) return err("Go to a network's tab first");
         if (s->state != SS::CONNECTED && cmd != "topicrotate") return err("Not connected to " + s->name);
     }
@@ -663,6 +667,22 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         if (args.empty()) return err("Usage: /setname new real name");
         if (!s->caps.count("setname")) return err(s->name + " can't change it without reconnecting: /set general.realname, then /reconnect");
         return send(s, "SETNAME :" + args), true;
+    }
+    if (cmd == "avatar") {
+        if (!son(s, "avatars")) return err("Avatars are off here: /set avatars on");
+        if (!s->caps.count("draft/metadata-2")) return err(s->name + " has no avatars");
+        std::string a = word(args);
+        if (a.empty()) a = s->nick;
+        if (irc_lower(a) == "off") {
+            bool had = s->avatars.count(irc_lower(s->nick)) || !s->av_sent.empty();
+            avatar_keep(s, "off"), avatar_send(s);
+            return did(had ? "Your picture on " + s->name + " is gone" : "You have no picture on " + s->name), true;
+        }
+        if (a.find("://") != std::string::npos) {  // kept once the server takes it (761)
+            if (!avatar_ok(a)) return err("A picture is an https:// address, up to 480 characters");
+            s->av_sent.clear(), s->av_ask.insert(irc_lower(s->nick)), avatar_put(s, a);  // cleared: sent even if it's the same, for the answer
+        } else s->av_ask.insert(irc_lower(a)), send(s, "METADATA " + a + " GET avatar");
+        return true;
     }
     if (cmd == "grep") {
         bool all = args.rfind("-all", 0) == 0;

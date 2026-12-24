@@ -127,26 +127,28 @@ static Style parse_style(std::string v) {
 std::string_view themes_blob;
 std::string user_themes;
 static bool mirc_colors = true;
-static void each_theme(const std::function<void(std::string, std::string_view)>& f) {
-    for (std::string_view blob : {themes_blob, std::string_view(user_themes)})
-        for (size_t at = blob.rfind("%%", 0) == 0 ? 0 : blob.find("\n%%"); at != std::string_view::npos;) {
-            if (blob[at] == '\n') at++;
-            size_t nl = blob.find('\n', at);
-            if (nl == std::string_view::npos) break;
-            size_t next = blob.find("\n%%", nl);
-            f(trim(std::string(blob.substr(at + 2, nl - at - 2))), blob.substr(nl, next == std::string_view::npos ? next : next - nl));
-            at = next == std::string_view::npos ? next : next + 1;
-        }
+static void each_theme(std::string_view blob, const std::function<void(std::string, std::string_view)>& f) {
+    for (size_t at = blob.rfind("%%", 0) == 0 ? 0 : blob.find("\n%%"); at != std::string_view::npos;) {
+        if (blob[at] == '\n') at++;
+        size_t nl = blob.find('\n', at);
+        if (nl == std::string_view::npos) break;
+        size_t next = blob.find("\n%%", nl);
+        f(trim(std::string(blob.substr(at + 2, nl - at - 2))), blob.substr(nl, next == std::string_view::npos ? next : next - nl));
+        at = next == std::string_view::npos ? next : next + 1;
+    }
 }
 std::vector<std::string> theme_names() {
-    std::vector<std::string> v;
-    each_theme([&](std::string n, std::string_view) { v.push_back(n); });
+    static std::vector<std::string> ours;  // the built-in ones: 120 KB of flash to read through, once and not for every browser that comes
+    static const char* of = nullptr;
+    if (of != themes_blob.data()) of = themes_blob.data(), ours.clear(), each_theme(themes_blob, [&](std::string n, std::string_view) { ours.push_back(n); });
+    std::vector<std::string> v = ours;
+    each_theme(user_themes, [&](std::string n, std::string_view) { v.push_back(n); });
     std::sort(v.begin(), v.end());
     return v;
 }
 bool load_theme(const std::string& name, Theme& out) {
     bool ok = false;
-    each_theme([&](std::string n, std::string_view text) {
+    auto take = [&](std::string n, std::string_view text) {
         if (n != name) return;
         Ini ini = ini_parse(text, true);
         Theme t;
@@ -158,7 +160,8 @@ bool load_theme(const std::string& name, Theme& out) {
         t.self_nick = parse_color(t.lay("self_nick", ""));  // tools/pack.py's
         mirc_colors = t.lay("mirc_colors", "on") != "off";
         out = t, ok = true;
-    });
+    };
+    each_theme(themes_blob, take), each_theme(user_themes, take);
     return ok;
 }
 std::vector<std::pair<std::string, bool>> bar_format(const std::string& in, const std::map<std::string, std::string>& vars) {
@@ -315,8 +318,14 @@ void mirc_walk(const std::string& s, Style base,
 
 // ---- JSON ------------------------------------------------------------------
 std::string json_str(const std::string& s) {
-    std::string o = "\"";
+    std::string o;
+    o.reserve(s.size() + 2);
+    o += '"';
     for (size_t i = 0; i < s.size();) {
+        size_t from = i;  // plain ASCII in one piece
+        while (i < s.size() && (unsigned char)s[i] >= 0x20 && (unsigned char)s[i] < 0x80 && s[i] != '"' && s[i] != '\\') i++;
+        o.append(s, from, i - from);
+        if (i == s.size()) break;
         uint32_t cp = utf8_next(s, i);  // invalid bytes become Latin-1: always valid UTF-8 out
         if (cp == '"') o += "\\\"";
         else if (cp == '\\') o += "\\\\";
@@ -464,16 +473,46 @@ std::string b64(const std::string& s) {
     }
     return o;
 }
+// localtime_r reads the TZ rule again at each call here, sscanf and all, and every line drawn or sent has a time: asked once
+// for each quarter of an hour, no zone changes its clock inside one. Under core.mu, as all that calls it
+static unsigned tz_gen = 0;  // one more when the zone changes
+static void local_tm(time_t t, tm& out) {
+    static std::string tz;
+    static time_t from = -1;
+    static tm at;
+    const char* e = getenv("TZ");
+    if (time_t q = t - t % 900; q != from || tz != (e ? e : "")) {
+        if (tz != (e ? e : "")) tz = e ? e : "", tz_gen++;
+        from = q, localtime_r(&q, &at);
+    }
+    if (t < 0 || at.tm_sec || at.tm_min % 15) { localtime_r(&t, &out); return; }  // a zone of its own making
+    out = at, out.tm_min += (int)(t - from) / 60, out.tm_sec = (int)(t - from) % 60;
+}
 std::string fmt_time(time_t t, const std::string& fmt) {
     if (fmt == "off") return "";  // timestamp = off: no time on the lines
     char buf[64];
     tm lt;
-    localtime_r(&t, &lt);
+    local_tm(t, lt);
+    std::string o;
+    for (size_t i = 0;; i++) {  // %H:%M, nearly always: without strftime, which goes through printf
+        if (i >= fmt.size()) { if (o.size() < sizeof buf) return o; break; }
+        if (fmt[i] != '%') { o += fmt[i]; continue; }
+        char c = i + 1 < fmt.size() ? fmt[++i] : 0;
+        int v = c == 'H' ? lt.tm_hour : c == 'M' ? lt.tm_min : c == 'S' ? lt.tm_sec : -1;
+        if (v < 0) break;
+        o += (char)('0' + v / 10), o += (char)('0' + v % 10);
+    }
     return strftime(buf, sizeof buf, fmt.c_str(), &lt) ? buf : "";
 }
 time_t parse_server_time(const std::string& s) {  // 2026-12-14T20:38:22.000Z
-    int y, mo, d, h, mi, se;
-    if (sscanf(s.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6 || y < 2000 || y > 2100 || mo < 1 || mo > 12) return 0;
+    if (s.size() < 19 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':') return 0;
+    auto num = [&](size_t at, size_t n) {  // by hand: every line has one, and sscanf is slow here
+        int v = 0;
+        for (; n--; at++) v = s[at] >= '0' && s[at] <= '9' && v >= 0 ? v * 10 + s[at] - '0' : -1;
+        return v;
+    };
+    int y = num(0, 4), mo = num(5, 2), d = num(8, 2), h = num(11, 2), mi = num(14, 2), se = num(17, 2);
+    if (y < 2000 || y > 2100 || mo < 1 || mo > 12 || d < 0 || h < 0 || mi < 0 || se < 0) return 0;
     y -= mo <= 2;  // days from civil: newlib has no timegm
     int era = y / 400, yoe = y - era * 400, doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return (time_t)(era * 146097LL + doe - 719468) * 86400 + h * 3600 + mi * 60 + se;
@@ -577,10 +616,16 @@ std::string to_legacy(const std::string& in, const std::string& cs) {
 }
 
 Day day_of(time_t t) {
+    static Day last{0, ""};  // mostly the same one, and mktime is as slow as localtime_r
+    static int year = -1, yday = -1;
+    static unsigned gen = 0;
     tm lt;
-    localtime_r(&t, &lt);
+    local_tm(t, lt);
+    if (lt.tm_year == year && lt.tm_yday == yday && gen == tz_gen) return last;
+    year = lt.tm_year, yday = lt.tm_yday, gen = tz_gen;
     char buf[32];
-    std::string name = strftime(buf, sizeof buf, "%a %d %b", &lt) ? buf : "";
+    last.name = strftime(buf, sizeof buf, "%a %d %b", &lt) ? buf : "";
     lt.tm_hour = lt.tm_min = lt.tm_sec = 0, lt.tm_isdst = -1, lt.tm_mday++;
-    return {mktime(&lt), name};
+    last.end = mktime(&lt);
+    return last;
 }

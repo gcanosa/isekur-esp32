@@ -124,7 +124,7 @@ void Core::load_history(Buffer* b) {
         l.self = irc_lower(l.nick) == me;
         // "[only you] ..." in a channel: still private to /reply. A typed one only makes an answer private too
         if (std::string t = mirc_strip(l.text); b->type == BT::CHANNEL && t.rfind("[only ", 0) == 0)
-            if (size_t e = t.find("] "); e != std::string::npos) l.whisper = t.substr(6, e - 6) == "you" ? l.nick : t.substr(6, e - 6);
+            if (size_t e = t.find("] "); e != std::string::npos) l.edit().whisper = t.substr(6, e - 6) == "you" ? l.nick : t.substr(6, e - 6);
         b->lines.push_back(l), b->added++;  // not add(): it must not be logged again
     }
     b->lines.push_back(Line{hist.back().ts, LK::INFO, "", "--- end of log history ---"}), b->added++;

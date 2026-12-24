@@ -79,8 +79,26 @@ std::string ign_addr(const std::string& nick, const std::string& userhost, int t
 // ---- core.cpp --------------------------------------------------------------
 // one setting as the Settings windows show it (the webchat's and the console's): where it is kept, its value, default, and the group it sits in
 struct SetRow { std::string sec, key, val, def, cat, head, help; bool secret = false; std::vector<std::string> choices; };
-enum class LK { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR, HOST };  // HOST (last: the numbers are kept in files): someone's host (CHGHOST) or real name (SETNAME)
-struct Line { time_t ts; LK kind; std::string nick, text; bool self = false, hilight = false; long long id = 0; bool e2e = false; std::string em = {}; std::vector<std::string> cards = {}; std::string msgid = {}; long long typed_at = 0, fx_at = 0; char badge_kind = 0; std::string whisper = {}; };  // whisper: a private message shown in a channel's tab (+draft/channel-context), the other side's nick  // badge_kind: 'i' an INFO badge before the text, as iSekur's notices, 'n' /names' grid, 'm' a MOTD, 'w' a whois (one line of several rows, see whois_text), 'h' /help (the same, see help.cpp), 't' 'l' the /list table's header and rows  // typed_at: typing_effect, when it started typing itself out (ms); fx_at: e2e_effect, when it started (de)crypting  // msgid: IRCv3, what /reply, /react and REDACT point at  // em, cards: its previews, for the webchat (JSON) and the terminal
+enum class LK : uint8_t { MSG, ACTION, NOTICE, JOIN, PART, QUIT, NICK, MODE, TOPIC, INFO, ERROR, HOST };  // HOST (last: the numbers are kept in files): someone's host (CHGHOST) or real name (SETNAME)
+// what few lines have, kept apart: a Line is 120 bytes on the board without it, and a deque's 512-byte block takes four instead of two
+struct LineMore {
+    std::string em;  // its previews for the webchat (JSON)
+    std::vector<std::string> cards;  // and for the terminal
+    std::string whisper;  // a private message shown in a channel's tab (+draft/channel-context): the other side's nick
+};
+struct Line {
+    time_t ts;
+    LK kind;
+    std::string nick, text;
+    bool self = false, hilight = false, e2e = false;
+    char badge_kind = 0;  // 'i' an INFO badge before the text, as iSekur's notices, 'n' /names' grid, 'm' a MOTD, 'w' a whois (one line of several rows, see whois_text), 'h' /help (the same, see help.cpp), 't' 'l' the /list table's header and rows
+    long long id = 0;
+    std::string msgid = {};  // IRCv3, what /reply, /react and REDACT point at
+    long long typed_at = 0, fx_at = 0;  // typing_effect: when it started typing itself out (ms); e2e_effect: when it started (de)crypting
+    std::shared_ptr<LineMore> extra = {};
+    const LineMore& more() const { static const LineMore none; return extra ? *extra : none; }
+    LineMore& edit() { if (!extra || extra.use_count() > 1) extra = std::make_shared<LineMore>(more()); return *extra; }  // a copied line's stays its own
+};
 constexpr size_t WHOIS_LABEL = 11;  // a whois row's label column (whois_text)
 std::string whois_text(const std::map<std::string, std::string>& w);
 // a theme's [formats] whois: that block in the theme's own rows, colored with mIRC codes. "\v" in one: where the rows it wraps onto start
@@ -190,6 +208,11 @@ struct Server {
     unsigned long wrote = 0;  // lines sent that say or do something, not what the client asks by itself
     bool names_off() const { return caps.count("no-implicit-names") || caps.count("draft/no-implicit-names"); }  // no NAMES after a JOIN
     time_t join_hold = 0;                    // join_wait: the autojoin waits for 396 (the hidden host) until then
+    // avatars (IRCv3 metadata, the "avatar" key): irc_lower(nick) -> its picture's https:// address; ours too
+    std::map<std::string, std::string> avatars;
+    std::string av_sent;                     // ours as last sent; "" = none
+    std::set<std::string> av_ask;            // irc_lower(nick)s a /avatar asks about: their 761 / 766 is shown
+    std::map<std::string, time_t> av_sync;   // irc_lower(#chan) -> when to ask for its avatars again (774); 0: asked
     int sts_port = 0;                        // STS: TLS on this port whatever the config says (an upgrade)
     bool conn_tls = false;                   // this connection is TLS with the certificate checked (set by the network task)
     bool utf8only = false;                   // ISUPPORT UTF8ONLY: the legacy charset stays off
@@ -275,6 +298,7 @@ const CmdInfo* find_command(const std::string& name);  // name or alias, no "/"
 struct UsageAt { std::vector<std::pair<size_t, size_t>> at; std::vector<std::string> opts; bool bad = false; };
 UsageAt usage_at(const std::string& usage, const std::string& args);
 bool nick_arg(std::string usage, size_t i, const std::string& first);  // does word i of the arguments take a nick?
+bool avatar_ok(const std::string& url);  // ircv3.cpp: a picture's https:// address
 std::string perform_show(const std::string& v);  // "/cmd && /cmd" as shown: passwords as ********
 struct Key;
 const Key* key_info(const std::string& sec, const std::string& k);
@@ -502,6 +526,17 @@ struct Core {
     std::string quote_of(Buffer* b, const std::string& msgid);  // "↪ bob: what he said" before a reply
     std::string sasl_pick(Server* s);        // the mechanism to use: "" none
     void sasl_step(Server* s, const std::string& in);
+    bool avatar_line(Server* s, const Msg& m);  // METADATA and its numerics: true if it was one
+    void avatar_start(Server* s);            // connected and the capability is on: subscribe, and send ours
+    void avatar_send(Server* s);             // avatar_url to the server: set, or taken away
+    void avatar_put(Server* s, const std::string& url);  // "": none
+    void avatar_switch(Server* s);           // avatars on / off while connected
+    void avatar_forget(Server* s, const std::string& nick);  // unless we still see them: a channel, a query, /notify
+    void avatars_drop(Server* s);            // all of them
+    void avatar_changed(Server* s, const std::string& key);  // key: irc_lower(nick); goes to the webchat (the console draws none)
+    void avatar_keep(Server* s, const std::string& url);     // this network's avatar_url, saved
+    std::string avatar_of(Server* s, const std::string& key, const std::string& host);  // "" none, or someone ignored
+    std::string web_nick(Server* s, const std::string& key, const Nick& e);
     bool v3_cmd(Buffer* b, const std::string& cmd, std::string args);
     void plugin_cmd(Buffer* b, std::string args);
     Panel panel(const std::string& plugin);
@@ -658,6 +693,7 @@ private:
     Saver saver;
     long long saver_at = 0;
     std::string clock;
+    time_t clock_min = 0;  // the minute it shows
     std::vector<std::string> comp;
     size_t comp_at = 0, comp_start = 0;
     void key(uint32_t cp);

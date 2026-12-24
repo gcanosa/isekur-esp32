@@ -160,13 +160,100 @@ static void audit() {
     c.exec(q, "/alias bye /close && /me waves"), c.exec(q, "/bye"), assert(!c.find(s, "#c1") && !has(all(sent()), "waves"));
 }
 
+// what is kept to do less work says the same as doing it: the local time, a setting's place, a server's time
+static void shortcuts() {
+    std::string was = getenv("TZ") ? getenv("TZ") : "";
+    bool had = getenv("TZ");
+    for (const char* tz : {"CET-1CEST,M3.5.0,M10.5.0/3", "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", "<+0545>-5:45", "PST8PDT,M3.2.0,M11.1.0", "XXX0:44:30", "UTC0"}) {
+        setenv("TZ", tz, 1), tzset();
+        for (time_t t = 1766500000, i = 0; i < 4000; i++, t += i % 3 ? 7919 : 61) {  // a year, over both changes of the clock
+            tm l;
+            char a[64], d[32];
+            localtime_r(&t, &l);
+            for (const char* f : {"%H:%M", "[%H:%M:%S]", "%a %d %b %Y %H:%M:%S %z"}) strftime(a, sizeof a, f, &l), assert(fmt_time(t, f) == a);
+            strftime(d, sizeof d, "%a %d %b", &l);
+            l.tm_hour = l.tm_min = l.tm_sec = 0, l.tm_isdst = -1, l.tm_mday++;
+            Day got = day_of(t);
+            assert(got.name == d && got.end == mktime(&l));
+        }
+    }
+    if (had) setenv("TZ", was.c_str(), 1); else unsetenv("TZ");
+    tzset();
+    for (auto& k : KEYS) {
+        const Key* first = nullptr;
+        for (auto& x : KEYS) if (!first && !strcmp(x.sec, k.sec) && !strcmp(x.key, k.key)) first = &x;
+        assert(key_info(strcmp(k.sec, "server") ? k.sec : "server.net", k.key) == first);
+    }
+    assert(!key_info("general", "nope") && !key_info("nope", "nick") && !key_info("general", "") && !key_info("general", "zzz"));
+    assert(parse_server_time("2026-12-14T20:38:22.000Z") == 1797280702 && parse_server_time("2024-02-29T00:00:00Z") == 1709164800);
+    for (const char* bad : {"", "2026-12-14", "2026-1x-14T20:38:22Z", "2026-13-14T20:38:22Z", "1999-12-14T20:38:22Z", "garbage garbage garbage"}) assert(!parse_server_time(bad));
+}
+
+// avatars (IRCv3 metadata) and web_nick_grouping, as iSekur's own test has them
+static void avatars() {
+    long long clock = 1000000;
+    Core c;
+    c.now_ms = [&] { return clock; };
+    c.init(ini_parse("[general]\nnick = me\n[server.ex]\nhost = irc.example.org\nautojoin = #a\n", false));
+    Server* s = c.servers.at(0).get();
+    auto feed = [&](const std::string& t) { c.feed(s, t.data(), t.size()); };
+    auto sent = [&] { std::string o; for (size_t n = 1; n;) { clock += 60000; auto v = c.take(s); n = v.size(), o += all(v); } return o; };
+    std::vector<std::string> out;
+    c.connected(s), sent();
+    feed(":x CAP * LS :message-tags away-notify draft/metadata-2=max-subs=5\r\n"), assert(has(sent(), "draft/metadata-2"));
+    feed(":x CAP * ACK :message-tags away-notify draft/metadata-2\r\n:x 001 me :hi\r\n");
+    std::string o = sent();
+    assert(o.find("JOIN #a") < o.find("METADATA * SUB avatar\r\n") && !has(o, " SET ") && !has(o, "CLEAR"));  // behind the joins; none of ours yet
+    feed(":me!u@h JOIN #a\r\n:x 353 me = #a :me @carol Bob[x] dave\r\n:x 366 me #a :End\r\n"), sent();
+    Buffer* b = c.find(s, "#a");
+    c.web_flush();
+    c.cast = [&](const std::string& j) { out.push_back(j); };
+    auto web = [&] { out.clear(), clock += 2000, c.web_flush(); return all(out); };
+    web();
+    size_t n1 = s->status->lines.size() + b->lines.size();
+    feed(":x 770 me avatar\r\n:x METADATA carol avatar * :https://x.test/{size}.png\r\n:x 761 me Bob[x] avatar * :https://x.test/bob.png\r\n:x METADATA dave avatar * :http://x.test/plain.png\r\n");
+    assert(s->avatars.size() == 2 && s->avatars[irc_lower("Bob[x]")] == "https://x.test/bob.png" && s->status->lines.size() + b->lines.size() == n1);  // https only
+    o = web(), assert(has(o, "\"t\":\"nk\"") && has(o, "[\"@\",\"carol\",0,0,\"\",\"\",\"https://x.test/{size}.png\"]") && !has(o, "dave"));  // only who got one goes
+    c.exec(b, "/ignore carol"), assert(!has(c.web_buf(b, true), "{size}")), c.exec(b, "/unignore carol"), assert(has(c.web_buf(b, true), "{size}"));
+    feed(":carol!c@h NICK carol2\r\n"), assert(!s->avatars.count("carol") && s->avatars.count("carol2"));
+    feed(":carol2!c@h NICK carol\r\n:x METADATA dave avatar * :https://x.test/dave.png\r\n:dave!d@h PART #a\r\n"), assert(!s->avatars.count("dave") && s->avatars.count("carol"));
+    feed(":x METADATA Bob[x] avatar * :\r\n"), assert(!s->avatars.count(irc_lower("Bob[x]")));
+    c.exec(b, "/query carol"), assert(has(c.web_buf(c.active, true), "\"av\":[\"https://x.test/{size}.png\",\"\"]")), c.select(b), sent();
+    // ours: kept once the server takes it
+    c.exec(b, "/avatar http://x.test/me.png"), assert(sent().empty());
+    c.exec(b, "/avatar https://x.test/me.png"), assert(sent() == "METADATA * SET avatar :https://x.test/me.png\r\n" && c.opt("server.ex", "avatar_url").empty());
+    feed(":x 761 me me avatar * :https://x.test/me.png\r\n"), assert(c.opt("server.ex", "avatar_url") == "https://x.test/me.png" && s->avatars.count("me") && has(b->lines.back().text, "Your picture on ex: https"));
+    c.exec(b, "/avatar https://x.test/me.png"), assert(has(sent(), " SET avatar"));  // the same one: asked again, for an answer
+    c.exec(b, "/avatar off"), assert(sent() == "METADATA * CLEAR\r\n" && c.opt("server.ex", "avatar_url") == "off");
+    c.exec(b, "/avatar stranger"), assert(sent() == "METADATA stranger GET avatar\r\n");
+    feed(":x 761 me stranger avatar * :https://x.test/s.png\r\n"), assert(!s->avatars.count("stranger") && has(b->lines.back().text, "stranger's picture: https"));
+    c.exec(b, "/avatar https://x.test/me.png"), sent(), feed(":x 761 me me avatar * :https://x.test/me.png\r\n");
+    feed(":x METADATA me avatar * :\r\n"), assert(c.opt("server.ex", "avatar_url") == "off" && !s->avatars.count("me"));  // an oper took it away: not sent again at the next connect
+    feed(":x 774 me #a 5\r\n"), assert(s->av_sync.count("#a"));
+    s->av_sync["#a"] = 1, clock += 2000, c.tick(), clock += 2000, c.tick(), assert(sent() == "METADATA #a SYNC\r\n");
+    assert(!c.value_err("general", "avatar_url", "https://" + std::string(500, 'x')).empty() && c.value_err("general", "avatar_url", "off").empty());
+    // off and on again, the server's answers late
+    c.exec(b, "/set server.ex.avatars off"), assert(sent() == "CAP REQ :-draft/metadata-2\r\n" && s->avatars.empty());
+    feed(":x METADATA carol avatar * :https://x.test/late.png\r\n"), assert(s->avatars.empty());
+    c.exec(b, "/set server.ex.avatars on"), assert(sent().empty());
+    feed(":x CAP me ACK :-draft/metadata-2\r\n"), assert(sent() == "CAP REQ :draft/metadata-2\r\n" && !s->caps.count("draft/metadata-2"));
+    feed(":x CAP me ACK :draft/metadata-2\r\n"), assert(has(sent(), "SUB avatar"));
+    feed(":x METADATA carol avatar * :https://x.test/c.png\r\n:x CAP me DEL :draft/metadata-2\r\n"), assert(s->avatars.empty() && !s->caps.count("draft/metadata-2"));
+    c.exec(b, "/set server.ex.avatars off"), feed(":x CAP me NEW :draft/metadata-2\r\n"), assert(sent().empty());  // off: not asked for
+    // no end of them: a server can't fill the memory
+    c.exec(b, "/set server.ex.avatars on"), sent();
+    for (int i = 0; i < 1500; i++) feed(":x METADATA n" + std::to_string(i) + " avatar * :https://x.test/n.png\r\n");
+    assert(s->avatars.size() == 1000);
+    assert(has(c.web_theme(), "\"group\":\"on\"")), c.exec(b, "/set web_nick_grouping off"), assert(has(all(out), "\"group\":\"off\""));
+}
+
 int main(int, char** argv) {
     std::ifstream f(argv[1]);
     std::string themes((std::istreambuf_iterator<char>(f)), {});
     themes_blob = themes;
     for (auto& n : theme_names()) { Theme t; assert(load_theme(n, t) && !t.el.empty()); }
     assert(theme_names().size() == 48);
-    audit();
+    shortcuts(), audit(), avatars();
 
     long long clock = 1000000;
     Core c;
@@ -375,7 +462,7 @@ int main(int, char** argv) {
     feed(":r!u@h PRIVMSG #auto :https://no.example/\r\n"), assert(jobs.empty());
     c.exec(c.home, "/set preview.enabled on");
     feed(":r!u@h PRIVMSG #auto :see (http://a.example/x), www.b.example and https://c.example/p.PNG?1 https://d.example https://youtu.be/q\r\n");
-    assert(jobs.size() == 2 && jobs[0].url == "https://a.example/x" && jobs[1].url == "https://www.b.example" && has(b->lines.back().em, "\"image\""));
+    assert(jobs.size() == 2 && jobs[0].url == "https://a.example/x" && jobs[1].url == "https://www.b.example" && has(b->lines.back().more().em, "\"image\""));
     Fetch pg = jobs[0];
     pg.status = 200, pg.type = "text/html", pg.body = "<html><HEAD><title>no</title><meta name=x content='>'><meta property=\"og:title\" content=\"A &amp; B > C &#x1b;[31m\"><meta content='/i.png' property='og:image'></head>";
     web.clear(), c.fetched(pg);
@@ -813,7 +900,7 @@ int main(int, char** argv) {
         c.select(hb), clock += 60000, assert(c.take(s).empty());  // the server's marker is newer: nothing to send
         {   // +draft/channel-context: shown in its channel; /reply and /react answer privately, never to it
             feed("@msgid=w1;+draft/channel-context=#hist :carol!u@h PRIVMSG " + s->nick + " :psst\r\n");
-            assert(has(last(hb), "[only you]") && hb->lines.back().whisper == "carol" && hb->lines.back().hilight && !c.find(s, "carol"));
+            assert(has(last(hb), "[only you]") && hb->lines.back().more().whisper == "carol" && hb->lines.back().hilight && !c.find(s, "carol"));
             c.take(s), c.exec(hb, "/reply carol ok"), clock += 60000;
             auto o = all(c.take(s));
             assert(has(o, "@+draft/reply=w1;+draft/channel-context=#hist PRIVMSG carol :ok") && !has(o, "PRIVMSG #hist"));
