@@ -352,7 +352,7 @@ int main(int, char** argv) {
         t.input("\x1b[<0;3;2M", 9), assert(c.active == first);
         t.input("\x1b[<0;3;2m", 9), c.select(b);
         t.input("/upd", 4), t.resize(100, 30), assert(has(plain(t.render()), "/update [status"));
-        t.input("\x15/set general.mo", 16), t.resize(100, 30), assert(has(plain(t.render()), "general.mouse = on"));
+        t.input("\x15/set general.mou", 17), t.resize(100, 30), assert(has(plain(t.render()), "general.mouse = on"));
         t.input("\t", 1), t.input("off\r", 4), assert(!c.on("general", "mouse") && has(t.render(), "\x1b[?1000l"));
         t.input("\x1b[<0;3;2M", 9);  // the terminal's own now: ignored all the same
         c.exec(b, "/set general.mouse on");
@@ -539,7 +539,7 @@ int main(int, char** argv) {
     feed(":a1!u@h JOIN #auto\r\n:a2!u@h JOIN #auto\r\n:a1!u@h PART #auto\r\n:a3!u@h NICK a4\r\n");
     t.resize(120, 30);
     std::string fr = t.render();
-    assert(has(fr, "⇄ 2 joined (a1, a2), 1 left (a1)") && !has(fr, "a2 (u@h) has joined") && has(c.web_buf(b, false), "\"ef\":"));
+    assert(has(fr, "⇄ 1 left (a1), 2 joined (a1, a2)") && !has(fr, "a2 (u@h) has joined") && has(c.web_buf(b, false), "\"ef\":"));
     feed(":a5!u@h JOIN #auto\r\n:a5!u@h PRIVMSG #auto :hi\r\n:a6!u@h JOIN #auto\r\n");  // a message ends a run; a lone event stays a line
     fr = t.render();
     assert(has(fr, "a6 has joined") || has(fr, "a6"));
@@ -864,6 +864,128 @@ int main(int, char** argv) {
         clock += 60000, c.take(s);
     }
 
+    // the server's notices to its operators: *snotices (snotice.cpp), and what goes with it
+    {
+        auto pr = [](const char* t, LK k = LK::NOTICE) { return snote_parse(Line{0, k, "irc.t", t}); };
+        auto full = [](const Snote& n) { std::string o; for (auto& [r, t] : n.parts) o += t; return o; };
+        Snote n = pr("*** Notice -- Client connecting: bob (b@host.example) [192.0.2.7] {users}");
+        assert(n.label == "CONNECT" && n.nick == "bob" && n.host == "host.example" && !n.alert && full(n) == "bob  b@host.example  192.0.2.7");
+        n = pr("*** Notice -- Client exiting at leaf.t: eve (e@h) [Excess Flood] [192.0.2.9]");
+        assert(n.label == "EXIT" && full(n) == "eve  Excess Flood  e@h  192.0.2.9  at leaf.t");
+        n = pr("*** Notice -- [leaf.t] Something new: here"), assert(n.label == "NOTICE" && full(n) == "[leaf.t] Something new: here");
+        assert(pr("*** Notice -- Link with leaf.t lost").alert && !pr("*** Notice -- Link with leaf.t established").alert && pr("\x02!op!\x02 hi all", LK::INFO).label == "WALLOPS");
+        for (const char* t : {"", "*** ", "Client connecting: ", "Client exiting: x", "Client exiting: x (y) [", "Received KILL message for ", "Failed OPER attempt by ", "Spam: ", "[", "x "}) pr(t);  // cut short: no crash
+
+        std::vector<std::string> got;
+        auto was = c.cast;
+        c.cast = [&](const std::string& j) { got.push_back(j); };
+        std::string um = s->umodes;
+        size_t lines = s->status->lines.size();
+        s->umodes = "i", c.select(b);
+        feed(":irc.t NOTICE me_ :*** Notice -- Client connecting: x (u@h) [::1]\r\n");
+        assert(s->status->lines.size() == lines + 1 && !c.find(s, "*snotices"));  // not an oper: the server's tab
+        s->umodes = "os";
+        feed(":irc.t NOTICE me_ :connect.LOCAL_CLIENT_CONNECT Client connecting: x (u@h)\r\n:irc.t NOTICE me_ :*** Notice -- Client connecting: zed (z@host.example) [192.0.2.7] {users}\r\n");
+        Buffer* sn = c.find(s, "*snotices");
+        auto at = [&](Buffer* x) { size_t i = 0; while (c.bufs[i].get() != x) i++; return i; };
+        assert(sn && sn->lines.size() == 2 && s->status->lines.size() == lines + 1 && at(sn) == at(s->status) + 1);  // the network's first
+        feed(":irc.t NOTICE #auto :*** Notice -- said to the channel\r\n");
+        assert(sn->lines.size() == 2 && c.find(s, "#auto")->lines.back().badge_kind != 's');  // the channel's, as any notice there
+        assert(sn->unread == 2 && sn->activity == 1 && !got.empty());
+        std::string web;
+        for (auto& j : got) web += j;
+        assert(has(web, "\"sn\":{\"l\":\"CONNECT\",\"c\":\"c\",\"p\":[[\"n\",\"zed\"],[\"t\",\"  \"],[\"d\",\"z@host.example\"],[\"t\",\"  \"],[\"d\",\"192.0.2.7\"]]},\"bk\":\"s\""));
+        c.exec(c.home, "/set autosort.enabled on"), c.plug_tick(), assert(at(sn) == at(s->status) + 1), c.exec(c.home, "/set autosort.enabled off");
+        feed(":nobody NOTICE me_ :*** Notice -- not from a server\r\n:bob!u@h NOTICE me_ :hi\r\n"), assert(sn->lines.size() == 2);
+        feed(":op!u@h WALLOPS :hello opers\r\n"), assert(sn->lines.size() == 3 && sn->unread == 3);
+        // one to act on: the tab in the highlight color, no bell, no copy in the first tab; our nick in one is no mention
+        size_t home = c.home->lines.size();
+        auto rung = c.bells;
+        feed(":irc.t NOTICE me_ :*** Notice -- me_ used SANICK on a -> b\r\n"), assert(sn->activity == 1 && !sn->lines.back().hilight);
+        feed(":irc.t NOTICE me_ :*** Notice -- Failed OPER attempt by eve (eve@bad.example)\r\n");
+        assert(sn->activity == 3 && sn->lines.back().hilight && c.home->lines.size() == home && c.bells == rung);
+        c.exec(c.home, "/set activity messages"), sn->activity = 0, feed(":irc.t NOTICE me_ :*** Notice -- Client exiting: x (u@h) [Quit] [::1]\r\n"), assert(sn->activity == 1), c.exec(c.home, "/set activity all");
+        // the answer to a typed command, labeled: its tab
+        s->caps.insert("labeled-response"), clock += 60000, c.take(s);
+        c.exec(b, "/quote CLASS");
+        std::string o = all(c.take(s)), lab = o.substr(7, o.find(' ') - 7);
+        assert(o.rfind("@label=", 0) == 0), s->typed_at = 0, rung = c.bells;
+        feed("@label=" + lab + " :irc.t NOTICE me_ :*** Notice -- me_ has no classes\r\n");
+        assert(has(b->lines.back().text, "has no classes") && !b->lines.back().hilight && c.bells == rung);
+        s->caps.erase("labeled-response"), s->label_next = 1, s->labels.clear();
+        // the menus: Kill and G-line, with the host the notice says; the tab's turns the looks off
+        auto item = [](const std::vector<std::pair<std::string, std::string>>& m, const std::string& cmd) { for (auto& i : m) if (i.second.rfind(cmd, 0) == 0) return true; return false; };
+        assert(item(c.nick_menu(sn, "zed"), "/kill zed ") && item(c.nick_menu(sn, "zed"), "/gline *@host.example 1d ") && !item(c.nick_menu(sn, "nobody"), "/gline"));
+        assert(item(c.tab_menu(sn), "/set snotice_format off"));
+        // the terminal: the kind in the nick column, the tab in a color of its own; a right click on the nick opens that menu
+        std::string theme = c.opt("general", "theme");
+        c.exec(c.home, "/theme nord"), c.select(sn);
+        Tui t(c);
+        t.resize(100, 30);
+        std::string fr = t.render(), pl = plain(fr);
+        assert(has(pl, "CONNECT") && has(pl, "zed  z@host.example  192.0.2.7") && !has(pl, "*** Notice"));
+        int row = 0, col = 0;  // where "zed" is drawn: rows are written from a cursor move on, a cell at a time
+        for (size_t i = 0, y = 0, x = 0; i < fr.size() && !row;) {
+            if (fr[i] == '\x1b') {
+                size_t e = i + 2;
+                while (e < fr.size() && !isalpha((unsigned char)fr[e])) e++;
+                if (fr[e] == 'H') sscanf(fr.c_str() + i, "\x1b[%zu;%zuH", &y, &x);
+                i = e + 1;
+            } else if (fr.compare(i, 3, "zed") == 0) row = (int)y, col = (int)x;
+            else x += cp_width(utf8_next(fr, i));
+        }
+        assert(row && col);
+        std::string click = "\x1b[<2;" + std::to_string(col + 1) + ";" + std::to_string(row) + "M";
+        t.input(click.data(), click.size()), t.resize(100, 30), pl = plain(t.render());
+        assert(has(pl, " zed ") && has(pl, "G-line 1 day...") && has(pl, "Whois"));
+        t.input("\x1b", 1), t.input("\x1b", 1), t.render();
+        c.exec(c.home, "/set snotice_format off"), assert(item(c.tab_menu(sn), "/set snotice_format on") && has(c.web_theme(), "\"snf\":0")), t.resize(100, 30), assert(has(plain(t.render()), "zed  z@host.example"));
+        c.exec(c.home, "/set snotice_format on"), assert(has(c.web_theme(), "\"snf\":1,\"swipe\":1") && has(c.web_theme(), "\"tab_snotices\":{"));
+        c.exec(c.home, "/set mobile_gestures off"), assert(has(c.web_theme(), "\"swipe\":0")), c.exec(c.home, "/set mobile_gestures on");
+        for (auto& n : theme_names()) {  // in every theme a color no other tab has, or italics; and it reads
+            Theme th;
+            assert(load_theme(n, th));
+            Style tb = th.get("tabbar");
+            RGB bg = tb.bg >= 0 ? tb.bg : th.get("default").bg;
+            assert((th.star.attr & A_ITALIC) || (th.star.fg >= 0 && th.star.fg != tb.fg && readable(th.star.fg, bg) == th.star.fg));
+        }
+        c.exec(c.home, "/theme " + theme), s->umodes = um, c.select(b), c.exec(sn, "/close");
+
+        // answers never go in *channels, a table
+        c.exec(b, "/list"), clock += 60000, c.take(s);
+        Buffer* ch = c.find(s, "*channels");
+        feed(":x 321 me_ Channel :Users Name\r\n:x 322 me_ #a 3 :t\r\n:x 323 me_ :End\r\n"), c.select(ch);
+        size_t rows = ch->lines.size();
+        c.exec(ch, "/join #full"), feed(":x 471 me_ #full :Cannot join channel (+l)\r\n:x 221 me_ +i\r\n:x FAIL JOIN NOPE :no\r\n");
+        assert(ch->lines.size() == rows && has(s->status->lines.back().text, "no (NOPE"));
+        assert(!ch->unread), c.exec(ch, "/close"), c.select(b), clock += 60000, c.take(s);
+
+        // a network's tab: the name you gave it, not the one it says; added without one, its own
+        std::string host = c.cfg["server.ex"]["host"], net = s->network;
+        s->network = "ExampleNet", assert(c.net_label(s) == "ex");
+        c.cfg["server.ex"]["host"] = "ex", assert(c.net_label(s) == "ExampleNet");
+        c.cfg["server.ex"]["host"] = host, s->network = net;
+
+        // down and trying again: its menu and /disconnect stop that
+        auto stop = [&] { for (auto& i : c.tab_menu(s->status)) if (i.first == "Stop reconnecting") return i.second; return std::string(); };
+        assert(stop().empty() && item(c.tab_menu(s->status), "/disconnect"));
+        auto state = s->state;
+        s->state = SS::DISCONNECTED, s->want = true, assert(stop() == "/disconnect");
+        c.exec(s->status, "/disconnect"), assert(!s->want && stop().empty() && has(s->status->lines.back().text, "Stopped reconnecting to ex"));
+        s->state = state, s->want = true;
+        for (auto& x : c.bufs) if (x->srv == s && x->joined) x->want = true;
+
+        // Ctrl+Left / Ctrl+Right by word; Tab gives channels in a message, this tab's first, not in a command that takes others
+        Tui k(c);
+        k.resize(100, 30);
+        auto in = [&](const std::string& x) { k.input(x.data(), x.size()); };
+        in("one, caf\xc3\xa9 x\x1b[1;5D\x1b[1;5D|\x1b[1;5C|"), assert(has(plain(k.render()), "one, |caf\xc3\xa9| x"));
+        in("\x15see #a\t"), k.resize(100, 30), assert(has(plain(k.render()), "see #auto "));
+        in("\x15/me in #a\t"), k.resize(100, 30), assert(has(plain(k.render()), "/me in #auto "));
+        in("\x15/whois #a\t"), k.resize(100, 30), assert(!has(plain(k.render()), "/whois #auto "));
+        c.cast = was, clock += 60000, c.take(s);
+    }
+
     // IRCv3 (ircv3.cpp)
     {
         auto by_name = [&](const std::string& n) -> Server* { for (auto& x : c.servers) if (x->name == n) return x.get(); return nullptr; };
@@ -1064,7 +1186,7 @@ int main(int, char** argv) {
     std::string cdir = std::string(card) + "/logs";
     c.card_in(cdir), c.exec(c.home, "/log on"), assert(c.on("general", "log"));
     assert(has(c.web_theme(), "\"logs\":1"));
-    feed(":r!u@h PRIVMSG #auto :logged \x02line\x02\r\n"), feed(":r!u@h PRIVMSG me_ :a query\r\n"), feed(":z!u@h JOIN #auto\r\n");
+    feed(":r!u@h PRIVMSG #auto :logged \x02line\x02\r\n"), feed(":r!u@h PRIVMSG me_ :a query\r\n"), feed(":z!u@h JOIN #auto\r\n:z!u@h CHGHOST u new.example\r\n:op!u@h KICK #auto z :flood\r\n");
     clock += 1000, c.tick();
     auto lf = c.log_files();
     assert(lf.size() == 2 && lf[0].net == "ex" && lf[0].name == "#auto" && lf[1].name == "r");
@@ -1089,6 +1211,11 @@ int main(int, char** argv) {
         lg.input("d", 1), lg.resize(110, 40), o = lg.render();  // delete asks first; n leaves it
         assert(has(o, "Delete 1 log file of #auto") && has(o, "y: yes"));
         lg.input("n", 1), lg.resize(110, 40), assert(!has(lg.render(), "y: yes") && c.log_files().size() == 2);
+        // narrow: every key is in sight, on two rows, and a whole date fits; events hidden: a kick stays
+        lg.resize(60, 24), o = plain(lg.render()), assert(has(o, "d: delete (D: all)") && has(o, "q: close") && has(o, lf[0].day) && has(o, "changed host to"));
+        lg.input("e", 1), lg.resize(60, 24), o = plain(lg.render());
+        assert(has(o, "events hidden") && !has(o, "changed host to") && !has(o, "has joined") && has(o, "was kicked"));
+        lg.input("/nowhere\r", 9), lg.resize(110, 40), assert(has(plain(lg.render()), "Every day of #auto was searched")), lg.input("\x1b", 1);
         lg.input("q", 1), lg.resize(110, 40), assert(!has(lg.render(), " Logs "));
     }
     std::string lj = all(c.web_input("{\"t\":\"logread\",\"buf\":1,\"net\":\"ex\",\"name\":\"#auto\",\"day\":\"" + lf[0].day + "\"}"));
@@ -1352,7 +1479,7 @@ int main(int, char** argv) {
             for (int i = 0; i < 14; i++) c.open(s, BT::CHANNEL, "#wrap" + std::to_string(i));
             c.select(c.find(s, "#wrap0")), wr.resize(60, 24);
             std::string o = wr.render();
-            assert(has(o, "#wrap0") && has(o, "7\u203a"));  // three rows; the last scrolls: 7 are past its right edge
+            assert(has(o, "#wrap0") && has(o, "5\u203a"));  // three rows; the last scrolls: 5 are past its right edge
             c.select(c.find(s, "#wrap13")), wr.resize(60, 24), o = wr.render();
             assert(has(o, "#wrap13") && has(o, "\u2039"));  // the active one stays in view; some are past the left
             for (int i = 0; i < 14; i++) c.close(c.find(s, "#wrap" + std::to_string(i)));

@@ -6,8 +6,6 @@
 static std::string num(long long n) { return std::to_string(n); }
 static const size_t PAGE = 100;
 
-std::string net_label(const Server* s) { return s->network.empty() ? s->name : s->network; }
-
 std::string Core::web_line(const Line& l) {
     static const char* KIND[] = {"msg", "action", "notice", "join", "part", "quit", "nick", "mode", "topic", "info", "error", "host"};
     Day d = day_of(l.ts);
@@ -21,6 +19,12 @@ std::string Core::web_line(const Line& l) {
     if (l.typed_at && now_ms && now_ms() - l.typed_at < 2100) o += ",\"ty\":1";
     if (!more.em.empty()) o += ",\"em\":[", o += more.em, o += "]";
     if (l.e2e) o += ",\"e\":1";
+    if (l.badge_kind == 's') {  // a server's notice to its opers: its kind and its parts
+        Snote n = snote_parse(l);
+        o += ",\"sn\":{\"l\":" + json_str(n.label) + ",\"c\":\"" + n.cls + "\",\"p\":[";
+        for (auto& [role, s] : n.parts) o += std::string(o.back() == '[' ? "" : ",") + "[\"" + role + "\"," + json_str(s) + "]";
+        o += "]}";
+    }
     if (l.badge_kind == 'i') o += ",\"bd\":\"INFO\",\"bk\":\"i\"";
     else if (l.badge_kind) o += ",\"bk\":\"", o += l.badge_kind, o += "\"";
     return o += "}";
@@ -75,7 +79,7 @@ std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":" + json_str(opt("general", "web_font") == "theme" ? "" : opt("general", "web_font")) +
                     ",\"fsize\":" + json_str(opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")) +
                     ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":" + json_str(opt("general", "timestamp_hover")) + ",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
-                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"compact\":" + json_str(opt("general", "web_compact")) + ",\"group\":" + json_str(opt("general", "web_nick_grouping")) + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
+                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"compact\":" + json_str(opt("general", "web_compact")) + ",\"group\":" + json_str(opt("general", "web_nick_grouping")) + ",\"snf\":" + (on("general", "snotice_format") ? "1" : "0") + ",\"swipe\":" + (on("general", "mobile_gestures") ? "1" : "0") + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     bool wt = tinted() && opt("twilight", "where") != "terminal";
     if (wt) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,%d]", tint[0], tint[1], tint[2], on("twilight", "media") ? 1 : 0);
@@ -86,12 +90,13 @@ std::string Core::web_theme() {
         if (wt && k == "default") { if (s.bg < 0) s.bg = dbg; if (s.fg < 0) s.fg = 0xd6d8e6; }  // a theme that leaves them to the page: warmed too
         RGB on_tabs = shade({s.fg, tbg < 0 ? dbg : tbg, 0}, dbg, true).fg;
         s = shade(s, dbg, true);
-        if (k == "tab_data" || k == "tab_msg" || k == "tab_hilight") s.fg = on_tabs;  // the page draws these on the tab list, not on their own background
+        if (k == "tab_data" || k == "tab_msg" || k == "tab_hilight" || k == "tab_snotices") s.fg = on_tabs;  // the page draws these on the tab list, not on their own background
         o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":{\"fg\":" + json_str(rgb_hex(s.fg)) + ",\"bg\":" + json_str(rgb_hex(s.bg)) + ",\"a\":" + num(s.attr) + "}";
     };
     for (auto& [k, s] : theme.el) el(k, s);
     for (auto [k, from] : {std::pair<const char*, const char*>{"note", "hilight"}, {"plugin", "tab_active"}, {"fold", "info"}, {"link", "info"}})
         if (!theme.el.count(k)) el(k, theme.get(from));
+    el("tab_snotices", theme.star);  // *snotices, *channels and *raw in the tab list
     o += "},\"lay\":{";
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
     o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"fm\":{";  // [formats] status, prompt and whois: the page lays them out itself
@@ -173,15 +178,15 @@ static std::string desk_group(const Key& k) {
         {"quit_message", "Messages"}, {"part_message", "Messages"}, {"ctcp_version", "Messages"}, {"ctcp_time", "Messages"}, {"ctcp_ping", "Messages"}, {"send_typing", "Messages"},
         {"complete_suffix", "Messages"}, {"paste_confirm", "Messages"},
         {"join_filter", "Channels"}, {"log_keep", "Logs"}, {"lock_idle", "Security"},
-        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"web_compact", "Look"}, {"web_nick_grouping", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
-        {"hilight_window", "Messages"}, {"bell_notifications", "Messages"}, {"activity", "Messages"}, {"e2e_effect", "Channels"}};
+        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"web_compact", "Look"}, {"web_nick_grouping", "Look"}, {"mobile_gestures", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
+        {"hilight_window", "Messages"}, {"bell_notifications", "Messages"}, {"activity", "Messages"}, {"snotice_format", "Messages"}, {"e2e_effect", "Channels"}};
     auto it = G.find(k.key);
     return it == G.end() ? k.group : it->second;
 }
 static int key_pos(const std::string& key) {  // where iSekur lists it in its group; the board's own keys after
     static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "keep_nick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
         "nick_width", "typing_effect", "avatars", "avatar_url", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "input_prompt", "mouse", "cursor", "web_font", "web_font_size",
-        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "web_compact", "web_nick_grouping", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "paste_confirm", "complete_suffix", "send_typing",
+        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "web_compact", "web_nick_grouping", "mobile_gestures", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "snotice_format", "paste_confirm", "complete_suffix", "send_typing",
         "quit_message", "part_message", "ctcp_version", "ctcp_time", "ctcp_ping", "join_filter", "e2e_effect", "log_keep", "lock_idle"};
     auto it = std::find(O.begin(), O.end(), key);
     return it == O.end() ? 1000 : (int)(it - O.begin());
@@ -395,7 +400,12 @@ std::vector<std::pair<std::string, std::string>> Core::nick_menu(Buffer* b, cons
         for (auto& x : split(a, ' ')) yes |= irc_lower(x) == l;
         add("", ""), add(yes ? "Remove from PM list" : "Allow PMs", (yes ? "/pmguard deny " : "/pmguard allow ") + nick);
     }
-    if (s->umodes.find('o') != std::string::npos) add("", ""), add("Kill...", "/kill " + nick + " ");  // an IRC operator
+    if (s->umodes.find('o') != std::string::npos) {  // an IRC operator
+        add("", ""), add("Kill...", "/kill " + nick + " ");
+        auto them = b->nicks.find(irc_lower(nick));
+        std::string host = b->name == "*snotices" ? "@" + snote_host(b, nick) : them == b->nicks.end() ? "" : them->second.host;
+        if (size_t at = host.find('@'); at != std::string::npos && at + 1 < host.size()) add("G-line 1 day...", "/gline *@" + host.substr(at + 1) + " 1d ");
+    }
     return m;
 }
 std::vector<std::pair<std::string, std::string>> Core::tab_menu(Buffer* b) {
@@ -409,7 +419,8 @@ std::vector<std::pair<std::string, std::string>> Core::tab_menu(Buffer* b) {
     std::string sec = s ? "server." + s->name : "";
     if (b->type == BT::STATUS) {  // a network's tab
         bool up = s->state != SS::DISCONNECTED, ac = on(sec, "autoconnect");
-        if (up) m.push_back({"Reconnect", "/reconnect"}), m.push_back({"Disconnect", "/disconnect"});
+        // Stop reconnecting: while it's connecting, or down and about to try again (/reconnect is then: now)
+        if (up || s->want) m.push_back({"Reconnect", "/reconnect"}), m.push_back({s->state == SS::CONNECTED ? "Disconnect" : "Stop reconnecting", "/disconnect"});
         else m.push_back({"Connect", "/connect"});
         m.push_back({b->collapsed ? "Show its channels" : "Hide its channels", "/fold"});
         m.push_back({ac ? "Don't connect at startup" : "Connect at startup", ac ? "/autoconnect off" : "/autoconnect on"});
@@ -418,9 +429,13 @@ std::vector<std::pair<std::string, std::string>> Core::tab_menu(Buffer* b) {
         m.push_back({"Delete server...", "?Delete " + s->name + ": disconnect, close its tabs and remove it from the settings?\n/server del " + s->name});
         return m;
     }
-    if (b->type == BT::QUERY && !b->name.empty() && b->name[0] == '*') {  // the board's own tabs (*channels, *raw): no nick behind them
+    if (b->type == BT::QUERY && !b->name.empty() && b->name[0] == '*') {  // the board's own tabs (*channels, *snotices, *raw): no nick behind them
         if (b->name == "*channels") m.push_back({"Refresh list", "/list"});
         else m.push_back({"Clear", "/clear"});
+        if (b->name == "*snotices") {
+            bool f = on("general", "snotice_format");
+            m.push_back({f ? "Turn off colors, bold and italics" : "Turn on colors, bold and italics", f ? "/set snotice_format off" : "/set snotice_format on"});
+        }
         m.push_back({"", ""}), m.push_back({"Close", "/close"});
         return m;
     }

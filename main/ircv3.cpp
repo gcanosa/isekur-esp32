@@ -370,8 +370,8 @@ bool Core::avatar_line(Server* s, const Msg& m) {
     if (url.empty()) s->avatars.erase(k);
     else if (had || me || s->avatars.size() < MAX_AVATARS) s->avatars[k] = url;
     if (asked) {
-        Buffer* to = s->typed_in && time(nullptr) - s->typed_at <= 30 ? by_id(s->typed_in) : nullptr;  // the tab it was typed in
-        print(to && to->srv == s ? to : active->srv == s ? active : s->status, LK::INFO, (me ? "Your picture on " + s->name : who + "'s picture") + ": " + (url.empty() ? "none" : url));
+        Buffer* to = typed_tab(s);  // the tab it was typed in
+        print(to ? to : on_screen(s), LK::INFO, (me ? "Your picture on " + s->name : who + "'s picture") + ": " + (url.empty() ? "none" : url));
         if (me && !url.empty()) avatar_keep(s, url);
         if (!me) avatar_forget(s, who);  // asked about a stranger
     } else if (!i && me && url.empty() && (had || !s->av_sent.empty())) {  // not our doing: an oper, or another client on this session

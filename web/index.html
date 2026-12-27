@@ -135,6 +135,7 @@ html.nocolor:not(:has(#dtheme[open])) { filter: grayscale(1); }  /* on the root:
 #side .tab .nm i { margin-right: .05em; color: var(--t-side-dim); }  /* the # */
 #side .tab:is(.child, .home) .nm { padding-left: 1rem; }  /* a network's row is its server tab: its channels and queries are indented under it */
 #side .tab.home { color: var(--tab_home-fg, var(--info)); } #side .tab.server { color: var(--tab_server-fg, inherit); }
+#side .tab.snotices { color: var(--tab_snotices-fg, inherit); } #side .tab.snotices.a1 { font-weight: 600; }
 #side .tab.srv { margin-top: 1.125rem; } #side .tab.srv .nm { font-weight: 600; }
 #side > .srv:not(.tab) { padding: 1.125rem .5rem .25rem 2.25rem; font-size: .9375rem; font-weight: 600; color: var(--t-side-dim); }  /* filtered out its server tab: just the network's name */
 #side .tab .dot { flex: none; width: .5rem; height: .5rem; border-radius: 50%; font-size: 0; background: currentColor; }  /* connected; a ring when it isn't */
@@ -237,6 +238,11 @@ a.chan, .who { cursor: context-menu; } .who:hover { text-decoration: underline; 
 :is(.k-join, .k-part, .k-quit, .k-info, .k-nick, .k-mode, .k-topic, .k-host) .tx a { color: inherit; }
 .k-error :is(.nk, .tx) { color: var(--error-fg, var(--err)); }
 .k-notice .nk { color: var(--notice-fg, var(--notice)); }
+/* *snotices: a notice's kind in the nick column, in the colors of snote_style (snotice.cpp); /set snotice_format off: .plain, all in the text's */
+.l.snl:not(.hl) .tx, .l.snl.plain .nk { color: var(--t-fg); } .l.snl:not(.plain) .nk { font-weight: 700; }
+.l.snl.sc-c .nk { color: var(--join-fg, var(--t-fg)); } .l.snl.sc-q .nk { color: var(--quit-fg, var(--part-fg, var(--t-fg))); } .l.snl.sc-k .nk { color: var(--error-fg, var(--err)); }
+.l.snl.sc-o .nk { color: var(--notice-fg, var(--notice)); } .l.snl.sc-l .nk { color: var(--info-fg, var(--info)); } .l.snl.sc-s .nk { color: var(--action-fg, var(--t-fg)); } .l.snl.sc-v .nk { color: var(--event-fg, var(--info-fg, var(--info))); }
+.snl:not(.plain) .sn-n { font-weight: 600; } .snl:not(.plain, .hl) .sn-d { color: var(--t-dim); } .snl:not(.plain) .sn-r { font-style: italic; }
 .k-action :is(.nk, .tx) { color: var(--action-fg, var(--action)); font-style: var(--action-it, italic); }  /* not for a theme that has it upright (bitchx, mirc) */
 /* /quiet: joins, parts, quits, nick and host changes and mode changes; smart: of people who haven't spoken lately */
 .quiet:not(.evq) .l.noise, .smart .l.noise.idle { display: none; }
@@ -398,7 +404,7 @@ progress::-webkit-progress-value { background: var(--accent); } progress::-moz-p
 :is(#nicks, #nicks2) div.u.sel { background: var(--dlg-sel-bg, var(--accent)); color: var(--dlg-sel-fg, #111); opacity: 1; }  /* the theme's readable menu pick, like the right-click menu's */
 
 /* ===== windows, menus, notices ===== one look for all of them, the login and lock windows too */
-dialog, #login form, #lock .card, #ctx, #sugg, #logcal, .toast, .dz-card {
+dialog, #login form, #lock .card, #ctx, #sugg, #logcal, .toast, .dz-card, #tabpop {
   --fg: var(--t-win-fg); --muted: var(--t-win-dim); --line: var(--t-win-line); --sel-bg: var(--dlg-sel-bg, var(--t-field)); --sel-fg: var(--dlg-sel-fg, var(--fg));
   background: var(--dlg-bg, var(--t-panel)); color: var(--fg); border: 1px solid var(--line); box-shadow: 0 1.25rem 3.5rem rgb(0 0 0 / 40%); font-family: var(--ui); }
 dialog, #login form, #lock .card { border-radius: var(--rad2); }
@@ -734,10 +740,19 @@ kbd { display: inline-block; min-width: 1.75em; padding: .125rem .4375rem; borde
 #dpw .btns.meas button { flex: none; } #dpw .btns.tight .lb { display: none; } #dpw .btns.tight button { font-size: 1.125rem; }  /* pwFit: the labels don't fit on one row, so the icons alone */
 #radtap { position: fixed; z-index: 20; left: 50%; bottom: calc(4rem + env(safe-area-inset-bottom)); transform: translateX(-50%); min-height: var(--ctl); padding: 0 1.25rem; border: 0; border-radius: 99px; background: var(--accent); color: var(--t-go-fg); font: 600 .9375rem/1.5 var(--ui); box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / 35%); }
 
+/* scrolled up: back to the newest line. Over the end of the chat, under what slides or pops up over it (4 and more) */
+#down { grid-area: msgs; place-self: end center; z-index: 3; display: grid; place-items: center; width: var(--ctl); height: var(--ctl); margin-bottom: .5rem; padding: 0; border: 1px solid var(--t-win-line); border-radius: 99px;
+  background: var(--dlg-bg, var(--t-panel)); color: var(--t-win-dim); box-shadow: 0 .125rem .5rem rgb(0 0 0 / 25%); opacity: 0; visibility: hidden; transition: opacity .15s, visibility .15s; }
+#down.on { opacity: 1; visibility: visible; }
+@media (hover: hover) { #down:hover { color: var(--t-win-fg); } }
+/* a swipe to another tab: its name over the chat for a moment (tabPop) */
+#tabpop { grid-area: msgs; place-self: center; z-index: 3; max-width: 80%; padding: .75rem 1.5rem; border-radius: var(--rad2); text-align: center; pointer-events: none; opacity: 0; }
+#tabpop > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #tabpop b { font-size: 1.25rem; font-weight: 600; } #tabpop small { font-size: .875rem; color: var(--muted); } #tabpop small:empty { display: none; }
+
 /* ===== the zen plugin's focus view (isekur.view) ===== the messages alone in a centered column, the input under them, the lines
    before the last few dimmed (zenDim marks those with .zf); Esc on an empty line leaves it */
 #app.zen { --zen: max(0px, (100% - var(--zenw, 80ch)) / 2); grid-template: "msgs" minmax(0, 1fr) "input" auto / minmax(0, 1fr); }
-#app.zen > :not(#msgs):not(#input) { display: none !important; }
+#app.zen > :not(#msgs, #input, #down, #tabpop) { display: none !important; }
 #app.zen #msgs { display: flex; flex-direction: column; padding: 2rem var(--zen) .5rem; } #app.zen #msgs > :first-child { margin-top: auto; }  /* a short chat rests on the input, where the eyes are */
 #app.zen #input { margin: 0 calc(var(--zen) + .375rem) .75rem; }
 #app.zen:not(.zenev) #msgs :is(.l.noise, .l.fsum) { display: none; }
@@ -791,6 +806,7 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
   #input::before { inset: .25rem max(.5rem, env(safe-area-inset-right)) max(.5rem, env(safe-area-inset-bottom)) max(.5rem, env(safe-area-inset-left)) !important; border-radius: 12px; }
   #line { height: var(--ctl); padding-left: .875rem; } #prompt { display: none; }  /* no room for it: the empty line's hint says where it goes */
   /* the status line only when it has something to say; a terminal client's bar is longer than the phone: swipe it sideways instead of cutting it off */
+  :root.swipes :is(#msgs, #topic, #side, #foot, #nicks) { touch-action: pan-y pinch-zoom; }  /* sideways is ours: swipeOn() */
   #status { min-height: 0; padding: 0 1rem; } #app:not(.classic) :is(#sti, #stl > :not(.err, .typing, .more, .say)) { display: none; }
   #app.classic #status { padding: .25rem max(1rem, env(safe-area-inset-right)) .25rem max(1rem, env(safe-area-inset-left)); font-size: .75rem; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; } #status::-webkit-scrollbar { display: none; }
   #app.classic :is(#stl, #sti, #dccbar) { flex: none; overflow: visible; text-overflow: clip; }
@@ -810,7 +826,7 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
   #setlist { grid-template-columns: fit-content(50%) minmax(0, 1fr); } #setlist select { min-width: 0; max-width: 100%; } #setlist .sw { min-width: 0; overflow-wrap: anywhere; }
   #dset .btns::before { content: ""; order: 1; flex: 0 0 100%; margin-top: -.5rem; } #dset .btns .left ~ button { order: 2; }  /* five buttons: files on one line, the answer on the next */
 }
-@media (max-width: 760px) { #dlogs form { height: calc(var(--vvh, 100dvh) - 1rem); } #loghint:not(.err) { display: none; } #logcal { top: .25rem; right: .25rem; } }  /* a phone: room for the calendar; the hint is about a keyboard */
+@media (max-width: 760px) { #dlogs form { height: calc(var(--vvh, 100dvh) - 1rem); } #logtree .t .ic { padding: .5rem; margin: -.25rem 0; } #loghint:not(.err) { display: none; } #logcal { top: .25rem; right: .25rem; } }  /* a phone: room for the calendar; the hint is about a keyboard */
 @media (max-width: 440px) { #dpw-tabs button { padding: 0 .125rem; font-size: .8125rem; } #dpw .btns .lb { display: none; } #dpw .btns button { font-size: 1.125rem; } }  /* a phone: the icons alone */
 /* text size, for fingers (a keyboard has Ctrl +/-): under the other tools; per device, over the theme's and web_font_size */
 @media (pointer: coarse), (max-width: 760px) {
@@ -840,7 +856,7 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
   --out: #fff #000 #000 #fff; --out-in: inset -1px -1px #808080, inset 1px 1px #dfdfdf;  /* a raised edge: its border, its inner shade */
   --in: #808080 #fff #fff #808080; --in-in: inset 1px 1px #000; }                        /* a sunken one */
 .win-95 body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }  /* Fixedsys has 2px stems: macOS subpixel smoothing makes it heavier than on Windows */
-.win-95 :is(dialog, #lock .card, #ctx, #logcal, .toast, .dz-card) { --dlg-bg: #c0c0c0; --t-win-fg: #000; --t-win-dim: #404040; --t-win-line: #808080; --t-win-accent: #000080; --t-field: #fff; --t-ok: #006400; --dlg-err: #a00000;
+.win-95 :is(dialog, #lock .card, #ctx, #logcal, .toast, .dz-card, #tabpop) { --dlg-bg: #c0c0c0; --t-win-fg: #000; --t-win-dim: #404040; --t-win-line: #808080; --t-win-accent: #000080; --t-field: #fff; --t-ok: #006400; --dlg-err: #a00000;
   --accent: #000080; --t-go-fg: #000; --sel-bg: #000080; --sel-fg: #fff; --hover: transparent; --ui: var(--tahoma);
   border-radius: 0; border-color: #dfdfdf #000 #000 #dfdfdf; box-shadow: inset 1px 1px #fff, inset -1px -1px #808080, 4px 4px 0 #0006; }
 .win-95 :is(dialog, #lock .card, #ctx), .win-95 :is(dialog, #lock .card, #ctx) * { scrollbar-color: #c0c0c0 #e0e0e0; }  /* the page's rule is on every element */
@@ -853,7 +869,7 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
 .win-95 :is(dialog, #lock) .wbtns .c { order: 3; } .win-95 :is(dialog, #lock) .wbtns .c::after { content: "\00d7"; } .win-95 :is(dialog, #lock) .wbtns .m::after { content: "_"; } .win-95 :is(dialog, #lock) .wbtns .z { display: none; }
 .win-95 .wbtns:not(.deco) .c:active { border-color: var(--in); box-shadow: inset 1px 1px #808080; }
 /* buttons, raised, the default one outlined; the header's and the tools' as a toolbar's, with Windows 2000 style icons (.px) instead of the line ones */
-.win-95 :is(dialog .btns button, #lock button, .flist .b button, .flist .b a, .bio .add, #srvnew, .perf .peek, #plugtabs button, #bkinds button, #dpw-tabs button, #logbar button, #loghead button, #logcal .mh button, #dchoice .ci, #pal-ok, .toast button, #radtap, #aupd, #foot button, #topic button) {
+.win-95 :is(dialog .btns button, #lock button, .flist .b button, .flist .b a, .bio .add, #srvnew, .perf .peek, #plugtabs button, #bkinds button, #dpw-tabs button, #logbar button, #loghead button, #logcal .mh button, #dchoice .ci, #pal-ok, .toast button, #radtap, #down, #aupd, #foot button, #topic button) {
   border: 1px solid; border-color: var(--out); border-radius: 0; background: #c0c0c0; color: #000; box-shadow: var(--out-in); font-weight: 400; }
 .win-95 :is(dialog .btns button.go, #lock button:not([type]), #pal-ok) { box-shadow: 0 0 0 1px #000, var(--out-in); }
 .win-95 :is(dialog, #lock, #foot, #topic) button:active, .win-95 :is(#plugtabs, #bkinds, #dpw-tabs) button.on { border-color: var(--in); box-shadow: inset 1px 1px #808080; } .win-95 :is(#plugtabs, #bkinds, #dpw-tabs) button.on { background: #dfdfdf; font-weight: 700; }
@@ -895,6 +911,8 @@ html.vt323, html.vt323 * { font-size-adjust: 0.55; }
   <div id="topic"><button id="menu" aria-label="Windows">☰</button><b class="cn"></b><span class="t"></span><span class="tm"></span><span id="leaf" hidden title="Power saving on" aria-label="Power saving on"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg><svg class="px" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><defs><linearGradient id="w2lf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a8f090"/><stop offset="1" stop-color="#1d8a1a"/></linearGradient></defs><path d="M2 14C2 7 6 2.5 14.5 1.5 14.5 9 11 13.5 4 13.5" fill="url(#w2lf)" stroke="#105c10" stroke-width=".9" stroke-linejoin="round"/><path d="M1.5 15 8 8.5" stroke="#4a2408" stroke-width="1" fill="none"/></svg></span><button id="nickbtn" aria-label="Users"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></svg><svg class="px" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><defs><radialGradient id="w2h" cx=".35" cy=".3" r=".75"><stop offset="0" stop-color="#ffe8cc"/><stop offset="1" stop-color="#c98a58"/></radialGradient><linearGradient id="w2ut" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fe0d8"/><stop offset="1" stop-color="#0c7a78"/></linearGradient><linearGradient id="w2ub" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8cb4ff"/><stop offset="1" stop-color="#1c3ca8"/></linearGradient></defs><path d="M6.45 8.9c0-3 2-4.5 4.05 -4.5s4.05 1.5 4.05 4.5z" fill="url(#w2ut)" stroke="#1e2a50" stroke-width=".9" stroke-linejoin="round"/><circle cx="10.5" cy="2.7800000000000002" r="2.16" fill="url(#w2h)" stroke="#6a4020" stroke-width=".8"/><path d="M1.5 14.5c0-3 2-4.5 4.5 -4.5s4.5 1.5 4.5 4.5z" fill="url(#w2ub)" stroke="#1e2a50" stroke-width=".9" stroke-linejoin="round"/><circle cx="6" cy="7.7" r="2.4" fill="url(#w2h)" stroke="#6a4020" stroke-width=".8"/></svg><span class="uc"></span></button><button id="bell" aria-label="Notifications"></button><button id="logout" aria-label="Logout"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 4h4a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-4M3 12h11M10 8l4 4-4 4"/></svg><svg class="px" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><defs><linearGradient id="w2d" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d9965a"/><stop offset="1" stop-color="#7a4012"/></linearGradient><linearGradient id="w2a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a8f090"/><stop offset="1" stop-color="#1d8a1a"/></linearGradient></defs><rect x="1.5" y="1.5" width="8" height="13" fill="url(#w2d)" stroke="#4a2408"/><circle cx="7.6" cy="8.6" r=".8" fill="#ffd84a"/><path d="M7.5 6.5h3.5V4l4.4 4-4.4 4V9.5H7.5z" fill="url(#w2a)" stroke="#105c10" stroke-width=".9" stroke-linejoin="round"/></svg></button></div>
   <main id="msgs" aria-live="polite"></main>
   <main id="msgs2" title="Click: type here"></main>
+  <button id="down" type="button" title="To the newest message" aria-label="To the newest message"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+  <div id="tabpop" aria-hidden="true"><b></b><small></small></div>
   <aside id="nicks2"></aside>
   <aside id="nicks"></aside>
   <div id="status"><span id="stl"></span><span id="sti"></span><span id="dccbar" title="Files and transfers"></span></div>
@@ -1401,14 +1419,22 @@ function avLines() {  // the lines on screen follow a picture that came, changed
 function lineEl(b, l) {
   const d = document.createElement("div");
   // noise: a join, part, quit, nick or host change of someone else, or a channel mode change (a kick and a topic change aren't); idle: they hadn't spoken lately (/quiet smart hides those)
-  d.className = "l k-" + l.k + (isArt(l.x) ? " art" : "") + (isMotd(l) ? " motd" : "") + (l.h ? " hl" : "") + (foldKind(l) >= 0 && foldKind(l) <= 4 ? " noise" + (l.i ? " idle" : "") : "");
+  const plain = l.sn && !theme.snf;  // /set snotice_format off
+  d.className = "l k-" + l.k + (l.sn ? " snl" + (plain ? " plain" : l.h ? "" : " sc-" + l.sn.c) : "") + (isArt(l.x) ? " art" : "") + (isMotd(l) ? " motd" : "") + (l.h && !plain ? " hl" : "") + (foldKind(l) >= 0 && foldKind(l) <= 4 ? " noise" + (l.i ? " idle" : "") : "");
   const ts = document.createElement("span"); ts.className = "ts";
   ts.textContent = l.tf ?? new Date(l.ts * 1000).toTimeString().slice(0, 5);  // tf: the [general] timestamp format, done by iSekur
   d.de_ = l.de, d.dy_ = l.dy;
   const nk = document.createElement("span"); nk.className = "nk";
   const tx = document.createElement("span"); tx.className = "tx";
   const own = (theme.fm || {}).whois;  // a theme that words a whois as the client it copies
-  if (l.k === "msg") {
+  if (l.sn) {
+    nk.textContent = l.sn.l;
+    for (const [r, s] of l.sn.p) {
+      const p = el("span", "sn-" + r + (r === "n" ? " who" : ""), s);
+      if (r === "n" && (p.dataset.nick = s, !plain && !l.h)) p.style.color = nickColor(s);
+      tx.append(p);
+    }
+  } else if (l.k === "msg") {
     const e = b.nickmap && b.nickmap.get(ircLower(l.n));
     nk.textContent = (e && e[0] ? e[0][0] : "") + l.n;
     const br = [...((theme.lay || {}).nick_brackets || "")];
@@ -1423,7 +1449,7 @@ function lineEl(b, l) {
   } else if (l.k === "action") { nk.textContent = "*"; mirc(tx, tx.src_ = l.n + " " + l.x); }
   else if (l.k === "notice") { nk.textContent = "-" + l.n + "-"; mirc(tx, tx.src_ = l.x); }
   else { nk.textContent = classicTheme() ? MARK_TERM[l.k] || "--" : MARK[l.k] || "·"; l.bk === "h" ? helpEl(tx, l.x) : l.bk === "n" ? namesGrid(tx, l.x) : l.bk === "w" ? own !== undefined ? whoisRows(tx, own, l.x, ts.textContent) : tx.append(whoisEl(b, l.x)) : l.bk === "l" || l.bk === "t" ? listRow(tx, l) : mirc(tx, l.x); }
-  if (l.k !== "msg" && l.k !== "notice" && l.k !== "action" && (theme.lay || {}).event_marker) {  // [colors] event_marker(_mid), as tui.cpp
+  if (!l.sn && l.k !== "msg" && l.k !== "notice" && l.k !== "action" && (theme.lay || {}).event_marker) {  // [colors] event_marker(_mid), as tui.cpp
     const m = [...(l.k === "info" && b.home ? "" : theme.lay.event_marker)];
     nk.textContent = "";
     if (m.length) nk.append(el("span", "mk", m[0]), el("span", "mkm", m.slice(1, -1).join("")), el("span", "mk", m.length > 1 ? m[m.length - 1] : ""));
@@ -1435,8 +1461,8 @@ function lineEl(b, l) {
   nk.title = l.n;
   if (l.bk === "t") d.classList.add("hdr");
   if (l.bk === "l") d.classList.add("chrow"), d.title = "Double click to join";
-  if (l.n && !l.s && b.type !== "status" && (l.k === "msg" || l.k === "notice")) nk.classList.add("who"), nk.dataset.nick = l.n;
-  (tx.mark_ = () => l.bk === "h" || l.bk === "w" && own === undefined || markNicks(tx, b, l))();  // a whois has its nick marked already
+  if (l.n && !l.s && !l.sn && b.type !== "status" && (l.k === "msg" || l.k === "notice")) nk.classList.add("who"), nk.dataset.nick = l.n;
+  (tx.mark_ = () => l.sn || l.bk === "h" || l.bk === "w" && own === undefined || markNicks(tx, b, l))();  // a whois has its nick marked already
   d.oncontextmenu = e => { const w = e.target.closest(".who"); if (w) askMenu(e, w.dataset.nick, b.id); };  // b.id: a /split pane's own tab
   if (l.bd) tx.prepend(el("span", "badge " + (l.bk || "p"), l.bd), " ");  // iSekur's notices (INFO), a plugin's lines (its name)
   if (topTab(b)) d.classList.add("table");  // the /list table and the guide: no time, no "--" column, the whole width
@@ -1454,6 +1480,7 @@ function lineEl(b, l) {
 // scroll off the 2000 kept loses them from its count, and a run cut where older lines are loaded is two rows
 // eventshidemgr's kinds, as iSekur's fold_kind: 0 joined, 1 left (part or quit), 2 renamed, 3 host or real name changed, 4 mode set, 5 kicked, 6 topic changed; -1: not one
 const FOLD_W = [["joined"], ["left"], ["renamed"], ["host/name changed", "hosts/names changed"], ["mode set", "modes set"], ["kicked"], ["topic changed", "topics changed"]];
+const FOLD_O = [1, 0, 2, 3, 4, 5, 6];  // the row's order: left before joined, as someone in both most likely came back (tui.cpp's fold_line too)
 const fw = (k, n) => FOLD_W[k][n === 1 ? 0 : FOLD_W[k].length - 1];
 const foldKind = l => l.s ? -1 : l.k === "join" ? 0 : l.k === "quit" ? 1 : l.k === "part" ? (l.x.includes(" was kicked by ") ? 5 : 1) : l.k === "nick" ? 2 : l.k === "host" ? 3
   : l.k === "mode" ? (l.x.startsWith("mode/") ? 4 : -1) : l.k === "topic" ? (!/^Topic(: | \()/.test(l.x) && (l.x.includes(" changed the topic to: ") || l.x.includes(" removed the topic")) ? 6 : -1) : -1;
@@ -1467,7 +1494,13 @@ function addLine(parent, b, l) {
     if (same(".ts")) d.classList.add("st");
     if (l.k === "msg" && q.classList.contains("k-msg") && !l.h && !q.classList.contains("hl") && same(".nk")) d.classList.add("sn");
   }
-  parent.append(d); foldAdd(d, b, l); if (parent.style && d.matches(".motd")) motdFit(parent); return d;
+  parent.append(d); foldAdd(d, b, l);
+  if (parent.style) {  // on screen already, not a fragment that tsFit() measures whole: a new network's tab is drawn empty and fills line by line
+    const w = parent.style.getPropertyValue("--tsn"), n = d.querySelector(".ts").textContent.length;
+    if (!w || n > w) parent.style.setProperty("--tsn", n);
+    if (d.matches(".motd")) motdFit(parent);
+  }
+  return d;
 }
 const isCompact = () => document.documentElement.classList.contains("compact");  // /set web_compact on
 // the time column is as wide as the longest time in the box: the format is the user's own (/set timestamp; off: no column)
@@ -1548,9 +1581,9 @@ function foldPaint(r) {
   r.sum.classList.toggle("off", !on);
   for (const e of r.lines) e.classList.toggle("fc", on && !r.open);
   const part = k => r.cnt[k] ? r.cnt[k] + " " + fw(k, r.cnt[k]) + (r.ef & 2 ? " (" + r.who[k].slice(0, 3).join(", ") + (r.who[k].length > 3 ? ", +" + (r.who[k].length - 3) : "") + ")" : "") : "";
-  r.sum.querySelector(".tx").textContent = "\u21C4 " + FOLD_W.map((_, k) => part(k)).filter(Boolean).join(", ") + (r.open ? " \u25BE" : " \u25B8");  // the page can draw these; the terminal's row uses › and v (one cell in every font)
+  r.sum.querySelector(".tx").textContent = "\u21C4 " + FOLD_O.map(part).filter(Boolean).join(", ") + (r.open ? " \u25BE" : " \u25B8");  // the page can draw these; the terminal's row uses › and v (one cell in every font)
   r.sum.querySelector(".ts").textContent = r.open ? r.ts0 : r.ts1;
-  r.sum.title = FOLD_W.map((_, k) => k).filter(k => r.who[k].length).map(k => fw(k, 2) + ": " + r.who[k].slice(0, 40).join(", ") + (r.who[k].length > 40 ? " …" : "")).join("\n");
+  r.sum.title = FOLD_O.filter(k => r.who[k].length).map(k => fw(k, 2) + ": " + r.who[k].slice(0, 40).join(", ") + (r.who[k].length > 40 ? " …" : "")).join("\n");
   r.sum.setAttribute("aria-expanded", r.open);
 }
 
@@ -1635,11 +1668,12 @@ function dragDrop(e) {
   order = rest;
   send({t: "input", buf: f.id, text: "/move " + at});
 }
-// the messages (and notices to you or in a private tab; not joins, parts or your own lines) below a tab's "new" marker: the badge's count
+// the messages (and notices to you or in a private tab, and any line of a * tab: *snotices, *raw; not joins, parts or your own lines) below a tab's "new" marker: the badge's count
+const isNews = (b, l) => !l.s && (l.k === "msg" || l.k === "action" || l.pm || (b.type === "query" && (l.k === "notice" || b.name[0] === "*")));
 function unreadMsgs(b) {
   if (!b.unread || !b.lines) return 0;
   let n = 0;
-  for (let i = Math.max(0, b.lines.length - b.unread); i < b.lines.length; i++) { const l = b.lines[i]; if (!l.s && (l.k === "msg" || l.k === "action" || l.pm || (l.k === "notice" && b.type === "query" && b.name[0] !== "*"))) n++; }
+  for (let i = Math.max(0, b.lines.length - b.unread); i < b.lines.length; i++) if (isNews(b, b.lines[i])) n++;
   return n;
 }
 let sideQueued = false;  // a busy channel's lines redraw the tab list once a frame, not once a line
@@ -1686,7 +1720,7 @@ function renderSide() {
     const t = document.createElement("div");
     t.className = "tab" + (id === active ? " active" : id === split ? " split" : "") + (act ? " a" + act : "") +
       (b.home ? " home" : srvRow ? " server srv" : "") +
-      (b.type !== "status" ? " child" : "") +
+      (b.type !== "status" ? " child" : "") + (b.type === "query" && /^\*(snotices|channels|raw)$/.test(b.name) ? " snotices" : "") +
       ((b.type === "channel" && !b.joined) || b.state !== "connected" ? " off" : "");
     t.dataset.id = id, t.dataset.net = b.net;
     const n = document.createElement("span"); n.className = "n"; n.textContent = i + 1;
@@ -1787,6 +1821,7 @@ function renderStatus() {
   moreShown = !atBottom();  // before the line is emptied: on a phone it then has no height, and Safari, asked to measure, scrolls the chat back by that much (the last message ended up under it)
   const b = bufs.get(active), st = $("#stl"), si = $("#sti"); st.textContent = si.textContent = "";
   $("#clip").classList.toggle("on", !!(b && b.drop && !b.ask));  // a plugin takes files in this tab (shown on touch screens only)
+  $("#down").classList.toggle("on", moreShown && !!b && !topTab(b));  // /list and the guide are read from the top
   if (!b) return;
   const sv = stat.srv[b.srv], down = b.state === "connected" ? "" : b.state === "disconnected" ? "disconnected" : "connecting";
   const lag = !down && sv && (sv[1] >= 1 || stat.lag) ? sv[1].toFixed(1) + "s" : "", typing = b.typing && b.typing.length ? typingText(b.typing) : "";
@@ -1943,6 +1978,7 @@ function renderMsgs() {
   if (!topTab(b)) dayMark(frag);
   m.classList.toggle("avs", !classicTheme() && hasAv(b));
   m.append(frag); tsFit(m); m.scrollTop = b.top != null ? b.top : topTab(b) ? 0 : m.scrollHeight;  // the /list table and the guide open at their top
+  m.pin_ = atBottom(); if (moreShown === m.pin_) renderStatus();  // the same scrollTop as in the tab before (0) sends no scroll event
   moreLines();
   renderPane2();
 }
@@ -2105,30 +2141,55 @@ function select(id, follow) {
 }
 
 const live = () => !!ws && ws.readyState === 1;
-function send(o) { if (live()) { ws.send(JSON.stringify(o)); if (!waiting) probe(); } }
+const QUIET = new Set(["wake", "ssize", "typing", "read", "seen", "focus", "back"]);  // the page's own chatter: nobody waits for an answer
+function send(o) {
+  if (!live()) return;
+  ws.send(JSON.stringify(o));
+  const wait = QUIET.has(o.t) ? 30000 : 10000;
+  if (!waiting || (!syncing && due - Date.now() > wait)) probe(wait);
+}
 // Is anyone there? A phone back from sleep, or a network that changed, can leave a socket that says it is open and brings
-// nothing: every send is followed by a ping, as are 15 quiet seconds, and no message at all in `wait` ms means a new connection
+// nothing: every send is followed by a ping, as are 15 quiet seconds, and no message at all in `wait` ms means a new connection:
+// 10 seconds after something you did, 30 when you're only reading (a short stall of the network heals by itself, unseen)
 // While the session itself is coming (syncing) a big message on a slow link can take longer than that, and a new connection
 // would start it all over, for ever: 30 seconds then
-let beatT = 0, waiting = false, syncing = false;
-function probe(wait = 10000) {
+let beatT = 0, waiting = false, syncing = false, asked = 0, due = 0;  // asked: the first ping without an answer; due: when we give up
+function probe(wait = 30000) {
   if (syncing) wait = Math.max(wait, 30000);
   clearTimeout(beatT);
   if (!ws) return;
   if (live()) ws.send('{"t":"ping"}');  // still connecting: only the wait
-  waiting = true;
   const t0 = Date.now();
-  beatT = setTimeout(() => Date.now() - t0 > wait + 2000 ? probe(wait) : drop(), wait);  // the page itself slept: ask again
+  if (!waiting) asked = t0;
+  waiting = true; due = t0 + wait;
+  beatT = setTimeout(() => Date.now() - t0 > wait + 2000 ? (waiting = false, probe(wait)) : drop(`no answer for ${wait / 1000} s`), wait);  // the page itself slept: ask again
 }
-function heard() { waiting = false; clearTimeout(beatT); beatT = setTimeout(probe, 15000); }
-function drop() {  // its close may never be told, so it isn't waited for
+function heard() {
+  const took = waiting && !syncing ? Date.now() - asked : 0;
+  waiting = false; clearTimeout(beatT); beatT = setTimeout(probe, 15000);
+  if (took > 5000 && took < 32000) send({t: "back", x: `answer took ${(took / 1000).toFixed(1)} s${pageState()}`});  // longer: the device slept
+}
+// Why the page connects, told to iSekur's run log once it does (isekur.log): the first loss of a row of tries. A theme or a
+// tint redraws the chat too, with no line there
+let shownAt = 0, lost = {why: "", at: Date.now()};  // no why: the page was loaded
+const pageState = () => (!navigator.onLine ? ", device offline" : "") +
+  (document.hidden ? ", page hidden" : Date.now() - shownAt < 15000 ? ", page just back in view" : "");
+function lose(why) { lost = lost || {why: why + pageState(), at: Date.now()}; }
+function tellBack() {
+  let how = performance.getEntriesByType("navigation")[0]?.type || "";
+  try { how = sessionStorage.getItem("loadwhy") || how; sessionStorage.removeItem("loadwhy"); } catch (e) {}
+  if (lost) send({t: "back", x: lost.why ? `reconnected: ${lost.why}, away ${((Date.now() - lost.at) / 1000).toFixed(1)} s` : `page loaded (${how})`});
+  lost = null;
+}
+function drop(why) {  // its close may never be told, so it isn't waited for
+  lose(why);
   clearTimeout(beatT); waiting = syncing = false;
   if (ws) ws.onopen = ws.onmessage = ws.onclose = null, ws.close(), ws = null;
   ssOn(false);
   if (locked) $("#lockerr").textContent = "No answer from iSekur: reconnecting…";
   boot();
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) probe(4000); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) shownAt = Date.now(), probe(4000); });
 addEventListener("online", () => probe(4000));
 
 let propFam = "";  // the font "propfont" was measured for
@@ -2231,6 +2292,7 @@ function applyTheme() {
   set("--zenw", theme.zen ? theme.zen.w + "ch" : "");
   tokens();
   zenDim();
+  swipeOn();
 }
 // the focus view: the last theme.zen.n shown lines keep full strength (.zf), CSS dims the ones before them
 function zenDim() {
@@ -2292,9 +2354,9 @@ function tokens() {
     if (c !== b) set("--" + k + "-bg", c);
     return c;
   };
-  on(panel, "tabbar", "tab_server", "tab_home", "tab_data", "tab_msg", "tab_hilight", "tab_quiet"), on(plate("tab_active") || up(panel, sideFg), "tab_active");
+  on(panel, "tabbar", "tab_server", "tab_home", "tab_data", "tab_msg", "tab_hilight", "tab_quiet", "tab_snotices"), on(plate("tab_active") || up(panel, sideFg), "tab_active");
   on(up(nicks), "nicklist", "nicklist_op", "nicklist_voice", "nicklist_title"), on(up(bg), "timestamp", "input_prompt"), on(dlg, "set_key", "set_value", "sugg_usage", "sugg_desc");
-  on(bg, "msg_self", "notice", "action", "info", "event", "error", "marker", "day", "event_marker", "event_marker_mid", "join_text", "part_text", "self_text", "fold"), on(bgOf("status") || panel, "status", "status_hi", "status_info");
+  on(bg, "join", "part", "quit", "msg_self", "notice", "action", "info", "event", "error", "marker", "day", "event_marker", "event_marker_mid", "join_text", "part_text", "self_text", "fold"), on(bgOf("status") || panel, "status", "status_hi", "status_info");
   if (theme.nicks) theme.nicks = theme.nicks.map(c => rgb(c) ? hexc(readOn([rgb(c)], bg)) : c);
   if (rgb(theme.self)) theme.self = hexc(readOn([rgb(theme.self)], up(bg)));
   const accent = v("--accent"), line = fgOf("separator") || fgOf("timestamp") || mixc(fg, bg, .5), dim = readOn([fgOf("timestamp") || mixc(fg, bg, .4)], up(bg));
@@ -2361,9 +2423,10 @@ function onMsg(ev) {
     keepSent(h, enc(m.x));
     if (atEnd) hpos = h.length;
   } else if (m.t === "buf") {
-    const old = bufs.get(m.id), fresh = !!m.nicks;  // no "nicks": unchanged since the last one
+    let old = bufs.get(m.id); const fresh = !!m.nicks;  // no "nicks": unchanged since the last one
+    if (syncing && old && (old.name !== m.name || old.type !== m.type)) old = undefined;  // iSekur restarted: another tab has that number now
     m.lines = old ? old.lines : [];
-    if (old) m.first = old.first, m.noMore = old.noMore;
+    if (old) m.first = old.first, m.noMore = old.noMore, m.top = old.top;
     if (fresh) m.nickmap = new Map(m.nicks.map(e => [ircLower(e[1]), e]));
     else m.nicks = old ? old.nicks : [], m.nickmap = old ? old.nickmap : new Map();
     bufs.set(m.id, m);
@@ -2385,7 +2448,7 @@ function onMsg(ev) {
     if (m.id === split) later(renderNicks2);
     if ((m.id === active || m.id === split) && pics() !== had) later(avLines);
   } else if (m.t === "lines") {
-    const b = bufs.get(m.buf); if (b) b.lines = m.lines, b.first = m.first, b.noMore = b.loading = false, later(renderSide);  // its unread count is made of them
+    const b = bufs.get(m.buf); if (b && syncing) sameLines(b, m); if (b) b.lines = m.lines, b.first = m.first, b.noMore = b.loading = false, later(renderSide);  // its unread count is made of them
     if (m.buf === active) renderMsgs(); else if (m.buf === split) renderPane2();
   } else if (m.t === "older") {  // scrolled to the top: the lines before ours
     const b = bufs.get(m.buf); if (!b) return;
@@ -2398,7 +2461,7 @@ function onMsg(ev) {
     for (const l of m.lines) addLine(frag, b, l);
     if (box.firstElementChild?.classList.contains("daymark")) box.firstElementChild.remove();  // its first line is no longer the first
     dayMark(frag, b.lines[m.lines.length]);  // between them and the ones shown
-    box.prepend(frag); motdFit(box); box.scrollTop += box.scrollHeight - h;  // what you were reading stays put
+    box.prepend(frag); tsFit(box); box.scrollTop += box.scrollHeight - h;  // what you were reading stays put
     moreLines();  // still too few to scroll (a run of hidden joins)
   } else if (m.t === "alert") {  // the line that opened a tab: it came with the tab's lines
     const b = bufs.get(m.buf); if (b) alertFor(b, m.buf, m.line);
@@ -2407,7 +2470,7 @@ function onMsg(ev) {
     b.lines.push(m.line); b.unread = m.u;
     while (b.lines.length > (theme.sb || 2000)) b.lines.shift(), b.first++;
     alertFor(b, m.buf, m.line);
-    if (m.buf !== active && m.buf !== split && !m.line.s && (m.line.k === "msg" || m.line.k === "action")) renderSideSoon();  // its badge
+    if (m.buf !== active && m.buf !== split && isNews(b, m.line)) renderSideSoon();  // its badge
     if (m.buf === active) {
       const box = $("#msgs"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
       const el = addLine(box, b, m.line);
@@ -2438,6 +2501,7 @@ function onMsg(ev) {
   } else if (m.t === "order") {
     bioArm = false;  // the session is showing (only sent unlocked): a lock from here on is a live one
     order = m.ids;
+    if (syncing) for (const id of [...bufs.keys()]) if (!order.includes(id)) { bufs.delete(id); if (id === split) setSplit(null); }  // closed while the connection was away
     if (!bufs.has(active)) { active = order[0]; select(active); } else later(renderSide);
   } else if (m.t === "active") {
     select(m.buf, true);
@@ -2534,6 +2598,15 @@ function onMsg(ev) {
     const changed = sig(dcc) !== sig(m); dcc = m; renderDcc();
     if (dfiles.open && changed) loadFiles();
   }
+}
+
+// Reconnected: a tab's lines come again (the newest ones only). Joined to those the page has, starting at the same one, so
+// the redraw changes nothing above what you're reading. Other lines under those numbers (iSekur restarted): m as it came
+function sameLines(b, m) {
+  const d = m.first - b.first, i = Math.max(d, 0), j = Math.max(-d, 0), n = Math.min(b.lines.length - i, m.lines.length - j);
+  const same = k => { const x = b.lines[i + k], y = m.lines[j + k]; return x.ts === y.ts && x.n === y.n && x.x === y.x; };
+  if (!(n > 0) || !same(0) || !same(n - 1)) return;
+  m.lines = b.lines.slice(0, i).concat(m.lines.slice(j)); m.first = b.first;
 }
 
 // /lock: while locked the server sends none of the session and takes only the password; this page
@@ -2772,8 +2845,8 @@ function connect() {
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws" +
     (matchMedia("(hover: none) and (pointer: coarse)").matches ? "?touch=1" : ""));  // a phone or tablet: lock_web_grace
   ws.onmessage = e => { heard(); onMsg(e); };
-  ws.onopen = () => { bufs.clear(); bioArm = syncing = true; probe(); };  // the snapshot brings them all again: tabs closed while away must not linger
-  ws.onclose = () => { ws = null; clearTimeout(beatT); waiting = syncing = false; ssOn(false); setTimeout(boot, 3000); };  // no frames without it: not a frozen one; the reconnect starts it again if it's still on
+  ws.onopen = () => { bioArm = syncing = true; probe(); tellBack(); };  // the tabs stay on screen until the session's own take their place
+  ws.onclose = e => { lose(`connection closed (${e.code}${e.reason ? " " + e.reason : ""})`); ws = null; clearTimeout(beatT); waiting = syncing = false; ssOn(false); setTimeout(boot, 3000); };  // no frames without it: not a frozen one; the reconnect starts it again if it's still on
   probe();
 }
 
@@ -2783,7 +2856,7 @@ async function boot() {
   if (!r || r.status >= 500) {  // 502: a proxy in front, iSekur restarting: not logged out
     setTimeout(boot, 3000); return; }
   const bld = r.headers.get("X-Build") || "";
-  if (srvBuild && bld && bld !== srvBuild) { location.reload(); return; }
+  if (srvBuild && bld && bld !== srvBuild) { try { sessionStorage.setItem("loadwhy", `new build ${bld}`); } catch (e) {} location.reload(); return; }
   srvBuild = srvBuild || bld;
   if (r.ok) { $("#login").style.display = "none"; $("#app").style.display = "grid"; connect(); }
   else { $("#app").style.display = "none"; $("#login").style.display = "flex"; $("#lu").focus(); }
@@ -2803,7 +2876,7 @@ $("#lf").onsubmit = async e => {
 function zoomSet(z) { z = Math.round(z * 10) / 10; document.documentElement.style.setProperty("--z", z); if (typeof pwFit === "function") pwFit(); try { z !== 1 ? localStorage.setItem("fz", z) : localStorage.removeItem("fz"); } catch (e) {} }
 for (const b of document.querySelectorAll("#zoom .zm")) b.onclick = () => zoomSet(Math.min(2, Math.max(.7, (+document.documentElement.style.getPropertyValue("--z") || 1) + b.dataset.z / 10)));
 try { const z = +localStorage.getItem("fz"); if (z >= .7 && z <= 2) zoomSet(z); } catch (e) {}
-$("#logout").onclick = async () => { await fetch("/logout", {method: "POST", credentials: "same-origin"}); drop(); };
+$("#logout").onclick = async () => { await fetch("/logout", {method: "POST", credentials: "same-origin"}); drop("logged out"); };
 // a phone: logout is with the other tools under the tab list, not next to the bell
 const placeLogout = () => narrow.matches ? $("#zoom").before($("#logout")) : $("#topic").append($("#logout"));
 narrow.addEventListener("change", placeLogout); placeLogout();
@@ -3460,7 +3533,7 @@ const KEY_GROUPS = [
   ["View", [["scroll_up", "scroll up half a page"], ["scroll_down", "scroll down half a page"], ["toggle_nicklist", "show or hide the nick list"],
             ["toggle_topic", "show or hide the topic bar"], ["toggle_tabs", "show or hide the tab list"], ["font_smaller", "smaller text"], ["font_bigger", "bigger text"], ["copy_input", "copy the line"], ["color_palette", "colors, bold, underline (also C-c)"], ["keys", "this list"]]],
   ["Session", [["lock", "lock the screen now (/lock)"], ["quit", "exit iSekur (asks first)"]]],
-  ["Typing", [["Enter", "send the line"], ["Tab", "complete nick or command"], ["Up Down", "earlier lines you typed"],
+  ["Typing", [["Enter", "send the line"], ["Tab", "complete nick, channel or command"], ["Up Down", "earlier lines you typed"],
               ["C-c", "colors, bold, underline (palette)"], ["C-b C-o", "bold, reset"], ["C-r C-i C-u", "reverse, italic, underline"], ["Esc", "cancel a password prompt"]], true]];
 const MAC = /Mac|iP(hone|ad)/.test(navigator.platform), escH = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
 // [keys]: one key ("M-Right") or two in a row ("C-b>d"); a '>' that is the key itself comes after a '-', or ends it
@@ -3586,13 +3659,14 @@ function logQuery(q) {
   }
   return r;
 }
-const logMatch = (l, Q, ev) => (ev || l.s || !/^(join|part|quit|nick)$/.test(l.k)) && (!Q.nick || ircLower(l.n || "") === Q.nick) &&
+const logMatch = (l, Q, ev) => (ev || foldKind(l) < 0 || foldKind(l) > 4) && (!Q.nick || ircLower(l.n || "") === Q.nick) &&
   Q.words.every(w => ircLower((l.n || "") + " " + noMirc(l.x)).includes(w));
 function logRead(f, at) { lgWant = at; send({t: "logread", buf: active, net: f.net, name: f.name, day: f.day, cur: f.cur ? "1" : "0"}); }
 function logFind() {
   const q = $("#logq").value.trim();
   if (!q) { lgHits = null; renderLogLines(); return; }
-  if (!lgSel || lgSel.lvl === 2) { renderLogLines(); return; }  // a day: the filter is the search
+  if (!lgSel) { renderLogLines(); return; }
+  if (lgSel.lvl === 2) lgSel = {lvl: 1, net: lgSel.net, name: lgSel.name}, renderLogs();  // a day is filtered as you type: Enter searches all of its channel's
   lgHits = {loading: true, q, scope: lgSel};
   send({t: "logfind", buf: active, net: lgSel.net, name: lgSel.lvl === 1 ? lgSel.name : "", q, ev: $("#logev").checked ? "1" : "0"});
   renderLogLines();
@@ -3652,7 +3726,7 @@ const lgIs = (r, s) => s && r.lvl === s.lvl && r.net === s.net && (r.lvl === 0 |
 function renderLogs() {
   const T = $("#logtree");
   T.textContent = "";
-  $("#loghint").textContent = lgNote ? lgNote.text : "A day opens it · type to filter it · Enter searches every day of the channel or network picked · a found line opens in its day · [ ] older, newer day · c calendar";
+  $("#loghint").textContent = lgNote ? lgNote.text : "A day opens it · type to filter it · Enter searches every day of its channel, or of the network picked · a found line opens in its day · [ ] older, newer day · c calendar";
   $("#loghint").classList.toggle("err", !!(lgNote && lgNote.err));
   $("#logrmall").disabled = !lgs || !lgs.files.length;
   $("#logtot").textContent = lgs && lgs.files.length ? lgSize(lgs.files.reduce((a, f) => a + f.size, 0)) + " on disk · " + lgs.files.length + (lgs.files.length === 1 ? " file" : " files") : "";
@@ -3726,6 +3800,7 @@ function renderLogLines() {
   H.textContent = ""; L.textContent = "";
   for (const k of ["inline", "tsright", "tshover"]) L.classList.toggle(k, $("#msgs").classList.contains(k));
   renderLogCal();
+  L.style.setProperty("--tsn", Math.max(8, ...(lgHits ? (lgHits.hits || []).map(h => h.l) : lgDay ? lgDay.lines.slice(0, 1) : []).map(l => (l.tf || "").length)));  // log_rotate = off: the date too
   const line = (name, l, i, day) => {
     const d = lineEl({type: "channel", name, nickmap: null}, l);
     markWords(d.querySelector(".tx"), Q.words);
@@ -3769,7 +3844,7 @@ function renderLogLines() {
     const fr = document.createDocumentFragment();
     lgDay.lines.forEach((l, k) => { if (logMatch(l, Q, ev)) fr.append(line(f.name, l, lgDay.base + k, filtered ? f : null)); });
     L.append(fr);
-    if (!shown) L.append(el("div", "info", "No line of this day matches. Enter searches every day of the channel or network picked in the tree."));
+    if (!shown) L.append(el("div", "info", "No line of this day matches. Enter in the find box searches every day of " + f.name + "; pick its network in the tree to search all its channels."));
     const w = lgWant; lgWant = null;
     if (w === "end") L.scrollTop = L.scrollHeight;
     else if (typeof w === "number") {
@@ -3799,7 +3874,7 @@ function logStep(d) {  // 1: the day before, -1: after
 function openLogCal() {
   if (lgCal) { lgCal = null; renderLogCal(); return; }
   const t = lgDay && !lgHits ? lgDay.f : lgSel && lgSel.lvl > 0 ? lgSel : null;
-  if (!t) { $("#loghint").textContent = "Pick a channel or query in the tree first: the calendar shows its days."; return; }
+  if (!t) { $("#loghint").textContent = "Pick a channel or query in the tree first: the calendar shows its days."; $("#loghint").classList.add("err"); return; }
   const days = lgDays(t.net, t.name), d = t.day || (days[0] || {}).day || new Date().toISOString().slice(0, 10);
   lgCal = {net: t.net, name: t.name, y: +d.slice(0, 4), m: +d.slice(5, 7), at: t.day || ""};
   renderLogCal();
@@ -3839,6 +3914,7 @@ function renderLogCal() {
   C.append(mh, g, ft);
 }
 $("#logcalb").onclick = openLogCal;
+dlogs.addEventListener("cancel", e => { if (e.target === dlogs && lgCal) e.preventDefault(), openLogCal(); });  // Esc: the calendar first, as in the terminal
 $("#logev").onchange = () => lgHits ? logFind() : renderLogLines();
 $("#logq").oninput = () => { if (lgHits && !lgHits.loading && !$("#logq").value.trim()) lgHits = null; clearTimeout(lgTimer); lgTimer = setTimeout(() => lgDay && !lgHits && renderLogLines(), 150); };
 document.addEventListener("keydown", e => {  // the document's: a clicked calendar day is gone, and the focus with it
@@ -5046,6 +5122,8 @@ line.addEventListener("keydown", e => {
         if (!pfx) return;
         list = b.nicks.map(n => n[1]).concat(b.type === "query" ? [b.name] : []).filter(n => ircLower(n).startsWith(pfx))
           .sort((x, y) => ((rankOf(rk, x) - rankOf(rk, y)) || 0) || ircLower(x).localeCompare(ircLower(y))).map(n => n + (start === 0 ? csuffix() + " " : " "));
+        if (/^[#&]/.test(pfx) && /^([^\/]|\/\/|\/me )/i.test(v))  // "see #li", in a message or in /me's text: the network's channels, this tab's first (like the terminal)
+          list.push(...[b, ...order.map(id => bufs.get(id)).filter(x => x !== b)].filter(x => x && x.net === b.net && x.type === "channel" && ircLower(x.name).startsWith(pfx)).map(x => x.name + " "));
       }
       if (!list.length) return;
       comp = {list, i: -1, start, ends: list.map(w => takenTo(start, w)), v};
@@ -5121,7 +5199,7 @@ function askExit(msg, restart) {
     .then(v => { if (v !== null) send({t: "input", buf: active, text: cmd + "-y " + msg}); });
 }
 let fontAsked = 0;  // when Alt+[ / Alt+] was last pressed here: the new size shows in the status line
-function action(a) {
+function action(a, d = 1) {  // d -1: next_active looks backward
   const n = order.indexOf(active), sz = order.length, at = i => order[((i % sz) + sz) % sz];
   if (a === "quit") askExit("");  // like the terminal's: asks first
   else if (a === "color_palette") { line.focus(); palOpen(true); }
@@ -5146,7 +5224,7 @@ function action(a) {
   else if (/^tab_\d+$/.test(a)) { const t = +a.slice(4) - 1; if (t >= 0 && t < sz) select(order[t]); }
   else if (a === "next_active") {  // the most active of the others, the nearest first
     let best = null;
-    for (let i = 1; i < sz; i++) { const b = bufs.get(at(n + i)); if (b && b.act > (best ? bufs.get(best).act : 0)) best = at(n + i); }
+    for (let i = 1; i < sz; i++) { const b = bufs.get(at(n + d * i)); if (b && b.act > (best ? bufs.get(best).act : 0)) best = at(n + d * i); }
     if (best !== null) select(best);
   } else if (a === "next_server" || a === "prev_server") {  // the top level: server tabs and the ones of no network (cmd)
     const d = a === "next_server" ? 1 : -1;
@@ -5213,6 +5291,8 @@ $("#msgs").addEventListener("scroll", () => {
   if (moreShown === atBottom()) renderStatus();
   moreLines();
 });
+$("#down").onmousedown = e => e.preventDefault();  // the line keeps the focus, a phone its keyboard
+$("#down").onclick = () => { $("#msgs").scrollTop = $("#msgs").scrollHeight; };
 // a resize (the nick list shown or hidden, the window, /split's divider) rewraps the lines: a pane that was
 // at the bottom stays there, no -- MORE -- for a line pushed off by the rewrap
 // at the bottom (pin_), so is a font that loads late (mirc's Fixedsys) and makes the lines taller
@@ -5406,7 +5486,7 @@ const PX_BELL = '<svg class="px" viewBox="0 0 16 16" width="16" height="16" aria
 function bell() { $("#bell").innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0' + (canNotify() ? "" : "M2 2l20 20") + '"/></svg>' + (canNotify() ? PX_BELL : PX_BELLOFF); $("#bell").title = canNotify() ? "Notifications on" : "Notifications off"; }
 function alertFor(b, id, l) {
   // status windows only hold copies (window 1, a plugin's own tab) or server chatter: the original already alerted
-  const personal = b.type !== "status" && !b.home && (l.h || (b.type === "query" && !l.s && (l.k === "msg" || l.k === "action")));
+  const personal = b.type !== "status" && !b.home && !l.sn && (l.h || (b.type === "query" && !l.s && (l.k === "msg" || l.k === "action")));
   if (!personal || (!document.hidden && document.hasFocus() && id === active)) return;
   document.title = "(" + ++missed + ") iSekur Webchat";
   if (!canNotify()) return;
@@ -5547,7 +5627,7 @@ const MENU_ICONS = [
   [/^Unmute/, P("M11 5L6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14")],
   [/autojoin$/, STAR],
   [/^Reconnect/, P("M23 4v6h-6M1 20v-6h6M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15")],
-  [/^(Connect|Disconnect)$/, POWER],
+  [/^(Connect|Disconnect|Stop reconnecting)$/, POWER],
   [/its channels$/, P("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01")],
   [/at startup$/, P("M13 2L3 14h9l-1 8 10-12h-9z")],
   [/^Rename/, P("M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z")],
@@ -5608,11 +5688,45 @@ for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, (
 document.addEventListener("click", e => { if (Date.now() < lpUntil) e.preventDefault(), e.stopImmediatePropagation(); }, true);
 document.addEventListener("contextmenu", e => { clearTimeout(lpT); if (e.isTrusted && lpOpen) e.preventDefault(), e.stopImmediatePropagation(); }, true);  // the browser's own after ours: one menu
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
+// a phone: a quick swipe sideways over the chat goes to the next / previous tab, over the header to the next / previous one with activity,
+// and over an open list it puts the list away. Not from the screen's edges (the system's "back"), on a player, or with text selected
+let swipe = null;
+function swipeOn() { document.documentElement.classList.toggle("swipes", theme.swipe !== 0 && !(vv && vv.scale > 1.01)); }  // /set mobile_gestures; zoomed in, a finger moves the page
+if (vv) vv.addEventListener("resize", swipeOn);
+document.addEventListener("pointerdown", e => {  // capture: before the press that closes a list
+  swipe = null;  // a second finger ends it too
+  if (e.pointerType !== "touch" || !e.isPrimary || !narrow.matches || locked || $("#ctx") || !document.documentElement.classList.contains("swipes")) return;
+  if (e.clientX < 24 || e.clientX > innerWidth - 24 || e.target.closest("audio, video, input") || !getSelection().isCollapsed) return;
+  const list = $("#side.open") || $("#nicks.open"), on = e.target.closest("#msgs, #topic, #side, #foot, #nicks");
+  if (!on || (list && /^(msgs|topic)$/.test(on.id))) return;
+  swipe = {on: on.id, list, x: e.clientX, y: e.clientY, at: e.timeStamp};
+}, true);
+document.addEventListener("pointercancel", () => { swipe = null; }, true);  // the browser scrolls with it
+document.addEventListener("pointerup", e => {
+  const s = swipe; swipe = null;
+  if (!s || lpOpen || e.timeStamp - s.at > 600) return;
+  const dx = e.clientX - s.x, d = dx < 0 ? 1 : -1, was = active, bar = s.on === "topic";
+  if (Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(e.clientY - s.y)) return;
+  if (s.list) { if ((s.list.id === "side") === (d > 0)) s.list.classList.remove("open"); return; }  // the way it came in
+  action(bar ? "next_active" : d > 0 ? "next_tab" : "prev_tab", d);
+  const b = bufs.get(active);
+  if (active !== was) tabPop($("#topic .cn").textContent, b.type === "status" ? "" : b.srv, d);
+  else if (bar) tabPop("No other tab has activity");
+}, true);
+// where a swipe took you: the chat comes in from that side, and the tab's name and network show for a second
+function tabPop(name, net, d) {
+  const p = $("#tabpop");
+  p.firstChild.textContent = name; p.lastChild.textContent = net || "";
+  for (const a of p.getAnimations()) a.cancel();  // swipe after swipe: it starts again
+  p.animate([{opacity: 0}, {opacity: 1, offset: .1}, {opacity: 1, offset: .65}, {opacity: 0}], 1100);
+  if (d && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+    $("#msgs").animate([{transform: `translateX(${d * 40}%)`, opacity: 0}, {transform: "none", opacity: 1}], {duration: 220, easing: "ease-out"});
+}
 // iOS takes a tap as "just the hover" and sends no click when anything visible on the page changes in the moment after it (a line
 // arriving, the status line or a list redrawn, the page still loading): the tab highlights and doesn't open, ☰ needs more taps, and a
 // slower press works. Pointer events aren't held back like that, so a tap on the navigation controls that got no click within 400ms
 // (WebKit decides within 350ms) is made one; a real click that comes late for the same spot is dropped, so nothing toggles twice
-const TAPS = "#menu, #nickbtn, #side .tab, #foot button, #nicks .u, #nicks .hd, .l.fsum";  // .l.fsum: eventshidemgr's row, which is where lines are arriving
+const TAPS = "#menu, #nickbtn, #down, #side .tab, #foot button, #nicks .u, #nicks .hd, .l.fsum";  // .l.fsum: eventshidemgr's row, which is where lines are arriving
 let tapT = 0, tapD = null, tapS = null;
 document.addEventListener("pointerdown", e => {
   clearTimeout(tapT);

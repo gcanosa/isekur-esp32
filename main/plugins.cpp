@@ -49,7 +49,7 @@ static std::string join(const std::vector<std::string>& v, const char* sep) {
 }
 static std::string short_(const std::string& t) { return t.size() > 120 ? t.substr(0, 117) + "..." : t; }
 
-// ---- autosort: each network's tabs together, its console first, the rest A to Z; networks keep their order, a tab you /moved stays ----
+// ---- autosort: each network's tabs together, its console first, then *snotices, the rest A to Z; networks keep their order, a tab you /moved stays ----
 void Core::sort_tabs() {
     auto& bs = bufs;
     std::map<const Server*, size_t> first;
@@ -63,7 +63,7 @@ void Core::sort_tabs() {
         for (e = s; e < ord.size() && grp(ord[e]) == grp(ord[s]); e++) {}
         std::vector<size_t> free;
         for (size_t k = s; k < e; k++) if (!bs[ord[k]]->placed) free.push_back(ord[k]);
-        auto key = [&](size_t i) { return std::make_pair(!(bs[i]->srv && bs[i].get() == bs[i]->srv->status), irc_lower(bs[i]->name)); };
+        auto key = [&](size_t i) { return std::make_pair(bs[i]->srv && bs[i].get() == bs[i]->srv->status ? 0 : bs[i]->name == "*snotices" ? 1 : 2, irc_lower(bs[i]->name)); };  // *snotices right after its network's tab
         std::stable_sort(free.begin(), free.end(), [&](size_t x, size_t y) { return key(x) < key(y); });
         for (size_t k = s, f = 0; k < e; k++) if (!bs[ord[k]]->placed) ord[k] = free[f++];
     }

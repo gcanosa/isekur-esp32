@@ -27,10 +27,13 @@ struct Theme {
     std::vector<RGB> nicks;
     std::map<std::string, std::string> layout, formats;  // formats: status and prompt
     RGB self_nick = -1;  // own_nick_color: your nick in a color none of the palette has (tools/pack.py works it out, as iSekur does); -1 none
+    Style star;         // the *snotices, *channels and *raw tabs at rest (star_style)
     Style get(const std::string& k, const char* other = "default") const;
     std::string lay(const std::string& k, const std::string& def) const;
 };
 Style note_style(const Theme& t);  // the INFO badge: [colors] note, else made from hilight
+Style star_style(const Theme& t);
+RGB readable(RGB c, RGB bg);       // c, or if it doesn't read on bg (4.5:1), c toward black or white until it does
 struct Msg {
     std::map<std::string, std::string> tags;
     std::string prefix, nick, cmd;
@@ -91,7 +94,7 @@ struct Line {
     LK kind;
     std::string nick, text;
     bool self = false, hilight = false, e2e = false;
-    char badge_kind = 0;  // 'i' an INFO badge before the text, as iSekur's notices, 'n' /names' grid, 'm' a MOTD, 'w' a whois (one line of several rows, see whois_text), 'h' /help (the same, see help.cpp), 't' 'l' the /list table's header and rows
+    char badge_kind = 0;  // 'i' an INFO badge before the text, as iSekur's notices, 's' a server's notice to its opers (snote_parse), 'n' /names' grid, 'm' a MOTD, 'w' a whois (one line of several rows, see whois_text), 'h' /help (the same, see help.cpp), 't' 'l' the /list table's header and rows
     long long id = 0;
     std::string msgid = {};  // IRCv3, what /reply, /react and REDACT point at
     long long typed_at = 0, fx_at = 0;  // typing_effect: when it started typing itself out (ms); e2e_effect: when it started (de)crypting
@@ -99,6 +102,15 @@ struct Line {
     const LineMore& more() const { static const LineMore none; return extra ? *extra : none; }
     LineMore& edit() { if (!extra || extra.use_count() > 1) extra = std::make_shared<LineMore>(more()); return *extra; }  // a copied line's stays its own
 };
+// a line of *snotices (badge_kind 's') told apart, see snotice.cpp
+struct Snote {
+    std::string label, nick, host;  // CONNECT, OPER...; who it is about (none: ""), and where they are from
+    char cls = 0;                   // its color: c connect, q exit, k bans, kills and refusals, o opers, l links, s spam, v the rest
+    bool alert = false;             // to act on: a highlight
+    std::vector<std::pair<char, std::string>> parts;  // the text: 'n' the nick, 'd' dim (hosts, addresses), 'r' a reason, 't' plain
+};
+Snote snote_parse(const Line& l);
+Style snote_style(const Theme& t, const Snote& n);  // the color of its label
 constexpr size_t WHOIS_LABEL = 11;  // a whois row's label column (whois_text)
 std::string whois_text(const std::map<std::string, std::string>& w);
 // a theme's [formats] whois: that block in the theme's own rows, colored with mIRC codes. "\v" in one: where the rows it wraps onto start
@@ -311,6 +323,7 @@ std::string pbkdf2_sha256(const std::string& pass, const std::string& salt, uint
 struct LogFile { std::string net, name, day, path; long long size = 0; };
 struct LogHit { std::string name, day; size_t at; Line line; };  // a search hit: the chat and day it is in, its row there
 std::vector<Line> log_read(const std::string& path, bool* cut);
+bool log_event(const Line& l);  // a line the logs hide with the events
 struct Pl;
 // the theme pickers' list: the catalog's state (0 loading, 1 here, 2 unreachable), its themes not installed here, the installed
 // ones that came from it (they can go), those with a newer version there, and each entry's author, description...
@@ -586,7 +599,7 @@ struct Core {
     void about(Buffer* from);  // the *about tab, as iSekur's
     std::string ask_infos() const;  // the Settings window's list  // scans, then wifi_seen; show: prints it in b
     long long typing_until = 0;  // typing_effect: a line is still typing itself out (the console draws more often)
-    bool next_hilight = false;   // print(): the hilight_window copy of a line
+    int next_hilight = 0;        // print(): 1 a highlight (the hilight_window copy of a line), -1 not one, and no bell
     // check_updates (update.cpp): once a day <update.url>.version, a newer one is said once
     std::string update_ver;      // the newer release, "" none
     long long update_at = 0;
@@ -608,6 +621,10 @@ struct Core {
     Buffer* by_id(int id);
     void close(Buffer* b);
     void select(Buffer* b);
+    std::string net_label(const Server* s) const;  // a network's name in the tabs: the one you gave it, else what it calls itself
+    Buffer* on_screen(Server* s) const { return active->srv == s && active->name != "*channels" ? active : s->status; }  // the tab on screen if it's this network's and takes lines (not the /list table), else its server tab
+    Buffer* typed_tab(Server* s);  // where a command was typed in the last 30 s, for its answer; null: nowhere
+    Buffer* snotices(Server* s);   // the server's notices to its opers
     void print(Buffer* b, LK k, const std::string& text, const std::string& nick = "", bool self = false);
     void did(const std::string& text);  // a command's "it's done": the first tab and the status bar, not the chat
     std::string flash;  // that word, until flash_until
@@ -658,7 +675,9 @@ private:
 struct Key { const char *sec, *key, *def, *choices; bool secret; const char* group; const char* help = ""; };
 std::string key_show(const Key& k, const std::string& v);  // a setting's value as shown: a secret, or a password in perform, as ********
 extern const std::vector<Key> KEYS;  // every setting; sec "server": each [server.<name>]
-std::string net_label(const Server* s);
+inline bool star_tab(const Buffer* b) { return b->srv && b->type == BT::QUERY && (b->name == "*channels" || b->name == "*snotices" || b->name == "*raw"); }
+std::string snote_host(const Buffer* b, const std::string& nick);  // where its newest notice says that nick is from
+bool snote_nick(const Buffer* b, const std::string& w);            // w is a nick one of the tab's notices is about
 std::string ctcp_version();  // as iSekur's: client, version, where it runs, a tagline and a link (CTCP VERSION and /sv)
 std::string key_label(const std::string& spec);  // "M-Right" -> "Alt+→"
 std::string key_problem(const std::string& spec);  // why a key can't be bound, or ""
@@ -698,6 +717,7 @@ private:
     size_t comp_at = 0, comp_start = 0;
     void key(uint32_t cp);
     void sequence(const std::string& s);
+    std::string word_at(int x, int y) const;
     void enter_key();
     void complete();
     struct Sugg { std::string word, sep, val; bool last = false, info = false; std::vector<std::pair<size_t, size_t>> at = {}; bool bad = false; };  // last: no space after it; info: to read, not to pick; at: the marked fields of sep

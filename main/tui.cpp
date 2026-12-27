@@ -18,10 +18,10 @@ static std::string clean(const std::string& s) {  // one line without control ch
 static Style over(Style a, const Style& under) { if (a.fg < 0) a.fg = under.fg; if (a.bg < 0) a.bg = under.bg; return a; }
 
 // alternate screen, bracketed paste; and all of it undone
-// a tab's name as iSekur shows it: the home tab is CMD, a network's tab is the network's own name
-static std::string buf_label(const Buffer* b) {
+// a tab's name as iSekur shows it: the home tab is CMD, a network's tab the name you gave it or its own
+static std::string buf_label(const Core& c, const Buffer* b) {
     if (b->type == BT::STATUS && !b->srv) return "CMD";
-    return b->type == BT::STATUS && b->srv && !b->srv->network.empty() ? b->srv->network : b->name;
+    return b->type == BT::STATUS ? c.net_label(b->srv) : b->name;
 }
 std::string Tui::enter() { return "\x1b[?1049h\x1b[?2004h\x1b[2J"; }
 std::string Tui::leave() { return "\x1b[0m\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0 q\x1b[?25h\x1b[?1049l"; }
@@ -77,7 +77,7 @@ static double contrast(RGB a, RGB b) {
     return x > y ? x / y : y / x;
 }
 // c, or if it doesn't read on bg (4.5:1), c toward black or white until it does (the webchat's readOn)
-static RGB readable(RGB c, RGB bg) {
+RGB readable(RGB c, RGB bg) {
     if (c < 0 || bg < 0 || contrast(c, bg) >= 4.5) return c;
     RGB to = contrast(0x000000, bg) > contrast(0xffffff, bg) ? 0x000000 : 0xffffff, out = c;
     for (double k = 0.05; contrast(out, bg) < 4.5 && k <= 1.0; k += 0.05) {
@@ -290,6 +290,12 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
             else nick = MARK[(int)l.kind];
             if (l.kind == LK::ACTION) text = l.nick + " " + text;
         }
+        Snote sn;
+        const bool snote = l.badge_kind == 's', sn_fmt = snote && c.on("general", "snotice_format");  // *snotices: in colors, or all in the text's
+        if (snote) {  // its kind in the nick column
+            sn = snote_parse(l), nick = sn.label, st = ns = def;
+            if (sn_fmt) ns = over(snote_style(T, sn), def), ns.attr |= A_BOLD;
+        }
         size_t fx0 = 0;  // e2e_effect: where the text starts (after the lock)
         if (l.e2e) text = "\xf0\x9f\x94\x92 " + text, fx0 = 3;  // the lock is 2 columns, then a space
         bool typing = l.typed_at && now - l.typed_at < 2100;  // typing_effect: the part typed so far, and the cursor
@@ -299,12 +305,15 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         // the text as cells, then cut into rows at spaces
         std::vector<Cell> cells;
         cells.reserve(text.size() + 8);
-        mirc_walk(text, st, [&](uint32_t cp, const Style& a) {
-            int cw = cp_width(cp);
-            if ((cp >= 0x7f && cp <= 0x9f) || !cw) return;
-            cells.push_back({cp, a});
-            if (cw == 2) cells.push_back({0, a});
-        });
+        if (snote)
+            for (auto& [role, s] : sn.parts) {
+                Style ps = st, dim = over(T.get("timestamp"), def);
+                if (sn_fmt && role == 'n') ps.fg = self_fg >= 0 && irc_lower(s) == irc_lower(b->srv->nick) ? self_fg : nick_rgb(T, s), ps.attr |= A_BOLD;
+                if (sn_fmt && role == 'd') ps.fg = dim.fg, ps.attr |= dim.attr & A_DIM;
+                if (sn_fmt && role == 'r') ps.attr |= A_ITALIC;
+                ::cells(cells, s, ps);
+            }
+        else ::cells(cells, text, st);
         if (l.badge_kind == 'n') {  // /names: no marker; dim brackets, the rank mark and the nick as the nick list colors them
             nick.clear();
             for (size_t k = 0, at = 0; k < cells.size(); k++) {
@@ -464,7 +473,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
                 if (std::find(who[k].begin(), who[k].end(), e.nick) == who[k].end()) who[k].insert(who[k].begin(), e.nick);
             }
             std::string t;
-            for (int k = 0; k < 7; k++) {
+            for (int k : {1, 0, 2, 3, 4, 5, 6}) {  // who left before who joined: someone in both most likely came back
                 if (!cnt[k]) continue;
                 t += (t.empty() ? "⇄ " : ", ") + std::to_string(cnt[k]) + " " + WORD[k][cnt[k] > 1];
                 if (ef & 2) {
@@ -675,7 +684,9 @@ std::string Tui::render() {
     }
     static const char* ACT[] = {"tabbar", "tab_data", "tab_msg", "tab_hilight"};
     auto tab_look = [&](Buffer* t, std::string& un) {  // its style; un: the unread count, or +N for a folded network
-        Style st = over(T.get(t == b ? "tab_active" : t->activity ? ACT[t->activity] : !t->srv ? "tab_home" : t->type == BT::STATUS ? "tab_server" : "tabbar"), tab);
+        const bool star = t != b && t->activity < 2 && star_tab(t);  // its own color, bold with something new
+        Style st = over(star ? T.star : T.get(t == b ? "tab_active" : t->activity ? ACT[t->activity] : !t->srv ? "tab_home" : t->type == BT::STATUS ? "tab_server" : "tabbar"), tab);
+        if (star && t->activity) st.attr |= A_BOLD;
         un = t->unread ? " " + std::to_string(t->unread) : "";
         if (t->collapsed && t->srv) {  // folded: +N, lit as its busiest hidden tab
             int n = 0, act = 0;
@@ -694,7 +705,7 @@ std::string Tui::render() {
             Buffer* t = c.bufs[i].get();
             std::string un;
             tab_look(t, un);
-            lab.push_back(" " + std::to_string(i + 1) + ":" + buf_label(t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : "") + un + " ");
+            lab.push_back(" " + std::to_string(i + 1) + ":" + buf_label(c, t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : "") + un + " ");
             wid.push_back(cols(lab.back()));
         }
         int nt = (int)lab.size();
@@ -766,7 +777,7 @@ std::string Tui::render() {
             }
             Style ns = st;
             if (t->type == BT::STATUS && t->srv) ns.attr |= A_BOLD;
-            put(x2, y, ex, buf_label(t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : ""), ns);
+            put(x2, y, ex, buf_label(c, t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : ""), ns);
             put(ex, y, tx + side, un, st);
         }
     }
@@ -833,12 +844,12 @@ std::string Tui::render() {
     while (c.bufs[ai].get() != b) ai++;
     // the $words of a theme's [formats] status and prompt (the webchat's barVars in web/index.html)
     auto bar_vars = [&]() {
-        std::string tab = buf_label(b);
+        std::string tab = buf_label(c, b);
         return std::map<std::string, std::string>{{"time", now}, {"win", std::to_string(ai + 1)}, {"tab", tab},
             {"chan", b->type == BT::CHANNEL ? tab : ""}, {"query", b->type == BT::QUERY ? tab : ""},
             {"modes", b->modes.empty() ? "" : "+" + b->modes}, {"nick", s ? s->nick : ""},
             {"users", b->type == BT::CHANNEL && !b->nicks.empty() ? std::to_string(b->nicks.size()) : ""},
-            {"umodes", s && !s->umodes.empty() ? "+" + s->umodes : ""}, {"net", s ? net_label(s) : ""}};
+            {"umodes", s && !s->umodes.empty() ? "+" + s->umodes : ""}, {"net", s ? c.net_label(s) : ""}};
     };
     if (auto f = T.formats.find("status"); f != T.formats.end()) {  // the theme's own start of the bar
         Style val = sh;
@@ -852,7 +863,7 @@ std::string Tui::render() {
     } else {
         seg(now, sh);
         if (s) seg(s->nick + (s->umodes.empty() ? "" : "(+" + s->umodes + ")"), sh);
-        seg(std::to_string(ai + 1) + ":" + (s && b->type != BT::STATUS ? net_label(s) + "/" : "") + buf_label(b) + (b->modes.empty() ? "" : "(+" + b->modes + ")"), sh);
+        seg(std::to_string(ai + 1) + ":" + (s && b->type != BT::STATUS ? c.net_label(s) + "/" : "") + buf_label(c, b) + (b->modes.empty() ? "" : "(+" + b->modes + ")"), sh);
     }
     bool lag_item = false;
     for (auto& it : split(c.opt("general", "statusbar"), ' ')) lag_item |= it == "lag";
@@ -865,7 +876,7 @@ std::string Tui::render() {
     }
     {
         std::string away;  // [away: net, net]: every network you're away on
-        for (auto& x : c.servers) if (x->away && x->state == SS::CONNECTED) away += (away.empty() ? "" : ", ") + net_label(x.get());
+        for (auto& x : c.servers) if (x->away && x->state == SS::CONNECTED) away += (away.empty() ? "" : ", ") + c.net_label(x.get());
         if (!away.empty()) sx = put(sx, h - 2, w, "[away: ", stat), sx = put(sx, h - 2, w, away, sh), sx = put(sx, h - 2, w, "] ", stat);
     }
     if (!c.update_ver.empty()) { Style us = sh; us.attr |= A_BOLD; seg("\u2191v" + c.update_ver, us); }
@@ -910,7 +921,7 @@ std::string Tui::render() {
         put(0, h - 1, w, "Send " + std::to_string(pasted.size()) + " lines to " + (b->srv ? b->name : "the console") + "? y sends them, any other key goes back to edit", over(T.get("input_prompt"), in));
         return pre + "\x1b[?25l" + flush(full);
     }
-    std::string prompt = "[" + buf_label(b) + "] ";
+    std::string prompt = "[" + buf_label(c, b) + "] ";
     if (auto f = T.formats.find("prompt"); f != T.formats.end()) {  // the theme's own, with a space after it; empty: none
         prompt.clear();
         for (auto& run : bar_format(f->second, bar_vars())) prompt += run.first;
@@ -1062,6 +1073,19 @@ void Tui::step(int d) {  // the tab before or after, past a /fold'ed network's
 }
 void Tui::scroll(int d) { move -= d * page; }  // chat() knows how many rows the lines take
 
+// Ctrl+Left / Ctrl+Right, as in a shell: the start of the word at or before the cursor, or the end of the one at or after it. Words
+// are letters and digits (anything not ASCII counts as one)
+static size_t word_edge(const std::string& s, size_t at, bool right) {
+    auto in = [&](size_t i) { unsigned char ch = s[i]; return ch >= 128 || isalnum(ch); };
+    if (right) {
+        while (at < s.size() && !in(at)) at++;
+        while (at < s.size() && in(at)) at++;
+    } else {
+        while (at > 0 && !in(at - 1)) at--;
+        while (at > 0 && in(at - 1)) at--;
+    }
+    return at;
+}
 static std::string spec_of(const std::string& s);
 void Tui::sequence(const std::string& s) {
     if (!pasted.empty() && s.rfind("[<", 0) != 0) return key(0);  // any key but y: back to edit
@@ -1117,7 +1141,9 @@ void Tui::sequence(const std::string& s) {
         if (!hist_at) ret = line;
         hist_at = to, line = to ? recalled(hist[hist.size() - to]) : ret, cur = line.size();
     } else if ((s == "[C" || s == "OC" || s == "[D" || s == "OD") && line.empty() && c.active->name == "*guide" && !c.active->srv) c.exec(c.active, s.back() == 'C' ? "/guide next" : "/guide prev");
-    else if (s == "[C" || s == "OC") right();
+    else if (std::string sp = spec_of(s); sp == "C-Left" || sp == "C-Right") {
+        if (c.ask_buf != c.active || c.ask_web) cur = word_edge(line, cur, sp == "C-Right");  // not in a password asked for: its words don't show
+    } else if (s == "[C" || s == "OC") right();
     else if (s == "[D" || s == "OD") left();
     else if (s == "[H" || s == "OH" || s == "[1~" || s == "[7~") cur = 0;
     else if (s == "[F" || s == "OF" || s == "[4~" || s == "[8~") cur = line.size();
@@ -1507,7 +1533,10 @@ void Tui::complete() {
             for (auto& [k, e] : c.active->nicks) if (!c.active->srv || e.nick != c.active->srv->nick) ns.push_back(e.nick);
             std::sort(ns.begin(), ns.end(), [&](auto& x, auto& y) { return key(x) < key(y); });
             for (auto& n : ns) add(n, st ? " " : sfx);
-            for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv) add(b->name, " ");
+            if (line[0] != '/' || line.rfind("//", 0) == 0 || line.rfind("/me ", 0) == 0) {  // in a message, not in a command that takes other channels: this one first
+                if (c.active->type == BT::CHANNEL) add(c.active->name, " ");
+                for (auto& b : c.bufs) if (b->type == BT::CHANNEL && b->srv == c.active->srv && b.get() != c.active) add(b->name, " ");
+            }
         }
         if (comp.empty()) return;
         comp_at = 0, comp_start = st;
@@ -2355,19 +2384,21 @@ void Tui::logs_load() {  // what the right side shows: the day's text, or the se
         auto hits = c.log_find(n.net, n.name, lq, levents, &more);
         for (auto& h : hits) ltext.push_back(h.name + " " + h.day + " " + Core::log_show(h.line));
         lnote = std::to_string(hits.size()) + (more ? "+" : "") + (hits.size() == 1 ? " hit" : " hits") + " in " + n.net + (n.name.empty() ? "" : " " + n.name);
+        if (hits.empty()) ltext = {n.name.empty() ? "Nothing found" : "Nothing found. Every day of " + n.name + " was searched: for the whole network, pick it in the tree, then / and Enter"};
         ltop = 0;
         return;
     }
     if (n.lvl == 2) {
         bool cut = false;
         for (auto& l : log_read(lfiles[n.file].path, &cut)) {
-            if (!levents && l.kind >= LK::JOIN && l.kind <= LK::MODE) continue;
+            if (!levents && log_event(l)) continue;
             ltext.push_back(Core::log_show(l));
         }
+        if (ltext.empty()) ltext = {"Nothing but joins, parts and the like on this day: e shows them"};
         if (cut) lnote = "only the last 256 KB of the day";
         ltop = 1 << 30;  // the end: clamped when drawn
     } else {
-        ltext = {n.lvl == 0 ? std::to_string(n.n) + " files in " + n.net : std::to_string(n.n) + " days of " + n.name, "", "Enter unfolds it, / searches it, Esc closes."};
+        ltext = {n.lvl == 0 ? std::to_string(n.n) + " files in " + n.net : std::to_string(n.n) + " days of " + n.name, "", "Enter unfolds it, / searches every day of it, Esc closes."};
         ltop = 0;
     }
 }
@@ -2382,7 +2413,13 @@ void Tui::draw_logs(int& cx, int& cy) {
     hs.attr |= A_BOLD, keyst.attr |= A_BOLD;
     g.assign((size_t)w * h, {' ', def});
     if (w < 50 || h < 14) { put(0, 0, w, "terminal too small for /logs", def); return; }
-    int bw = std::min(w - 2, 170), x0 = (w - bw) / 2, x1 = x0 + bw, tw = std::min(30, bw / 3), xd = x0 + 1 + tw, rows = h - 6, by = 3, sep2 = h - 3;
+    int bw = std::min(w - 2, 170), x0 = (w - bw) / 2, x1 = x0 + bw, tw = std::min(30, std::max(18, bw / 3)), xd = x0 + 1 + tw, by = 3;  // 18: a whole date
+    std::vector<std::string> hints;  // the keys, on as many rows as they need
+    for (auto& k : split(lfocus == 2 ? "type the words, nick:alice only theirs|Enter: search every day|Esc: back" : "\xe2\x86\x91\xe2\x86\x93 move|Enter: open|Tab: text|/: find|e: events|c: calendar|d: delete (D: all)|q: close", '|')) {
+        if (hints.empty() || ucols(hints.back() + " \xc2\xb7 " + k) > bw - 4) hints.push_back(k);
+        else hints.back() += " \xc2\xb7 " + k;
+    }
+    int sep2 = h - 2 - (int)hints.size(), rows = sep2 - by;
     lgeo[0] = x0, lgeo[1] = tw, lgeo[2] = by, lgeo[3] = rows, lgeo[4] = xd + 1, lgeo[5] = 1;
     for (int y = 0; y < h; y++) fill(x0, y, x1, bs), put(x0, y, x1, "\xe2\x94\x82", ls), put(x1 - 1, y, x1, "\xe2\x94\x82", ls);
     std::string bar;
@@ -2392,7 +2429,7 @@ void Tui::draw_logs(int& cx, int& cy) {
     for (int y = by; y < sep2; y++) put(xd, y, xd + 1, "\xe2\x94\x82", ls);
     put(xd, 2, xd + 1, "\xe2\x94\xac", ls), put(xd, sep2, xd + 1, "\xe2\x94\xb4", ls);
     put(x0 + 2, 0, x1 - 1, " Logs ", hs);
-    int fx = put(x0 + 2, 1, x1 - 2, "Find ", hs), fw = std::min(44, bw - 50);
+    int fx = put(x0 + 2, 1, x1 - 2, "Find ", hs), fw = std::min(44, bw - 38);  // 38: what's around it
     fill(fx, 1, fx + fw, fs);
     if (lq.empty() && lfocus != 2) put(fx + 1, 1, fx + fw, "/ to type: words, nick:alice", dim);
     else put(fx + 1, 1, fx + fw - 1, lq, fs);
@@ -2424,8 +2461,9 @@ void Tui::draw_logs(int& cx, int& cy) {
         if (n.lvl == 0) label = std::string(lopen.count(n.net) ? "\xe2\x96\xbe " : "\xe2\x96\xb8 ") + n.net, right = std::to_string(n.n);
         else if (n.lvl == 1) label = std::string(lopen.count(n.net + "\t" + n.name) ? "  \xe2\x96\xbe " : "  \xe2\x96\xb8 ") + n.name, right = std::to_string(n.n) + (n.n == 1 ? " day" : " days");
         else label = "      " + n.day, right = lfiles[n.file].size < 1024 ? std::to_string(lfiles[n.file].size) + " B" : std::to_string(lfiles[n.file].size / 1024) + " KB";
+        if (n.lvl == 2 && x0 + 2 + ucols(label) + 1 > xd - 1 - ucols(right)) right.clear();  // narrow: the whole date, not the size
         int rx = std::max(x0 + 2, xd - 1 - ucols(right));
-        put(x0 + 2, y, rx - 1, label, st);
+        put(x0 + 2, y, right.empty() ? xd : rx - 1, label, st);
         put(rx, y, xd, right, d);
     }
     // the text, wrapped to its width; the end of it first
@@ -2438,7 +2476,11 @@ void Tui::draw_logs(int& cx, int& cy) {
             for (size_t i = 0; i < line.size();) {
                 size_t at = i;
                 int wd = cp_width(utf8_next(line, i));
-                if (cw + wd > vw && !cur.empty()) lwrap.push_back(cur), cur.clear(), cw = 0;
+                if (cw + wd > vw && !cur.empty()) {  // at a space, if there is one in the second half
+                    size_t sp = cur.rfind(' ');
+                    sp = sp == std::string::npos || sp < cur.size() / 2 ? cur.size() : sp + 1;
+                    lwrap.push_back(cur.substr(0, sp)), cur.erase(0, sp), cw = ucols(cur);
+                }
                 cur += line.substr(at, i - at), cw += wd;
             }
             lwrap.push_back(cur);
@@ -2481,8 +2523,7 @@ void Tui::draw_logs(int& cx, int& cy) {
         put(cx0 + 2, cy0 + ch - 2, cx0 + cw - 1, cnt, dim);
     }
     if (!lask.empty() || !lmsg.empty()) put(x0 + 2, h - 2, x1 - 2, lask.empty() ? lmsg : lask + "  y: yes \xc2\xb7 n: no", lask.empty() ? keyst : hs);
-    else
-    put(x0 + 2, h - 2, x1 - 2, lfocus == 2 ? "type the words \xc2\xb7 Enter: search \xc2\xb7 Esc: back" : "\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 Enter: open \xc2\xb7 Tab: text \xc2\xb7 /: find \xc2\xb7 e: events \xc2\xb7 c: calendar \xc2\xb7 d: delete (D: all) \xc2\xb7 q: close", dim);
+    else for (size_t i = 0; i < hints.size(); i++) put(x0 + 2, sep2 + 1 + (int)i, x1 - 2, hints[i], dim);
 }
 
 void Tui::logs_cal() {  // the calendar of the chat picked, at the day shown or its newest
@@ -2827,6 +2868,21 @@ void Tui::open_settings(bool servers) {
     if (servers && !c.servers.empty()) scat = "server." + c.servers[0]->name;
 }
 
+std::string Tui::word_at(int x, int y) const {  // the word on screen there, without what goes around one
+    if (x < 0 || y < 0 || x >= w || y >= h || shown.size() < (size_t)(y + 1) * w) return "";
+    auto ch = [&](int xx) { return shown[(size_t)y * w + xx].ch; };
+    auto in = [&](int xx) { return xx >= 0 && xx < w && ch(xx) && ch(xx) != ' '; };
+    if (!in(x)) return "";
+    int a = x, z = x;
+    while (in(a - 1)) a--;
+    while (in(z + 1)) z++;
+    std::string o;
+    for (int xx = a; xx <= z; xx++) utf8_put(o, ch(xx));
+    while (!o.empty() && strchr(",.;:!?)'\"", o.back())) o.pop_back();
+    while (!o.empty() && strchr("('\"", o.front())) o.erase(0, 1);
+    return o;
+}
+
 void Tui::ctx_open(int x, int y) {
     int px = x - 1, py = y - 1;
     cm = Ctx();
@@ -2834,6 +2890,7 @@ void Tui::ctx_open(int x, int y) {
         size_t i = py - nl_y0 - 1;
         if (i < nl_names.size() && !nl_names[i].empty() && !(py == h - 3 && nl_names.size() > i + 1)) cm.buf = c.active, cm.head = nl_names[i], cm.items = c.nick_menu(c.active, nl_names[i]);
     } else if (Buffer* t = tab_at(x, y)) cm.buf = t, cm.head = t->type == BT::STATUS && t->srv ? t->srv->name : t->name, cm.items = c.tab_menu(t);
+    else if (std::string w = word_at(px, py); snote_nick(c.active, w)) cm.buf = c.active, cm.head = w, cm.items = c.nick_menu(c.active, w);  // a nick in *snotices: its menu, with Kill and G-line
     if (cm.items.empty()) return;
     cm.head = clean(cm.head), cm.x = px, cm.y = py, dlg = 6;
     while (cm.sel < (int)cm.items.size() && cm.items[cm.sel].first.empty()) cm.sel++;

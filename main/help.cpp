@@ -45,7 +45,7 @@ static const std::vector<HelpInfo> HELP = {
     {"invite", "Channels", "Invites a nick to this channel, or the one given.", "/invite bob\n/invite bob #team"},
     {"list", "Channels", "Asks the network for its channels and shows them in a *channels tab of their own: busiest first, with users and topic. "
                          "A mask asks for fewer; sort name or users orders them (twice: the other way); filter keeps the rows with that text. "
-                         "Text typed in *channels filters it; /join takes you to one.",
+                         "Text typed in *channels filters it; /join takes you to one (if the server refuses, its answer is in the server tab).",
      "/list\n/list *linux*\n/list sort name\n/list filter rust"},
     {"autojoin", "Channels", "The channels joined at every connect, kept in the settings. snap keeps the channels you are in now; add and del change the list. auto on|off says whether this network's list follows your tabs (/set autojoin_sync on does the same for every network).",
      "/autojoin\n/autojoin add #isekur\n/autojoin del #old\n/autojoin snap\n/autojoin auto off"},
@@ -97,11 +97,11 @@ static const std::vector<HelpInfo> HELP = {
     {"hilight", "People", "Words that light a line up as your nick does, on this network.", "/hilight add release\n/hilight del release\n/hilight"},
     // ---- Networks
     {"server", "Networks", "Adds a network and connects. -tls uses TLS (port 6697 then), -noverify accepts a self-signed certificate, -name names it, "
-                           "-nick is your nick there, -noconnect only adds it. del removes one; rename gives it another name. Its settings are server.<name>.*.",
+                           "-nick is your nick there, -noconnect only adds it. del removes one; rename gives it another name, which the tabs show (a network added without -name shows its own). Its settings are server.<name>.*.",
      "/server irc.libera.chat 6697 -tls -name libera\n/server 192.168.1.10 6667 -name home -noconnect\n/server rename libera lib\n/server del lib"},
     {"servers", "Networks", "Your networks: connected or not, your nick, lag, and how many channels.", "/servers"},
     {"connect", "Networks", "Connects a network (this tab's, or the one named).", "/connect\n/connect libera"},
-    {"disconnect", "Networks", "Disconnects a network; it stays in the settings.", "/disconnect libera"},
+    {"disconnect", "Networks", "Disconnects a network; it stays in the settings. One that is down and keeps trying stops trying (Stop reconnecting in the menu of a right click on its tab).", "/disconnect libera"},
     {"reconnect", "Networks", "Disconnects and connects again.", "/reconnect"},
     {"quit", "Networks", "Disconnects from every network, with a message.", "/quit back soon"},
     {"autoconnect", "Networks", "Whether this network connects when the board starts.", "/autoconnect off"},
@@ -121,7 +121,11 @@ static const std::vector<HelpInfo> HELP = {
     {"verify", "Networks", "Sends the code the server emailed after /register (IRCv3 VERIFY).", "/verify mynick 4f2a9c"},
     {"umode", "People", "Sends MODE yournick modes from any tab; alone it shows your user modes. server.<name>.umodes sets them at every connect.", "/umode +x\n/umode -w+i\n/umode"},
     // ---- IRC operators
-    {"oper", "IRC operator", "Logs you in as an IRC operator. Without the password it's asked for, hidden and kept out of the input history.", "/oper admin\n/oper admin s3cret"},
+    {"oper", "IRC operator", "Logs you in as an IRC operator. Without the password it's asked for, hidden and kept out of the input history. "
+                             "While you are +o or +s, notices from the server (whatever their wording) and WALLOPS go to a *snotices tab, the network's first, "
+                             "each with its kind (CONNECT, EXIT, KILL, BAN, OPER, LINK, SPAM...) in front, the ones to act on highlighted. "
+                             "The answer to a command you typed shows where you typed it, if the server has labeled-response. "
+                             "Right click a nick there for Whois, Kill and G-line, or the tab to turn its colors, bold and italics off. The nick menu gets Kill and G-line everywhere.", "/oper admin\n/oper admin s3cret"},
     {"kill", "IRC operator", "The user sees \"Killed (yournick (reason))\" and may reconnect; /gline keeps them out.", "/kill troll flooding #help"},
     {"gline", "IRC operator", "/kline (this server) and /zline (an IP, before it registers) take the same; /shun, /ungline, /unkline, /unzline go as typed. "
                               "Durations: 0 (for good), 3600, 30m, 1d, 1w. Alone it lists them.", "/gline *@1.2.3.4 1d spam bots\n/kline *@bad.isp 0 abuse\n/ungline *@1.2.3.4"},
@@ -201,7 +205,7 @@ static const std::vector<HelpInfo> HELP = {
                        "ssh-copy-id user@board from your computer adds yours (the password once); keys lists them.", "/login admin a-long-password\n/login keys\n/login keys del 1"},
     {"log", "Board", "Logs channels and private chats to the SD card, only while one is in (never the board's own flash).", "/log on\n/log off"},
     {"upload", "Board", "Sends a file from the SD card (a path from the card's top, or /sdcard/...) to the file host the dropzone plugin uses (/plugin enable dropzone), in this chat; the link comes back as the plugin says. 5 MB at most. The webchat: /upload opens the file picker, or drop a file on the page.", "/upload photos/cat.jpg"},
-    {"logs", "Board", "A window to browse and search the SD card's logs: networks, chats and days at the left, the day (or what a search found) at the right. / finds words, nick:alice only theirs, e hides or shows joins and parts. The webchat has its own.", "/logs"},
+    {"logs", "Board", "A window to browse and search the SD card's logs: networks, chats and days at the left, the day (or what a search found) at the right. / finds words, nick:alice only theirs; Enter searches every day of the channel or network picked in the tree. e hides or shows joins, parts, quits, nick, host and mode changes. The webchat has its own.", "/logs"},
     {"backup", "Board", "Settings, networks, passwords and the board's certificate in one file locked with the passphrase: to the SD card's backups folder, "
                         "and https://<board>/backup.isebak until the board restarts. The same format as iSekur's.", "/backup a passphrase I won't forget"},
     {"restore", "Board", "Puts a backup back and restarts: the file sent to https://<board>/restore.isebak, else the SD card's newest (or the one named). "
@@ -532,7 +536,8 @@ static const std::vector<std::vector<const char*>> PAGES = {
     {"The webchat",
      "Open https://<the board's address> in a browser and log in with the same user",
      "and password as SSH. It is iSekur's own webchat: tabs, nicklist, themes,",
-     "notifications, and it works on a phone too (add it to the home screen).",
+     "notifications, and it works on a phone too (add it to the home screen):",
+     "swipe the chat for the next tab, the top bar for one with something new.",
      "",
      "The certificate is the board's own, so the browser warns once: accept it.",
      "    /web off               switches it off      web.port moves it",

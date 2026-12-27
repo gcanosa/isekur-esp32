@@ -167,7 +167,7 @@ void Core::keep_grab(Server* s) {
 void Core::keep_offer(Server* s) {
     if (s->keep.empty() || !s->keep_up || s->keep_offered || !son(s, "keep_nick") || (s->account.empty() && opt("server." + s->name, "nickserv_pass").empty())) return;
     s->keep_offered = true;
-    info_note(active->srv == s ? active : s->status,
+    info_note(on_screen(s),
               s->keep + " is still in use, maybe by your old connection. /ghost asks NickServ to disconnect it; otherwise you get " + s->keep + " back once it's free");
 }
 void Core::keep_stop(Server* s) {
@@ -922,7 +922,7 @@ void Core::list_table(Server* s) {
     // the tab keeps general.scrollback lines: the rows that fit, with the header and the footer
     size_t room = (size_t)std::clamp(atoi(opt("general", "scrollback").c_str()), 50, 1000) - 3;
     const size_t shown = std::min(V.size(), room), rw = std::to_string(std::max<size_t>(shown, 1)).size() + 1;
-    out("\x02" "Channels on " + (s->network.empty() ? s->name : s->network) + "\x02  \x03" "14" + std::to_string(V.size()) +
+    out("\x02" "Channels on " + net_label(s) + "\x02  \x03" "14" + std::to_string(V.size()) +
         (V.size() == 1 ? " channel, " : " channels, ") + std::to_string(total) + " users" +
         (f.empty() ? std::string() : " matching \x0f\x02" + s->list_filter + "\x0f\x03" "14 (of " + std::to_string(L.size()) + ")") +
         (s->list_seen > L.size() ? "\x03" "14, the busiest " + std::to_string(L.size()) + " of " + std::to_string(s->list_seen) + " kept" : std::string()));

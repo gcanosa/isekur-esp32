@@ -168,7 +168,7 @@ static bool parse_line(const std::string& s, Line& l) {  // one row of log_fmt b
         l.text = r.substr(4);
         auto has = [&](const char* x) { return l.text.find(x) != std::string::npos; };  // the event's kind, from its words
         l.kind = has(" has joined ") || l.text.rfind("You have joined", 0) == 0 ? LK::JOIN : has(" has left ") || has(" was kicked by ") ? LK::PART : has(" has quit") ? LK::QUIT
-               : has(" is now known as ") ? LK::NICK : l.text.rfind("mode/", 0) == 0 ? LK::MODE : has(" changed the topic to") || l.text.rfind("Topic: ", 0) == 0 ? LK::TOPIC : LK::INFO;
+               : has(" is now known as ") ? LK::NICK : l.text.rfind("mode/", 0) == 0 ? LK::MODE : has(" changed the topic to") || l.text.rfind("Topic: ", 0) == 0 ? LK::TOPIC : has(" changed host to ") || has(" changed real name to ") ? LK::HOST : LK::INFO;
         if (l.kind >= LK::JOIN && l.kind <= LK::NICK) l.nick = l.text.substr(0, l.text.find(' '));
     } else if (r[0] == '<' && (e = r.find("> ")) != std::string::npos) l.kind = LK::MSG, l.nick = r.substr(1, e - 1), l.text = r.substr(e + 2);
     else if (r.rfind("* ", 0) == 0 && (e = r.find(' ', 2)) != std::string::npos) l.kind = LK::ACTION, l.nick = r.substr(2, e - 2), l.text = r.substr(e + 1);
@@ -176,6 +176,7 @@ static bool parse_line(const std::string& s, Line& l) {  // one row of log_fmt b
     else return false;
     return true;
 }
+bool log_event(const Line& l) { int k = fold_kind(l); return k >= 0 && k < 5; }  // joins, parts, quits, nicks, hosts and modes: hidden with the events. Not a kick
 std::vector<Line> log_read(const std::string& path, bool* cut) {  // its last 256 KB
     std::vector<Line> out;
     FILE* f = fopen(path.c_str(), "r");
@@ -217,7 +218,7 @@ std::vector<LogHit> Core::log_find(const std::string& net, const std::string& na
         auto v = log_read(files[fi].path, nullptr);
         for (size_t i = 0; i < v.size(); i++) {
             Line& l = v[i];
-            if (!events && l.kind >= LK::JOIN && l.kind <= LK::MODE) continue;
+            if (!events && log_event(l)) continue;
             if (!nick.empty() && irc_lower(l.nick) != nick) continue;
             std::string hay = irc_lower(l.nick + " " + mirc_strip(l.text));
             if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return hay.find(w) != std::string::npos; })) continue;
