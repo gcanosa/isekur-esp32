@@ -664,7 +664,7 @@ private:
     void mode(Server* s, Buffer* b, const Msg& m);
     void message(Server* s, const Msg& m);
     void command(Buffer* b, const std::string& cmd, std::string args);
-    void command_run(Buffer* b, const CmdInfo& info, const std::string& given, std::string args);
+    void command_run(Buffer* b, const CmdInfo& info, std::string args);
     void set(Buffer* b, std::string args);
     void server_cmd(Buffer* b, std::string args);
     Server* add_server(const std::string& name);

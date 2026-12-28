@@ -1555,10 +1555,10 @@ void Core::command(Buffer* b, const std::string& given, std::string args) {
     std::string cmd = ci->name;
     if (plug_command(b, cmd, args)) return;
     if (cmd == "server") return server_cmd(b, args);  // it runs /servers
-    command_run(b, *ci, given, args);
+    command_run(b, *ci, args);
 }
 // the built-in ones. Its frame is 4.6 KB of the caller's stack, so what runs other commands (aliases, /server) is done above, before it
-__attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info, const std::string& given, std::string args) {
+__attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info, std::string args) {
     const CmdInfo* ci = &info;
     const std::string cmd = ci->name;
     Server* s = b->srv;
