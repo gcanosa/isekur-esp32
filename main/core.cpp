@@ -31,6 +31,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"mode", "[target] modes", "Show or change modes", ""},
     {"invite", "nick [#channel]", "Invite someone", ""},
     {"whois", "nick", "Who someone is", "w"},
+    {"whowas", "nick [count]", "Who had this nick", ""},
     {"e2e", "nick password | #channel password | off [nick|#channel]", "Encrypted chat with other iSekur users", ""},
     {"backup", "passphrase", "Settings, networks and passwords in one locked file (SD card, or https://<board>/backup.isebak)", ""},
     {"keys", "[set|add|default action [key]]", "Every key, and change them", ""},
@@ -97,6 +98,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"alias", "[name [/command && /command]] | del name", "Your own commands ($1..$9, $1-, $*, $nick, $channel, $server)", ""},
     {"grep", "[-all] text", "Search the lines in this tab (-all: every tab)", ""},
     {"win", "N", "Go to tab N", ""},
+    {"markall", "", "Mark every tab read", ""},
     {"move", "N", "Move this tab to place N", ""},
     {"rawlog", "", "Every line to and from the server in a tab", ""},
     {"halfop", "nick ...", "Give halfop", ""},
@@ -114,6 +116,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"topicrotate", "minutes topic | topic ... | off", "Change the topic on a timer", ""},
     {"chanstats", "", "Users, ops, voices, modes and topic", ""},
     {"about", "", "About iSekur", ""},
+    {"bug", "", "How to report a bug", ""},
     {"reply", "[nick] text", "Answer the last message here (or that nick's)", ""},
     {"react", "emoji [nick]", "React to the last message here (or that nick's)", ""},
     {"redact", "[reason]", "Delete your last message here", ""},
@@ -124,7 +127,7 @@ const std::vector<CmdInfo> COMMANDS = {
     {"oper", "user [password]", "Log in as an IRC operator (no password: asked for, hidden)", ""},
     {"umode", "[modes]", "Show or change your own user modes", ""},
     {"tabstats", "[-yes]", "Count your tabs; -yes says it here", ""},
-    {"fold", "", "Hide or show this network's channels in the tab list", ""},
+    {"fold", "", "Hide or show a network's channels, or the console's tabs, in the tab list", ""},
     {"typing", "[on|off]", "Other people's messages type themselves out", ""},
     {"kill", "nick reason", "Disconnect a user from the network (IRC operators)", ""},
     {"gline", "mask [duration] reason", "Ban a user@host from the whole network", "kline zline"},
@@ -160,10 +163,12 @@ const std::vector<Key> KEYS = {
     {"general", "web_tree_lines", "off", ONOFF, false, "Webchat", "faint lines join the webchat's channels to their network"},
     {"general", "web_tree_autohide", "off", ONOFF, false, "Webchat", "the webchat's tab list hides, and slides out at the left edge"},
     {"general", "web_tree_width", "248", nullptr, false, "Webchat", "the webchat's tab list width in px, 120 to 600"},
+    {"general", "web_tab_icons", "on", ONOFF, false, "Webchat", "an icon for each tab of the webchat's list: networks, channels, private chats, iSekur's own tabs; off: the #, [console] and a dot for a network"},
     {"general", "web_unread_badge", "on", ONOFF, false, "Webchat", "off: no count of unread messages beside the webchat's tabs"},
     {"general", "web_compact", "off", ONOFF, false, "Webchat", "on: the webchat's lines and lists closer together, the time and nick on every line"},
     {"general", "mobile_gestures", "on", ONOFF, false, "Webchat", "the webchat on a phone: swipe sideways over the chat for the next or previous tab, over the top bar for one with activity, over an open list to close it; off: none of these"},
     {"general", "web_nick_grouping", "on", ONOFF, false, "Webchat", "the webchat shows the nick once over someone's messages in a row; off: the time and nick on every line"},
+    {"general", "tab_numbers", "on", ONOFF, false, "Console", "off: no numbers in the tab list, the console's and the webchat's (Alt+1..9 and /win still go by them, the console's status bar shows them)"},
     {"general", "nicklist_side", "right", "right left", false, "Console", "the console's user list: at the right of the chat, or the left"},
     {"general", "hilight_window", "on", ONOFF, false, "Chat", "a copy of every line that lights up, in the first tab (what did I miss)"},
     {"general", "activity", "all", "all messages highlights", false, "Chat", "which lines mark a tab: all (joins, parts, modes too), messages (and notices) or highlights (your nick, hilight words, private messages); the lines still show, a kick of you always marks"},
@@ -207,6 +212,7 @@ const std::vector<Key> KEYS = {
     {"bnc", "enabled", "off", ONOFF, false, "Bouncer", "on: IRC clients (HexChat, irssi, a phone app) connect to the board, TLS on bnc.port, as PASS user/network:password"},
     {"bnc", "port", "6697", nullptr, false, "Bouncer", "the bouncer's port (TLS only)"},
     {"bnc", "replay", "50", nullptr, false, "Bouncer", "lines of each chat a client gets when it connects, 0 to 500"},
+    {"bnc", "ignore", "on", ONOFF, false, "Bouncer", "people you /ignore are ignored for the clients too; off: they get their messages"},
     {"bnc", "motd", "", nullptr, false, "Bouncer", "the message of the day a client gets as it logs in; | starts a new line"},
     {"web", "enabled", "on", ONOFF, false, "Webchat"},
     {"web", "port", "443", nullptr, false, "Webchat", "the webchat's port (https); it moves at once"},
@@ -314,6 +320,8 @@ const std::vector<Key> KEYS = {
     {"server", "tls_cert", "off", "on off", false, "Login", "show the board's client certificate (CertFP, SASL EXTERNAL); /certfp"},
     {"server", "bouncer_of", "", nullptr, false, "Connection", "soju: the network this one came from"},
     {"server", "bouncer_netid", "", nullptr, false, "Connection", "soju: its network id"},
+    {"server", "bouncer_passive", "off", ONOFF, false, "On connect", "on: this connection doesn't count as you being there, so the bouncer (pounce, iSekur's) still marks you away when your other clients are gone; reconnect to apply"},
+    {"server", "bouncer_ignores", "off", ONOFF, false, "On connect", "soju, on: /ignore nick is kept by the bouncer, for all your clients there; masks, types and times stay here; reconnect to apply"},
     {"server", "notify", "", nullptr, false, "Chat", "nicks to tell you about (/notify)"},
     {"server", "ignore", "", nullptr, false, "Chat", "masks ignored here (/ignore)"},
     {"server", "mute", "", nullptr, false, "Chat", "muted tabs (/mute)"},
@@ -430,6 +438,7 @@ std::vector<std::string> Core::about_lines(bool web, std::vector<int>* typed) {
                           k + "Source     \x0f" "https://github.com/gcanosa/isekur-esp32",
                           k + "Download   \x0f" "https://github.com/gcanosa/isekur-esp32/releases/latest",
                           update_ver.empty() ? std::string("\x01") : k + "Update     \x0f\x02iSekur " + update_ver + " is out\x02  /update now",
+                          k + "Bugs       \x0f" "/bug says how to report one",
                           k + "License    \x0f" "GPL-3.0-or-later: use it, change it, share it",
                           std::string(""),
                           k + "Sponsored  \x0f\x02" "irc.sekurnet.org\x02  the network iSekur calls home",
@@ -570,7 +579,31 @@ void Core::close(Buffer* b) {
     ver++;
     if (cast) cast("{\"t\":\"close\",\"buf\":" + std::to_string(id) + "}"), cast(web_order());
 }
+int Core::tab_num(const Buffer* b) const {
+    int n = 0;
+    for (auto& p : bufs) {
+        n += p->srv != nullptr;
+        if (p.get() == b) return b->srv ? n : b == home ? 0 : -1;
+    }
+    return -1;
+}
+Buffer* Core::by_num(const std::string& s) const {
+    if (s.empty() || s.size() > 6 || s.find_first_not_of("0123456789") != std::string::npos) return nullptr;
+    int n = atoi(s.c_str());
+    if (!n) return home;
+    for (auto& p : bufs) if (p->srv && !--n) return p.get();
+    return nullptr;
+}
+void Core::go_console() {
+    if (active != home) return select(home);
+    if (Buffer* b = by_id(console_from)) select(b);
+}
+void Core::mark_all_read() {
+    for (auto& b : bufs) if (b->activity || b->unread) b->activity = b->unread = 0, mark_read(b.get()), changed(b.get());
+    ver++;
+}
 void Core::select(Buffer* b) {
+    if (b == home && active != b) console_from = active->id;
     if (split_buf == b && active != b) split_buf = active;  // the other pane's tab picked: the panes swap
     active = b, b->activity = b->unread = 0;
     changed(b), mark_read(b);
@@ -582,6 +615,8 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
     l.e2e = next_e2e, next_e2e = false;
     if (!next_whisper.empty()) l.edit().whisper.swap(next_whisper);
     l.badge_kind = next_badge, next_badge = 0;
+    std::string from;
+    from.swap(next_from);
     bool talk = k == LK::MSG || k == LK::ACTION || k == LK::NOTICE, star = star_tab(b), snote = l.badge_kind == 's', still = star || next_hilight < 0;  // still: no bell
     if (snote) l.hilight = snote_parse(l).alert;  // it colors the tab, no more
     else if (talk && !self && b->srv && !b->srv->nick.empty()) {  // our nick, as a word of its own
@@ -629,7 +664,7 @@ void Core::print(Buffer* b, LK k, const std::string& text, const std::string& ni
         const Line& o = b->lines.back();
         time_t keep = line_ts;
         line_ts = o.ts, next_hilight = 1;
-        print(home, k, "\x02[" + b->srv->name + "/" + b->name + "]\x02 " + o.text, o.nick, false);
+        print(home, k, "\x02[" + b->srv->name + "/" + (from.empty() ? b->name : from) + "]\x02 " + o.text, o.nick, false);
         line_ts = keep;
     }
 }
@@ -719,7 +754,7 @@ void Core::connected(Server* s) {
     s->prefix_modes = "ov", s->prefix_chars = "@+", s->chantypes = "#&", s->chanmodes = "b,k,l,imnpst";
     s->join_hold = 0, s->utf8only = false;
     s->cap_wait = 0, s->cap_vals.clear(), s->statusmsg.clear(), s->monitor = s->whox = s->listing = false, s->tagdeny.clear(), s->botflag.clear(), s->hist_max = 0;
-    s->multi.clear(), s->splits.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear(), s->whois.clear(), s->who.clear(), s->avatars.clear(), s->av_sent.clear(), s->av_ask.clear(), s->av_sync.clear();  // what the last connection was waiting for
+    s->multi.clear(), s->splits.clear(), s->labels.clear(), s->batch_labels.clear(), s->echo_wait.clear(), s->who_auto.clear(), s->whois.clear(), s->who.clear(), s->avatars.clear(), s->av_sent.clear(), s->av_ask.clear(), s->av_sync.clear(), s->blocked.clear(), s->blocks = false;  // what the last connection was waiting for
     if (on(sec, "cap")) send(s, "CAP LS 302");
     if (!pass.empty()) send(s, "PASS :" + pass);
     send(s, "NICK " + s->nick);
@@ -794,9 +829,13 @@ static const std::set<std::string> WANT_CAPS = {"sasl", "server-time", "multi-pr
                                                 "draft/chathistory", "chathistory", "draft/message-redaction", "draft/read-marker", "soju.im/bouncer-networks", "setname",
                                                 "draft/pre-away", "draft/account-registration", "account-notify", "extended-join", "chghost", "userhost-in-names", "invite-notify",
                                                 "account-tag", "cap-notify", "standard-replies", "draft/channel-rename", "labeled-response", "draft/event-playback", "event-playback", "draft/multiline",
-                                                "extended-monitor", "znc.in/playback", "znc.in/server-time-iso", "znc.in/batch", "no-implicit-names", "draft/no-implicit-names", "draft/metadata-2"};
-static bool cap_wanted(Core& c, Server* s, const std::string& w) {  // no-implicit-names only with the network's no_implicit_names on: the nick list then needs NAMES; metadata: pictures, only with avatars on
-    return WANT_CAPS.count(w) && (w != "draft/metadata-2" || c.son(s, "avatars")) && (w.find("no-implicit-names") == std::string::npos || c.on("server." + s->name, "no_implicit_names"));
+                                                "extended-monitor", "znc.in/playback", "znc.in/server-time-iso", "znc.in/batch", "no-implicit-names", "draft/no-implicit-names", "draft/metadata-2", "causal.agency/passive"};
+static bool cap_wanted(Core& c, Server* s, const std::string& w) {  // some only when a setting says so
+    const std::string sec = "server." + s->name;
+    if (w == "draft/metadata-2") return s->soju() ? c.on(sec, "bouncer_ignores") : c.son(s, "avatars");  // pictures; on soju, its blocked nicks
+    if (w == "causal.agency/passive") return c.on(sec, "bouncer_passive");  // pounce, iSekur's bouncer
+    if (w.find("no-implicit-names") != std::string::npos) return c.on(sec, "no_implicit_names");  // the nick list then needs NAMES
+    return WANT_CAPS.count(w) > 0;
 }
 static void cap_end(Core& c, Server* s) {  // soju: a connection for one of its networks says which before registering
     if (s->state == SS::CONNECTED) return;    // a late login (/auth) ends with nothing to end
@@ -830,6 +869,7 @@ void Core::line(Server* s, const Msg& m) {
     plug_line(s, m);
     if (avatar_line(s, m)) return;
     if (c.size() == 3 && isdigit((unsigned char)c[0])) { numeric(s, m); return; }
+    if (c == "TAGMSG" && ignore_drops(s, m)) return;  // typing and reactions of someone ignored
     if (v3_line(s, m)) return;
     // /ignore -j: their joins, parts, quits and nick changes aren't shown (the nick list still follows)
     bool hidej = (c == "JOIN" || c == "PART" || c == "QUIT" || c == "NICK") && !me && ignore_types(s, m.prefix).find('j') != std::string::npos;
@@ -883,7 +923,7 @@ void Core::line(Server* s, const Msg& m) {
                 if (w.empty()) continue;
                 if (w[0] == '-') { s->caps.erase(w.substr(1)); if (w == "-draft/metadata-2") avatar_switch(s); continue; }  // on again before this came
                 s->caps.insert(w), sasl_acked |= w == "sasl";
-                if (w == "draft/metadata-2" && s->state == SS::CONNECTED) avatar_start(s), avatar_switch(s);  // or off again
+                if (w == "draft/metadata-2" && s->state == SS::CONNECTED) blocks_start(s), avatar_start(s), avatar_switch(s);  // or off again
             }
             if (s->cap_wait && --s->cap_wait) return;  // the answers to the other lines first
             if (s->state == SS::CONNECTED && !sasl_acked) return;  // cap-notify's late ones: nothing to start again
@@ -904,7 +944,7 @@ void Core::line(Server* s, const Msg& m) {
         } else if (m.p(1) == "DEL")
             for (auto& w : split(m.last(), ' ')) {
                 s->caps.erase(w), s->caps_ls.erase(w);
-                if (w == "draft/metadata-2") avatars_drop(s);
+                if (w == "draft/metadata-2") avatars_drop(s), s->blocked.clear(), s->blocks = false;
             }
     } else if (c == "AUTHENTICATE") sasl_step(s, m.p(0));
     else if (c == "PRIVMSG" || c == "NOTICE") message(s, m);
@@ -1096,21 +1136,32 @@ void Core::mode(Server* s, Buffer* b, const Msg& m) {
     print(b, LK::MODE, "mode/" + b->name + " [" + all + "] by " + m.nick, m.nick, irc_lower(m.nick) == irc_lower(s->nick)), changed(b);
 }
 
-void Core::message(Server* s, const Msg& m) {
-    std::string to = m.p(0), text = m.p(1);
+static std::string said_to(const Server* s, std::string to) {  // @#channel (to its operators): the channel
     const std::string& ranks = s->statusmsg.empty() ? s->prefix_chars : s->statusmsg;
-    while (to.size() > 1 && ranks.find(to[0]) != std::string::npos && (ranks.find(to[1]) != std::string::npos || s->chantypes.find(to[1]) != std::string::npos)) to.erase(0, 1);  // @#channel: to its operators
+    while (to.size() > 1 && ranks.find(to[0]) != std::string::npos && (ranks.find(to[1]) != std::string::npos || s->chantypes.find(to[1]) != std::string::npos)) to.erase(0, 1);
+    return to;
+}
+bool Core::ignore_drops(Server* s, const Msg& m, bool* strip) {  // /ignore: by what it is, a CTCP too (an ignored user gets no replies)
+    bool note = m.cmd == "NOTICE", tags = m.cmd == "TAGMSG", inv = m.cmd == "INVITE";
+    if ((!note && !tags && !inv && m.cmd != "PRIVMSG") || irc_lower(m.nick) == irc_lower(s->nick)) return false;
+    std::string it = ignore_types(s, m.prefix), to = said_to(s, m.p(0));
+    if (it.empty()) return false;
+    const std::string& text = m.p(1);
+    bool ctcp = !tags && !inv && text.size() > 1 && text[0] == 1 && text.rfind("\1ACTION", 0) != 0, chan = !to.empty() && s->chantypes.find(to[0]) != std::string::npos;
+    char t = inv ? 'i' : ctcp ? (text.rfind("\1DCC ", 0) == 0 ? 'd' : 't') : note ? 'n' : chan ? 'c' : 'p';
+    if (it.find(t) != std::string::npos) return true;
+    if (strip) *strip = !ctcp && it.find('k') != std::string::npos;
+    return false;
+}
+
+void Core::message(Server* s, const Msg& m) {
+    bool strip = false;
+    if (ignore_drops(s, m, &strip)) return;
+    std::string to = said_to(s, m.p(0)), text = strip ? mirc_strip(m.p(1)) : m.p(1);
     std::string only = to == m.p(0) ? "" : "\x02[" + m.p(0) + "]\x02 ";  // the line says so, or it reads as said to everyone
     bool notice = m.cmd == "NOTICE", chan = !to.empty() && s->chantypes.find(to[0]) != std::string::npos;
     bool server = m.prefix.find('!') == std::string::npos && (m.prefix.find('.') != std::string::npos || m.prefix.empty());
     LK k = notice ? LK::NOTICE : LK::MSG;
-    if (irc_lower(m.nick) != irc_lower(s->nick))
-        if (std::string it = ignore_types(s, m.prefix); !it.empty()) {  // /ignore: by what it is, a CTCP too (an ignored user gets no replies)
-            bool ctcp = text.size() > 1 && text[0] == 1 && text.rfind("\1ACTION", 0) != 0;
-            char t = ctcp ? (text.rfind("\1DCC ", 0) == 0 ? 'd' : 't') : notice ? 'n' : chan ? 'c' : 'p';
-            if (it.find(t) != std::string::npos) return;
-            if (it.find('k') != std::string::npos && !ctcp) text = mirc_strip(text);
-        }
     bool locked = !notice && e2e_in(s, to, m.nick, chan, text);
     if (locked) bnc_relay(s, ":" + m.prefix + " " + m.cmd + " " + m.p(0) + " :" + text, m.tags.count("time") ? m.tags.at("time") : "");  // the bouncer's clients get it opened
     // our own, said from a bouncer's other client (znc.in/self-message): in the chat it went to, as ours
@@ -1158,11 +1209,11 @@ void Core::message(Server* s, const Msg& m) {
     }
     // a NOTICE from a server while you are +o/+s: the *snotices tab, not the server's. The source says it, not the text ("*** Notice --
     // ..." is only some ircds' wording): no address and a dot, which a nick can't have. Labeled, it answers a command you typed
-    // (/quote CLASS): that command's tab
+    // (/quote CLASS): that command's tab. Said to a channel, it is the channel's, as anyone else's notice there
     bool answer = notice && server && !chan && s->label_tab;
     bool snote = notice && server && !chan && !answer && !hist_into && m.prefix.find('@') == std::string::npos && !m.prefix.empty() &&
                  s->state == SS::CONNECTED && s->umodes.find_first_of("os") != std::string::npos;
-    Buffer* b = answer ? typed_tab(s) : snote ? snotices(s) : server ? s->status : find(s, with);
+    Buffer* b = answer ? typed_tab(s) : snote ? snotices(s) : server && !chan ? s->status : find(s, with);
     if (!b && !chan && !notice && !self && !hist_into && plug_hold(s, m.nick, text, k == LK::ACTION)) return;  // pmguard
     if (ctx) b = ctx;
     if (!b && !chan && !notice && bufs.size() < MAX_BUFS && irc_lower(with) != irc_lower(s->nick)) b = open(s, BT::QUERY, with);
@@ -1177,6 +1228,7 @@ void Core::message(Server* s, const Msg& m) {
     if (answer) next_hilight = -1;  // our nick in it is no mention
     if (snote || (server && notice && b->name == "*snotices")) next_badge = 's';  // or the answer to a command typed there
     if (ctx) next_whisper = with, next_hilight = !self && !notice && !b->muted;  // said to you: a mention
+    if (!chan && !ctx) next_from = m.nick.empty() ? s->name : m.nick;  // as a notice may be in any tab
     long long before = b->added;
     print(b, k, only + text, m.nick.empty() ? s->name : m.nick, self);
     if (b->added > before && !self && !star_tab(b)) plug_msg(s, b, m, text, k, chan, b->lines.back().hilight || (b->type == BT::QUERY && k != LK::NOTICE && !b->muted));
@@ -1217,12 +1269,14 @@ void Core::numeric(Server* s, const Msg& m) {
     for (size_t i = 1; i < m.params.size(); i++) rest += (i > 1 ? " " : "") + m.params[i];
     if (ban_reply(s, m)) return;
     if (keep_refused(s, m)) { s->keep_try = 0; return; }  // tick tries again
+    auto answer_tab = [&] { Buffer* t = typed_tab(s); return t ? t : on_screen(s); };
     switch (n) {
     case 901: s->account.clear(); break;  // logged out; then printed as usual
     case 1: {
         s->nick = m.p(0), s->state = SS::CONNECTED, s->up_at = now_ms(), s->tokens = 5;
         if (irc_lower(s->keep) == irc_lower(s->nick)) s->keep.clear();
         print(s->status, LK::INFO, m.last());
+        blocks_start(s);  // before the joins: once subscribed soju sends their messages too, so its list comes first
         if (auto p = opt(sec, "nickserv_pass"); !p.empty() && on(sec, "auto_identify")) send(s, "PRIVMSG NickServ :IDENTIFY " + p);
         if (auto u = opt(sec, "umodes"); !u.empty()) send(s, "MODE " + s->nick + " " + u);
         for (std::string p = opt(sec, "perform"); !p.empty();) {  // "/msg x login && /mode y"
@@ -1322,10 +1376,9 @@ void Core::numeric(Server* s, const Msg& m) {
         if (time_t t = (time_t)atoll(m.p(2).c_str()); t > 0) print(b && b->joined ? b : on_screen(s), LK::INFO, "Channel " + m.p(1) + " created " + fmt_time(t, "%Y-%m-%d %H:%M:%S"));
         return;
     case 333: {  // who set the topic and when (a nick, or nick!user@host)
-        std::string who = m.p(2), host;
-        if (size_t bang = who.find('!'); bang != std::string::npos) host = who.substr(bang + 1), who.erase(bang);
+        std::string who = m.p(2).substr(0, m.p(2).find('!'));
         time_t t = (time_t)atoll(m.p(3).c_str());
-        if (!who.empty()) print(b && b->joined ? b : on_screen(s), LK::INFO, "Topic set by " + who + (host.empty() ? "" : " (" + host + ")") + (t > 0 ? " on " + fmt_time(t, "%Y-%m-%d %H:%M:%S") : ""));
+        if (!who.empty()) print(b && b->joined ? b : answer_tab(), LK::INFO, "Topic set by " + who + (t > 0 ? " on " + fmt_time(t, "%Y-%m-%d %H:%M") : ""));
         return;
     }
     case 221:  // letters only: a stray byte after them would show in the status bar
@@ -1345,7 +1398,13 @@ void Core::numeric(Server* s, const Msg& m) {
         }
         break;  // 376: "End of /MOTD command.", as iSekur prints it
     case 331: if (b) { print(b, LK::TOPIC, "No topic is set"); return; } break;
-    case 332: if (b) { b->topic = m.p(2), print(b, LK::TOPIC, "Topic: " + b->topic), changed(b); return; } break;
+    case 332:
+        if (!b || !b->joined) print(answer_tab(), LK::TOPIC, "Topic of " + m.p(1) + ": " + m.p(2));  // asked about a channel you're not on
+        if (b) {
+            b->topic = m.p(2), changed(b);
+            if (b->joined) print(b, LK::TOPIC, "Topic: " + b->topic);
+        }
+        return;
     case 353:
         if ((b = find(s, m.p(2)))) {
             if (!b->naming) b->naming = true, b->nicks.clear();
@@ -1568,7 +1627,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
     auto chan = [&](const std::string& t) { return s && !t.empty() && s->chantypes.find(t[0]) != std::string::npos; };
 
     // ---- these need a live network
-    if (is({"join", "part", "msg", "notice", "nick", "topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice", "mode", "invite", "whois", "away", "back", "raw", "ghost"})) {
+    if (is({"join", "part", "msg", "notice", "nick", "topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice", "mode", "invite", "whois", "whowas", "away", "back", "raw", "ghost"})) {
         if (!s) return err("Go to a network's tab first");
         if (s->state != SS::CONNECTED) return err("Not connected to " + s->name);
     }
@@ -1632,6 +1691,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
     }
     else if (cmd == "raw") { if (args.empty()) usage(); else send(s, args); }
     else if (cmd == "whois") { std::string n = word(args); if (n.empty()) n = b->name; send(s, "WHOIS " + n + " " + n); }
+    else if (cmd == "whowas") { if (trim(args).empty()) usage(); else send(s, "WHOWAS " + trim(args)); }
     else if (is({"away", "back"})) s->auto_away = false, send(s, cmd == "back" || args.empty() ? "AWAY" : "AWAY :" + args);
     else if (is({"topic", "names", "kick", "ban", "unban", "op", "deop", "voice", "devoice"})) {
         std::string target = b->name;  // /topic #chan [text], /names #chan, /kick #chan nick: that channel, from any tab
@@ -1639,8 +1699,7 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
         if (target == b->name && b->type != BT::CHANNEL) return err("Only in a channel's tab");
         if (cmd == "topic") {
             if (args == "-delete") send(s, "TOPIC " + target + " :");  // as irssi and WeeChat: "TOPIC #c :" clears it
-            else if (args.empty() && target == b->name) print(b, LK::TOPIC, b->topic.empty() ? "No topic is set" : "Topic: " + b->topic);
-            else if (args.empty()) send(s, "TOPIC " + target);
+            else if (args.empty()) send(s, "TOPIC " + target);  // the server's 332 and 333 (or 331) answer: the topic, who set it and when, as on joining
             else send(s, "TOPIC " + target + " :" + args);
         } else if (cmd == "names") {
             if (target == b->name && s->names_off() && !b->names_got) b->names_got = b->names_show = true, send(s, "NAMES " + target);  // the list isn't here yet
@@ -1727,6 +1786,11 @@ __attribute__((noinline)) void Core::command_run(Buffer* b, const CmdInfo& info,
     else if (cmd == "clear") {
         b->lines.clear(), ver++;
         if (cast) cast(web_lines(b, "lines", 0, 0));
+    }
+    else if (cmd == "markall") mark_all_read(), did("Every tab is marked read");
+    else if (cmd == "bug") {  // only says where and what to paste: nothing is sent
+        print(b, LK::INFO, "\x02Report a bug:\x02 https://github.com/gcanosa/isekur-esp32/issues/new or ask in #iSekur on irc.sekurnet.org");
+        print(b, LK::INFO, "  Copy this into it: iSekur " ISEKUR_VERSION " \u00b7 ESP32-S3 (ESP-IDF)");
     }
     else if (cmd == "screensaver") {
         std::string k = word(args);
@@ -1992,7 +2056,7 @@ void Core::set(Buffer* b, std::string args) {
     if (k == "typing_effect") typing_quiet(on("general", "typing_effect"));
     if (k == "log_keep") log_prune();
     if ((sec == "update" && k == "url") || k == "check_updates") update_at = 0, update_ver.clear();
-    if (cast && (k.rfind("web_", 0) == 0 || k == "own_nick_color" || k == "complete_suffix" || k == "timestamp_hover" || k == "input_prompt" || k == "mobile_gestures" || k == "snotice_format")) cast(web_theme());
+    if (cast && (k.rfind("web_", 0) == 0 || k == "own_nick_color" || k == "complete_suffix" || k == "timestamp_hover" || k == "input_prompt" || k == "tab_numbers" || k == "mobile_gestures" || k == "snotice_format")) cast(web_theme());
     if (cast && (k == "theme" || k == "timestamp" || k == "timezone" || k == "scrollback" || k == "timestamp_align")) {
         cast(web_theme());
         if (k != "theme") for (auto& x : bufs) cast(web_lines(x.get(), "lines", 0, x->lines.size()));
@@ -2033,6 +2097,7 @@ void Core::tick() {
 // one reply into the block's fields (label -> value). What has no field of its own keeps the server's words, under Info
 static void whois_add(std::map<std::string, std::string>& w, const Msg& m, bool nonick) {
     const std::string& cmd = m.cmd;
+    const bool was = w.count("Last seen");  // a whowas: its 312 has the time in place of the server's description
     auto more = [&](const char* k, const std::string& v, const char* sep) { std::string& o = w[k]; o += (o.empty() || v.empty() ? "" : sep) + v; };
     auto tag = [&](const std::string& t) { if (w["Status"].find("✓ " + t) == std::string::npos) more("Status", "✓ " + t, "  "); };
     std::string txt;  // the words, without the nick
@@ -2049,7 +2114,11 @@ static void whois_add(std::map<std::string, std::string>& w, const Msg& m, bool 
         if (idle >= 60) t += std::to_string(idle / 60 % 60) + "m ";
         w["Idle"] = t + std::to_string(idle % 60) + "s";
         if (m.params.size() > 4) w["Signed on"] = fmt_time(atol(m.p(3).c_str()), "%Y-%m-%d %H:%M");
-    } else if (cmd == "312") w["Server"] = m.p(2) + (m.params.size() > 3 && !m.p(3).empty() ? "  " + m.p(3) : "");
+    } else if (was && cmd == "312") {
+        w["Server"] = m.p(2);
+        if (m.params.size() > 3 && !m.p(3).empty()) w["Last seen"] = m.p(3);
+    } else if (was && cmd == "330" && m.params.size() > 3) w["Account"] = m.p(2);
+    else if (cmd == "312") w["Server"] = m.p(2) + (m.params.size() > 3 && !m.p(3).empty() ? "  " + m.p(3) : "");
     else if (cmd == "319") {
         for (auto& c : split(m.p(2), ' ')) if (!c.empty()) more("Channels", c, "  ");
     } else if (cmd == "301") w["Away"] = m.p(2).empty() || m.p(2) == "*" ? "yes" : m.p(2);  // draft/pre-away: * = not present, no reason
@@ -2073,13 +2142,13 @@ static void whois_add(std::map<std::string, std::string>& w, const Msg& m, bool 
     else if (!txt.empty()) more("Info", txt, "\n");
 }
 
-// The block: "╭─ nick ───", a "│ Label      value" row each (WHOIS_LABEL columns for the label, a row's own label blank when
+// The block: "╭─ nick ───" ("╭─ nick ─ whowas ───"), a "│ Label      value" row each (WHOIS_LABEL columns for the label, a row's own label blank when
 // it goes on), "╰───". Plain text, so a log or a copy reads well; the screens color it by its shape (badge_kind 'w': whois_rows
 // in tui.cpp, whoisEl in web/index.html)
 std::string whois_text(const std::map<std::string, std::string>& w) {
     auto get = [&](const char* k) { auto it = w.find(k); return it == w.end() ? std::string() : it->second; };
-    std::string o = "╭─ " + get("nick") + " ─────────";
-    for (const char* k : {"Name", "Status", "Away", "Address", "Real host", "Server", "Channels", "Modes", "Idle", "Signed on", "TLS", "Info"}) {
+    std::string o = "╭─ " + get("nick") + (w.count("Last seen") ? " ─ whowas" : "") + " ─────────";
+    for (const char* k : {"Name", "Status", "Away", "Address", "Real host", "Account", "Server", "Last seen", "Channels", "Modes", "Idle", "Signed on", "TLS", "Info"}) {
         std::string label = k, v = get(k);
         if (v.empty()) continue;
         for (auto& r : split(v, '\n')) label.resize(WHOIS_LABEL, ' '), o += "\n│ " + label + r, label.clear();
@@ -2087,19 +2156,21 @@ std::string whois_text(const std::map<std::string, std::string>& w) {
     return o + "\n╰─────────";
 }
 
+const char* whois_key(const std::string& block) { return block.find("\n│ Last seen ") != std::string::npos ? "whowas" : "whois"; }
+
 // The themes that copy a client word a whois as it does. "\n" in the format starts a row, a row with an empty $word is left out,
 // one with $status or $info comes once for each of them. %K %G ... are irssi's and BitchX's colors, %n back to the text's,
 // %| (irssi's too) where a long row goes on. whoisOwn in web/index.html is the same
 std::vector<std::string> whois_own(const std::string& format, const std::string& block) {
     static const std::map<std::string, const char*> WORD = {{"Name", "name"}, {"Away", "away"}, {"Address", "address"}, {"Real host", "real"}, {"Server", "server"},
-        {"Channels", "channels"}, {"Modes", "modes"}, {"Idle", "idle"}, {"Signed on", "signon"}, {"TLS", "tls"}};
+        {"Channels", "channels"}, {"Modes", "modes"}, {"Idle", "idle"}, {"Signed on", "signon"}, {"TLS", "tls"}, {"Account", "account"}, {"Last seen", "seen"}};
     std::map<std::string, std::string> v = {{"nick", ""}, {"about", ""}, {"status", ""}, {"info", ""}};
     for (auto& [k, w] : WORD) v[w] = "";
     std::vector<std::string> status, info;
     std::string label;
     for (auto& r : split(block, '\n')) {
         r = mirc_strip(r);
-        if (r.rfind("╭─ ", 0) == 0) { v["nick"] = r.substr(strlen("╭─ "), r.rfind(" ─") - strlen("╭─ ")); continue; }
+        if (r.rfind("╭─ ", 0) == 0) { v["nick"] = r.substr(strlen("╭─ "), r.find(' ', strlen("╭─ ")) - strlen("╭─ ")); continue; }
         if (r.rfind("│ ", 0) != 0) continue;
         r = r.substr(strlen("│ "));
         std::string l = r.substr(0, WHOIS_LABEL), x = r.size() > WHOIS_LABEL ? r.substr(WHOIS_LABEL) : "";
@@ -2161,10 +2232,17 @@ bool Core::whois_reply(Server* s, const Msg& m, Buffer* to) {
         s->who = {{"nick", m.p(1)}, {"Address", m.p(2) + "@" + m.p(3)}, {"Name", m.params.back()}};
         return true;
     }
+    // whowas: the same block, one for each time they were here (a 314 each, the newest first), until its 369
+    if (cmd == "314" && m.params.size() > 4) {
+        if (!s->whois.empty()) whois_show(s, to);
+        s->whois = irc_lower(m.p(1));
+        s->who = {{"nick", m.p(1)}, {"Address", m.p(2) + "@" + m.p(3)}, {"Name", m.params.back()}, {"Last seen", "earlier (the server doesn't say when)"}};
+        return true;
+    }
     // Unreal's 275 has no nick parameter: "me :Nick is connected via SSL (secure link)"
     bool nonick = cmd == "275" && m.params.size() == 2 && m.p(1).find(' ') != std::string::npos && irc_lower(m.p(1).substr(0, m.p(1).find(' '))) == s->whois;
     if (s->whois.empty() || !((m.params.size() > 2 && irc_lower(m.p(1)) == s->whois) || nonick)) return false;
-    if (cmd == "318") return whois_show(s, to), true;
+    if (cmd == "318" || cmd == "369") return whois_show(s, to), true;
     if (cmd[0] == '4' || cmd[0] == '5') return false;  // every reply about this nick goes in the block (275, 308, 310, 616...); errors don't
     whois_add(s->who, m, nonick);
     return true;

@@ -274,7 +274,7 @@ bool Core::v3_line(Server* s, const Msg& m) {
         nm = s->name + "/" + nm.substr(0, 24);
         if (by_name(nm)) return true;
         std::string ps = "server." + s->name, cs = "server." + nm;
-        for (const char* k : {"host", "port", "tls", "tls_verify", "nick", "sasl_user", "sasl_pass", "sasl_mech", "password", "tls_cert"})
+        for (const char* k : {"host", "port", "tls", "tls_verify", "nick", "sasl_user", "sasl_pass", "sasl_mech", "password", "tls_cert", "bouncer_passive", "bouncer_ignores"})
             if (auto it = cfg[ps].find(k); it != cfg[ps].end()) cfg[cs][k] = it->second;
         cfg[cs]["bouncer_of"] = s->name, cfg[cs]["bouncer_netid"] = id, save = true;
         if (Server* x = add_server(nm)) {
@@ -310,13 +310,19 @@ void Core::avatar_changed(Server* s, const std::string& k) {
         else if (b->type == BT::QUERY && (k == irc_lower(s->nick) || irc_lower(b->name) == k)) b->web_dirty = true;
     }
 }
+void Core::blocks_start(Server* s) {
+    std::string sec = "server." + s->name;
+    if (!on(sec, "bouncer_ignores") || !s->soju() || !s->caps.count("draft/metadata-2")) return;
+    if (opt(sec, "bouncer_netid").empty() && s->caps.count("soju.im/bouncer-networks")) return;  // the bouncer itself: nobody to block
+    send(s, "METADATA * SUB soju.im/blocked");
+}
 void Core::avatar_start(Server* s) {
-    if (!s->caps.count("draft/metadata-2")) return;
+    if (!s->has_avatars()) return;
     send(s, "METADATA * SUB avatar");
     avatar_send(s);
 }
 void Core::avatar_send(Server* s) {
-    if (s->state != SS::CONNECTED || !s->caps.count("draft/metadata-2")) return;
+    if (s->state != SS::CONNECTED || !s->has_avatars()) return;
     std::string url = sopt(s, "avatar_url");
     avatar_put(s, avatar_ok(url) ? url : "");
 }
@@ -331,7 +337,7 @@ void Core::avatar_put(Server* s, const std::string& url) {
 }
 void Core::avatar_switch(Server* s) {
     bool on = son(s, "avatars"), have = s->caps.count("draft/metadata-2");
-    if (s->state != SS::CONNECTED || on == have || !s->caps_ls.count("draft/metadata-2")) return;
+    if (s->state != SS::CONNECTED || on == have || !s->caps_ls.count("draft/metadata-2") || s->soju()) return;
     if (!on) avatar_put(s, "");  // off: nobody sees ours either
     send(s, std::string("CAP REQ :") + (on ? "" : "-") + "draft/metadata-2");
     if (!on) avatars_drop(s);
@@ -356,6 +362,17 @@ std::string Core::avatar_of(Server* s, const std::string& key, const std::string
 // METADATA nick avatar * :url, or the same after a 761 and our nick (a GET, a SET; Ergo's news). No url, 766: they have none
 bool Core::avatar_line(Server* s, const Msg& m) {
     const std::string& c = m.cmd;
+    // soju's own keys (pinned, muted, blocked), told to every client on the network. blocked is its ignore list: METADATA nick
+    // soju.im/blocked * 1, all of them when we subscribe (then the 770) and each change from then on, ours or another client's
+    if (const std::string& key = m.p(c == "761" ? 2 : 1); (c == "METADATA" || c == "761" || c == "770") && key.rfind("soju.im/", 0) == 0) {
+        if (key != "soju.im/blocked" || !s->caps.count("draft/metadata-2")) return true;
+        if (c == "770") s->blocks = true;
+        if (c != "METADATA") return true;
+        std::string who = m.p(0), k = irc_lower(who);
+        bool yes = m.p(3) == "1", news = yes ? s->blocked.insert(k).second : s->blocked.erase(k) > 0;
+        if (news && s->blocks) did((yes ? "Ignoring " : "No longer ignoring ") + who + " on " + s->name + " (kept by the bouncer, for all your clients there)");
+        return true;
+    }
     if (c == "770") return true;  // subscribed
     if (c == "774") {  // too big a channel to send its avatars with the join: ask in p(2) seconds, once per join
         s->av_sync.insert({irc_lower(m.p(1)), time(nullptr) + std::clamp(atoi(m.p(2).c_str()), 1, 3600)});
@@ -387,7 +404,9 @@ void Core::mark_read(Buffer* b) {
     Server* s = b ? b->srv : nullptr;
     if (!s || s->state != SS::CONNECTED || !s->caps.count("draft/read-marker") || s->markread_off || b->type == BT::STATUS || b->name[0] == '*') return;
     time_t t = newest_talk(b);
-    if (t > b->read_sent) b->read_sent = t, send(s, "MARKREAD " + b->name + " timestamp=" + iso_time(t, ".999Z"));
+    if (t <= b->read_sent) return;
+    int was = s->label_buf;  // /markall: these aren't what was typed, so no label each
+    b->read_sent = t, s->label_buf = 0, send(s, "MARKREAD " + b->name + " timestamp=" + iso_time(t, ".999Z")), s->label_buf = was;
 }
 void Core::typed(Buffer* b, const std::string& text) {
     Server* s = b ? b->srv : nullptr;

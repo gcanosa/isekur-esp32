@@ -39,7 +39,7 @@ static const std::vector<HelpInfo> HELP = {
     {"part", "Channels", "Leaves a channel; its tab stays with what was said (/close closes it).", "/part\n/part #linux bye all"},
     {"close", "Channels", "Closes this tab; a channel is left first.", "/close"},
     {"cycle", "Channels", "Leaves this channel and joins it again (to get ops back from a bot, or see the topic fresh).", "/cycle"},
-    {"topic", "Channels", "Alone: shows the topic. With text: sets it (where you may); -delete clears it. A #channel first works on that one from any tab.",
+    {"topic", "Channels", "Alone: shows the topic, who set it and when. With text: sets it (where you may); -delete clears it. A #channel first works on that one from any tab.",
      "/topic\n/topic Release on Friday\n/topic -delete\n/topic #isekur"},
     {"names", "Channels", "Lists who is in this channel, ops first. With a #channel: asks the server for that one.", "/names\n/n #isekur"},
     {"invite", "Channels", "Invites a nick to this channel, or the one given.", "/invite bob\n/invite bob #team"},
@@ -81,6 +81,8 @@ static const std::vector<HelpInfo> HELP = {
                         "logged in, and never done by itself: it could be you, on another device.", "/ghost"},
     {"whois", "People", "Who someone is: their host, channels, server, away and idle time. The whole answer comes as one block: a frame in the console, a card in the webchat; "
                          "themes that copy a client (irssi, weechat, bitchx, mirc...) word it as that client does.", "/whois bob"},
+    {"whowas", "People", "For someone who left or changed nick: a block as /whois's, marked whowas, for each time they were here, the newest first, with when they "
+                          "were last seen. A count shows only that many. How far back it goes is up to the server.", "/whowas bob\n/whowas bob 1"},
     {"avatar", "People", "Your picture, on servers that have avatars (IRCv3 metadata): an https:// address of a square one, kept for this network "
                          "(avatar_url; /set avatar_url gives every network one). off takes it away, a nick shows theirs, alone it shows yours. The webchat draws the "
                          "pictures; your browser loads each from the site its owner chose, which sees your address. /set avatars off turns all of it off, "
@@ -90,9 +92,11 @@ static const std::vector<HelpInfo> HELP = {
                          "a nick and a type 0-9 takes their address from the nick lists, as mIRC does: 0 *!user@host, 1 *!*user@host, 2 *!*@host, 3 *!*user@*.host, 4 *!*@*.host, 5-9 the same with the nick. "
                          "Without type letters their messages, notices, CTCPs and invites are dropped; with them only those: p private messages, c channel messages, n notices, t CTCPs, i invites, "
                          "d DCCs, j their joins, parts, quits and nick changes, k strips their colors instead. -x makes the mask an exception that is never ignored (a friend on an ignored host). "
-                         "-u ends the ignore by itself after that time (60 is seconds, as in mIRC; 30m, 2h, 1d12h, 1w); -r removes. Ignoring a mask again replaces its types and time.",
+                         "-u ends the ignore by itself after that time (60 is seconds, as in mIRC; 30m, 2h, 1d12h, 1w); -r removes. Ignoring a mask again replaces its types and time. "
+                         "On soju, /set server.name.bouncer_ignores on (then reconnect) keeps a plain /ignore nick on the bouncer instead, for all your clients there; masks, types and times stay here. "
+                         "The board's own bouncer keeps what you ignore from its clients too (/set bnc.ignore off: they get it).",
      "/ignore\n/ignore spammer\n/ignore -u2h spammer\n/ignore -pn bot\n/ignore -j chatty\n/ignore -k rainbow\n/ignore troll 2\n/ignore -w *!*@*.evil.host\n/ignore -x friend!*@*.evil.host\n/ignore -r spammer"},
-    {"unignore", "People", "On this network (-w: the list for every network). Use the mask as /ignore lists it.", "/unignore spammer!*@*\n/unignore -w *!*@*.evil.host"},
+    {"unignore", "People", "On this network (-w: the list for every network). Use the mask as /ignore lists it. A nick the bouncer keeps (bouncer_ignores, see /help ignore) is taken off there, for all your clients.", "/unignore spammer!*@*\n/unignore -w *!*@*.evil.host"},
     {"notify", "People", "Tells you when a nick comes online or leaves (MONITOR where the server has it, else a look every minute).", "/notify add bob alice\n/notify del bob\n/notify"},
     {"hilight", "People", "Words that light a line up as your nick does, on this network.", "/hilight add release\n/hilight del release\n/hilight"},
     // ---- Networks
@@ -134,7 +138,10 @@ static const std::vector<HelpInfo> HELP = {
     {"wallops", "IRC operator", "/globops and /locops (opers only, the network or this server) work the same way.", "/wallops services restart in 5 minutes"},
     {"chghost", "IRC operator", "Changes a user's host; /chgident their ident, /sethost your own.", "/chghost alice staff.example.org\n/sethost my.vhost"},
     // ---- Tabs and the console
-    {"win", "Tabs", "Goes to tab N (as Alt+N does).", "/win 3"},
+    {"win", "Tabs", "Goes to tab N, as Alt+1..9 do, and to those past 9. The first network is 1, whatever is above it: the console is 0 (Alt+0, which there goes back "
+                    "to the tab you came from), and the tabs under it, as *guide, have no number. /set tab_numbers off hides them all in the tab list.", "/win 3\n/win 12\n/win 0"},
+    {"markall", "Tabs", "On every network at once: no tab is lit up or has unread lines anymore. Nothing is deleted. Ctrl+R does the same. "
+                        "Where the server or bouncer keeps read markers (IRCv3), your other clients on that account see them read too.", "/markall"},
     {"move", "Tabs", "Moves this tab to place N in the list.", "/move 2"},
     {"clear", "Tabs", "Empties this tab (the SD log keeps it all).", "/clear"},
     {"grep", "Tabs", "Shows the lines with that text in this tab, or in every tab with -all.", "/grep release\n/grep -all bob"},
@@ -149,7 +156,8 @@ static const std::vector<HelpInfo> HELP = {
     {"tabstats", "Tabs", "A line such as \"iSekur Stats: 12 tabs: 8 channels, 2 servers, 1 query, 1 main; 2 plugins\" for you; -yes says it here. "
                          "special counts iSekur's own tabs (*raw, *channels).", "/tabstats\n/tabstats -yes"},
     {"fold", "Tabs", "Hides this network's channels and chats in the console's tab list (and the webchat's): its tab shows +N, lit as their news. "
-                     "Ctrl+N/P skip them; /win still goes to them. Again: they're back.", "/fold"},
+                     "Ctrl+N/P skip them; /win still goes to them. Again: they're back. In the console, or a tab under it (*guide), it does the same with those tabs. "
+                     "Also a click on the arrow in the network's or the console's row in the webchat, and in the right click menu of both.", "/fold"},
     {"typing", "Tabs", "Other people's messages type themselves out, letter by letter (2 s at most), in the console and the webchat. Alone it toggles. "
                        "Quiet mode comes on with it in every channel, and goes off with it where it brought it.", "/typing\n/typing off"},
     {"statusbar", "Tabs", "Items at the right of the console's status bar: up (the board's uptime), cpu (its load), mem (free internal RAM and PSRAM), "
@@ -189,6 +197,7 @@ static const std::vector<HelpInfo> HELP = {
     {"push", "Settings", "The push plugin sends your highlights and private messages to your phone while you're away or nothing is attached: ntfy (push.topic) or a Telegram bot (push.token, push.chat), "
                          "up to push.max a minute. test sends one now.", "/push test"},
     // ---- The board
+    {"bug", "Board", "Shows where to report a bug (GitHub, or #iSekur on irc.sekurnet.org) and a line to copy into it: the version and the board. It sends nothing.", "/bug"},
     {"status", "Board", "The board: its address, memory, Wi-Fi, uptime and the time.", "/status"},
     {"sysinfo", "Board", "The board on one line: host, system, CPU, load, uptime, memory, flash, SD card, Wi-Fi, temperature (or the parts named). "
                          "-say sends it to this chat. sysinfo.parts and sysinfo.separator change it.", "/sysinfo\n/sysinfo cpu memory\n/sysinfo -say"},
@@ -199,7 +208,9 @@ static const std::vector<HelpInfo> HELP = {
                      "(the device trusts the board's certificate once).", "/web\n/web stop\n/web start\n/web restart\n/web app"},
     {"bnc", "Board", "The bouncer, for other IRC clients (HexChat, irssi, a phone app): alone, whether it listens and who is on. start and stop (kept as bnc.enabled; stop drops "
                      "the clients), restart drops them and listens again. password asks, hidden, for a password of the bouncer's own, so the board's login isn't in every IRC client; "
-                     "password off goes back to the board's login. Clients log in with PASS user/network:password, TLS on bnc.port.",
+                     "password off goes back to the board's login. Clients log in with PASS user/network:password, TLS on bnc.port. People you /ignore are ignored for them too "
+                     "(/set bnc.ignore off: they aren't). A client that asks for causal.agency/passive (a logger, a notifier) doesn't count as you being there, so autoaway still marks you away; "
+                     "/set server.name.bouncer_passive on makes the board itself such a client, of pounce or another iSekur.",
      "/bnc\n/bnc start\n/bnc password\n/bnc password off\n/bnc restart\n/bnc stop"},
     {"login", "Board", "The user and password for SSH and the webchat (kept as a hash). After a new one every browser has to log in again. SSH keys log in without the password: "
                        "ssh-copy-id user@board from your computer adds yours (the password once); keys lists them.", "/login admin a-long-password\n/login keys\n/login keys del 1"},
@@ -525,7 +536,9 @@ static const std::vector<std::vector<const char*>> PAGES = {
      "a channel's history comes back when you join."},
     {"The console's keys",
      "    Alt+1..9, a click        go to that tab        Alt+A  the next with news",
-     "    Alt+Left / Alt+Right     the tab before, after",
+     "    Alt+0                    the console, and back where you were",
+     "    Alt+Up / Alt+Down        the tab before, after",
+     "    Ctrl+R or /markall       marks every tab read",
      "    PgUp / PgDn, the wheel   scroll back           Up / Down  what you typed",
      "    Alt+O                    the other pane of /split",
      "    Alt+D or /detach         leave: iSekur stays connected",

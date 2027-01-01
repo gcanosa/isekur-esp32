@@ -146,10 +146,13 @@ static std::vector<Row> whois_rows(const Theme& T, const std::string& block, int
         if (top || t.rfind("╰", 0) == 0) {
             if (top) {
                 std::string nick = t.substr(strlen("╭─ "));
-                nick = nick.substr(0, nick.rfind(" ─"));  // the last space is the one before the line
+                nick = nick.substr(0, nick.find(' '));
                 Style ns = col(nick_color(nick));
                 ns.attr |= A_BOLD;
-                cells(r, "╭─ ", dim), cells(r, nick, ns), clip(r, (size_t)std::max(4, W - 3)), cells(r, " ", dim);
+                cells(r, "╭─ ", dim), cells(r, nick, ns);
+                if (!strcmp(whois_key(block), "whowas"))  // not who has the nick now: said in the warning color
+                    cells(r, " ─ ", dim), cells(r, "whowas", col(T.el.count("status_warn") ? T.get("status_warn").fg : 0xe6a23c));
+                clip(r, (size_t)std::max(4, W - 3)), cells(r, " ", dim);
             } else cells(r, "╰", dim);
             while ((int)r.size() < W) r.push_back({U'─', dim});
             out.push_back(r);
@@ -299,7 +302,7 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
         size_t fx0 = 0;  // e2e_effect: where the text starts (after the lock)
         if (l.e2e) text = "\xf0\x9f\x94\x92 " + text, fx0 = 3;  // the lock is 2 columns, then a space
         bool typing = l.typed_at && now - l.typed_at < 2100;  // typing_effect: the part typed so far, and the cursor
-        auto wf = T.formats.find("whois");
+        auto wf = T.formats.find(whois_key(l.text));
         const bool own = l.badge_kind == 'w' && wf != T.formats.end(), block = l.badge_kind == 'w' || l.badge_kind == 'h', table = l.badge_kind == 't' || l.badge_kind == 'l';
         if (block) text.clear();
         // the text as cells, then cut into rows at spaces
@@ -313,7 +316,14 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
                 if (sn_fmt && role == 'r') ps.attr |= A_ITALIC;
                 ::cells(cells, s, ps);
             }
-        else ::cells(cells, text, st);
+        else if (size_t n = topic_label(l)) {  // "Topic:" bold, the topic in the chat's color
+            Style lab = st;
+            lab.attr |= A_BOLD;
+            ::cells(cells, text.substr(0, n), lab), ::cells(cells, text.substr(n), def);
+        } else {
+            if (l.kind == LK::INFO && text.rfind("Topic set by ", 0) == 0) st.fg = over(T.get("timestamp"), def).fg, st.attr |= T.get("timestamp").attr & A_DIM;  // under the topic, dimmer than it
+            ::cells(cells, text, st);
+        }
         if (l.badge_kind == 'n') {  // /names: no marker; dim brackets, the rank mark and the nick as the nick list colors them
             nick.clear();
             for (size_t k = 0, at = 0; k < cells.size(); k++) {
@@ -441,21 +451,22 @@ void Tui::chat(int x, int y0, int x1, int y1, Buffer* b, bool focus) {  // focus
     if (days) upto.reserve(b->lines.size());
     if (days) for (auto& l : b->lines) upto.push_back(std::max(l.ts, upto.empty() ? 0 : upto.back()));
     time_t below = bottom < 0 || bottom + 1 >= b->added || !days ? time(nullptr) : upto[bottom + 1 - first];  // the last line, partly below the edge: nothing after it
-    auto rule = [&](const std::string& label) {
+    auto rule = [&](bool start, const std::string& day) {  // the end on the left in the times' quiet color, the start on the right in one that stands out
         if (y <= y0) return;
-        int cols = (int)label.size() + 2, lead = std::max(0, (x1 - x - cols) / 2);
+        std::string label = (start ? "start of " : "end of ") + day;
+        int cols = (int)label.size() + 2, lead = std::max(0, start ? x1 - x - cols - 2 : 2);
         std::string bar;
         for (int k = 0; k < lead; k++) bar += "─";
         bar += " " + label + " ";
         for (int k = lead + cols; k < x1 - x; k++) bar += "─";
-        put(x, --y, x1, bar, over(T.get("day", "timestamp"), def));
+        put(x, --y, x1, bar, over(start ? T.get("day", "join") : T.get("timestamp"), def));
     };
     bool rows_gone = false;  // the bottom line is drawn
     for (long long n = bottom < 0 ? b->added - 1 : bottom; n >= first && y > y0; n--) {
         time_t day = 0;  // the midnight this line's day ends at
         if (days) {
             Day d = day_at(upto[n - first]);
-            if (below >= d.end) rule("start of " + day_of(below).name), rule("end of " + d.name);
+            if (below >= d.end) rule(true, day_of(below).name), rule(false, d.name);
             if (y <= y0) break;
             below = upto[n - first], day = d.end;
         }
@@ -674,24 +685,25 @@ std::string Tui::render() {
     }
 
     tabs_w = 0, top_tabs.clear();
-    tab_rows.clear();  // the tabs shown: a /fold'ed network's channels aren't
+    tab_rows.clear();  // the tabs shown: a /fold'ed network's channels aren't, nor the console's
+    const bool nums = c.on("general", "tab_numbers");
     int at = 0;
     for (size_t i = 0; i < c.bufs.size(); i++) {
         Buffer* t = c.bufs[i].get();
-        if (t->srv && t->type != BT::STATUS && t->srv->status && t->srv->status->collapsed) { if (t == b) at = std::max(0, (int)tab_rows.size() - 1); continue; }
+        if (t->type != BT::STATUS && c.head(t) && c.head(t)->collapsed) { if (t == b) at = std::max(0, (int)tab_rows.size() - 1); continue; }
         if (t == b) at = (int)tab_rows.size();
         tab_rows.push_back((int)i);
     }
     static const char* ACT[] = {"tabbar", "tab_data", "tab_msg", "tab_hilight"};
-    auto tab_look = [&](Buffer* t, std::string& un) {  // its style; un: the unread count, or +N for a folded network
+    auto tab_look = [&](Buffer* t, std::string& un) {  // its style; un: the unread count, or +N for a folded network or console
         const bool star = t != b && t->activity < 2 && star_tab(t);  // its own color, bold with something new
         Style st = over(star ? T.star : T.get(t == b ? "tab_active" : t->activity ? ACT[t->activity] : !t->srv ? "tab_home" : t->type == BT::STATUS ? "tab_server" : "tabbar"), tab);
         if (star && t->activity) st.attr |= A_BOLD;
         un = t->unread ? " " + std::to_string(t->unread) : "";
-        if (t->collapsed && t->srv) {  // folded: +N, lit as its busiest hidden tab
+        if (t->collapsed) {  // folded: +N, lit as its busiest hidden tab
             int n = 0, act = 0;
             for (auto& x : c.bufs) if (x->srv == t->srv && x.get() != t) n++, act = std::max(act, x->activity);
-            un = " +" + std::to_string(n) + un;
+            if (n) un = " +" + std::to_string(n) + un;
             if (act > t->activity && t != b) st = over(T.get(ACT[act]), tab);
         }
         return st;
@@ -705,7 +717,7 @@ std::string Tui::render() {
             Buffer* t = c.bufs[i].get();
             std::string un;
             tab_look(t, un);
-            lab.push_back(" " + std::to_string(i + 1) + ":" + buf_label(c, t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : "") + un + " ");
+            lab.push_back(" " + (nums ? c.num_tag(t) : "") + buf_label(c, t) + (t->muted ? " \xf0\x9f\x94\x87" : "") + (c.e2e_on(t) ? " \xf0\x9f\x94\x92" : "") + un + " ");
             wid.push_back(cols(lab.back()));
         }
         int nt = (int)lab.size();
@@ -768,8 +780,9 @@ std::string Tui::render() {
             bool kid = t->type != BT::STATUS;  // of a network, or of the first tab
             bool last = kid && (r + 1 >= (int)tab_rows.size() || c.bufs[tab_rows[r + 1]]->srv != t->srv);
             int nw = (int)std::to_string(c.bufs.size()).size(), ex = tx + side - (int)un.size();
-            std::string num = std::to_string(i + 1);
-            int x2 = put(tx + nw - (int)num.size(), y, ex, num + " ", st);
+            int no = c.tab_num(t);
+            std::string num = no < 0 ? "" : std::to_string(no);
+            int x2 = nums ? put(tx + nw - (int)num.size(), y, ex, num + " ", st) : put(tx, y, ex, " ", st);
             if (kid) {
                 Style ln = over(T.get("tree_lines", "separator"), st);
                 ln.bg = st.bg;
@@ -840,12 +853,11 @@ std::string Tui::render() {
     auto seg = [&](const std::string& in_, Style is) {
         sx = put(sx, h - 2, w, "[", stat), sx = put(sx, h - 2, w, in_, is), sx = put(sx, h - 2, w, "] ", stat);
     };
-    int ai = 0;
-    while (c.bufs[ai].get() != b) ai++;
+    auto act_name = [&](const Buffer* t) { int n = c.tab_num(t); return n < 0 ? t->name : std::to_string(n); };  // in [Act: ...]
     // the $words of a theme's [formats] status and prompt (the webchat's barVars in web/index.html)
     auto bar_vars = [&]() {
         std::string tab = buf_label(c, b);
-        return std::map<std::string, std::string>{{"time", now}, {"win", std::to_string(ai + 1)}, {"tab", tab},
+        return std::map<std::string, std::string>{{"time", now}, {"win", c.tab_num(b) < 0 ? "-" : std::to_string(c.tab_num(b))}, {"tab", tab},
             {"chan", b->type == BT::CHANNEL ? tab : ""}, {"query", b->type == BT::QUERY ? tab : ""},
             {"modes", b->modes.empty() ? "" : "+" + b->modes}, {"nick", s ? s->nick : ""},
             {"users", b->type == BT::CHANNEL && !b->nicks.empty() ? std::to_string(b->nicks.size()) : ""},
@@ -855,15 +867,14 @@ std::string Tui::render() {
         Style val = sh;
         val.attr |= stat.attr & A_REV;
         int keep = 0;  // [Act: ...] stays on a narrow screen: the theme's line is cut first
-        for (size_t i = 0; i < c.bufs.size(); i++)
-            if (c.bufs[i]->activity) keep += (int)std::to_string(i + 1).size() + 1;
+        for (auto& t : c.bufs) if (t->activity) keep += (int)act_name(t.get()).size() + 1;
         int end = w - (keep ? keep + 8 : 0);  // "[Act: " "] " and the space after the line
         for (auto& [t, is_val] : bar_format(f->second, bar_vars())) sx = put(sx, h - 2, end, t, is_val ? val : stat);
         sx = put(sx, h - 2, w, " ", stat);
     } else {
         seg(now, sh);
         if (s) seg(s->nick + (s->umodes.empty() ? "" : "(+" + s->umodes + ")"), sh);
-        seg(std::to_string(ai + 1) + ":" + (s && b->type != BT::STATUS ? c.net_label(s) + "/" : "") + buf_label(c, b) + (b->modes.empty() ? "" : "(+" + b->modes + ")"), sh);
+        seg(c.num_tag(b) + (s && b->type != BT::STATUS ? c.net_label(s) + "/" : "") + buf_label(c, b) + (b->modes.empty() ? "" : "(+" + b->modes + ")"), sh);
     }
     bool lag_item = false;
     for (auto& it : split(c.opt("general", "statusbar"), ' ')) lag_item |= it == "lag";
@@ -886,7 +897,7 @@ std::string Tui::render() {
             int a = c.bufs[i]->activity;
             if (!a) continue;
             if (!any) sx = put(sx, h - 2, w, "[Act: ", stat), any = true; else sx = put(sx, h - 2, w, ",", over(T.get("tab_data"), stat));
-            sx = put(sx, h - 2, w, std::to_string(i + 1), over(T.get(a == 3 ? "tab_hilight" : a == 2 ? "tab_msg" : "tab_data"), stat));
+            sx = put(sx, h - 2, w, act_name(c.bufs[i].get()), over(T.get(a == 3 ? "tab_hilight" : a == 2 ? "tab_msg" : "tab_data"), stat));
         }
         if (any) sx = put(sx, h - 2, w, "] ", stat);
     }
@@ -1063,12 +1074,12 @@ void Tui::swap_panes() {  // Alt+O: type in the other pane
     c.select(c.split_buf);  // select() swaps them
 }
 
-void Tui::step(int d) {  // the tab before or after, past a /fold'ed network's
+void Tui::step(int d) {  // the tab before or after, past a /fold'ed network's or the console's
     int n = (int)c.bufs.size(), i = 0;
     while (c.bufs[i].get() != c.active) i++;
     for (int k = 0; k < n; k++) {
         Buffer* t = c.bufs[(i = ((i + d) % n + n) % n)].get();
-        if (!(t->srv && t->type != BT::STATUS && t->srv->status && t->srv->status->collapsed)) return c.select(t);
+        if (t->type == BT::STATUS || !c.head(t) || !c.head(t)->collapsed) return c.select(t);
     }
 }
 void Tui::scroll(int d) { move -= d * page; }  // chat() knows how many rows the lines take
@@ -1204,13 +1215,14 @@ bool Tui::action(const std::string& a) {
     int n = 0, sz = (int)c.bufs.size();
     while (n < sz && c.bufs[n].get() != c.active) n++;
     auto at = [&](int i) { return c.bufs[((i % sz) + sz) % sz].get(); };
-    if (a.rfind("tab_", 0) == 0) { int t = atoi(a.c_str() + 4) - 1; if (t >= 0 && t < sz) c.select(at(t)); }
+    if (a.rfind("tab_", 0) == 0) { if (Buffer* t = c.by_num(a.substr(4))) c.select(t); }
+    else if (a == "console") c.go_console();
     else if (a == "next_tab" || a == "prev_tab") step(a == "next_tab" ? 1 : -1);
     else if (a == "next_active") {  // the tab with the most for you, the nearest first
         Buffer* best = nullptr;
         for (int i = 1; i < sz; i++) if (at(n + i)->activity > (best ? best->activity : 0)) best = at(n + i);
         if (best) c.select(best);
-    } else if (a == "mark_all_read") { for (auto& x : c.bufs) x->activity = x->unread = 0, x->web_dirty = true; c.ver++; }
+    } else if (a == "mark_all_read") c.mark_all_read();
     else if (a == "next_server" || a == "prev_server") {  // the top level: server tabs and the console
         int d = a == "next_server" ? 1 : -1;
         for (int i = 1; i < sz; i++) if (at(n + d * i)->type == BT::STATUS || !at(n + d * i)->srv) { c.select(at(n + d * i)); break; }

@@ -168,7 +168,7 @@ static bool parse_line(const std::string& s, Line& l) {  // one row of log_fmt b
         l.text = r.substr(4);
         auto has = [&](const char* x) { return l.text.find(x) != std::string::npos; };  // the event's kind, from its words
         l.kind = has(" has joined ") || l.text.rfind("You have joined", 0) == 0 ? LK::JOIN : has(" has left ") || has(" was kicked by ") ? LK::PART : has(" has quit") ? LK::QUIT
-               : has(" is now known as ") ? LK::NICK : l.text.rfind("mode/", 0) == 0 ? LK::MODE : has(" changed the topic to") || l.text.rfind("Topic: ", 0) == 0 ? LK::TOPIC : has(" changed host to ") || has(" changed real name to ") ? LK::HOST : LK::INFO;
+               : has(" is now known as ") ? LK::NICK : l.text.rfind("mode/", 0) == 0 ? LK::MODE : has(" changed the topic to") || l.text.rfind("Topic: ", 0) == 0 || l.text.rfind("Topic of ", 0) == 0 ? LK::TOPIC : has(" changed host to ") || has(" changed real name to ") ? LK::HOST : LK::INFO;
         if (l.kind >= LK::JOIN && l.kind <= LK::NICK) l.nick = l.text.substr(0, l.text.find(' '));
     } else if (r[0] == '<' && (e = r.find("> ")) != std::string::npos) l.kind = LK::MSG, l.nick = r.substr(1, e - 1), l.text = r.substr(e + 2);
     else if (r.rfind("* ", 0) == 0 && (e = r.find(' ', 2)) != std::string::npos) l.kind = LK::ACTION, l.nick = r.substr(2, e - 2), l.text = r.substr(e + 1);

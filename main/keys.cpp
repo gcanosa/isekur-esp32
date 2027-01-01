@@ -6,7 +6,7 @@
 #include <set>
 
 // what /keys set takes: the terminal's actions, and the webchat's own (font_*, find_tab)
-static const char* ACTS[] = {"next_tab", "prev_tab", "next_active", "mark_all_read", "next_server", "prev_server", "find_tab", "other_pane", "close_tab",
+static const char* ACTS[] = {"next_tab", "prev_tab", "next_active", "mark_all_read", "next_server", "prev_server", "find_tab", "console", "other_pane", "close_tab",
                              "scroll_up", "scroll_down", "toggle_nicklist", "toggle_topic", "toggle_tabs", "toggle_mouse", "toggle_events",
                              "font_smaller", "font_bigger", "copy_input", "color_palette", "keys", "lock", "detach"};
 static bool act_known(const std::string& a) {
@@ -49,7 +49,8 @@ std::string key_label(const std::string& spec) {
 
 std::map<std::string, std::string> Core::keymap() const {
     std::map<std::string, std::string> k;
-    for (int i = 1; i <= 10; i++) k["M-" + std::to_string(i % 10)] = "tab_" + std::to_string(i);
+    for (int i = 1; i <= 9; i++) k["M-" + std::to_string(i)] = "tab_" + std::to_string(i);
+    k["M-0"] = "console";
     k["M-Down"] = k["C-n"] = "next_tab";
     k["M-Up"] = k["C-p"] = "prev_tab";
     k["M-Right"] = k["M-f"] = k["C-x"] = k["M-x"] = "next_server";  // M-f, M-b: what Mac terminals send for Option+Right/Left
@@ -103,7 +104,7 @@ std::string Core::web_keys() const {
 std::vector<KeyRow> key_rows(const std::map<std::string, std::string>& keymap) {
     static const std::pair<const char*, std::vector<std::pair<const char*, const char*>>> G[] = {
         {"Tabs", {{"next_tab", "next tab"}, {"prev_tab", "previous tab"}, {"next_active", "the busiest tab"}, {"mark_all_read", "mark every tab read"},
-                  {"next_server", "next server or console tab"}, {"prev_server", "previous server or console tab"}, {"other_pane", "the other /split pane"}, {"close_tab", "close the tab"}}},
+                  {"next_server", "next server or console tab"}, {"prev_server", "previous server or console tab"}, {"console", "the console (tab 0), and back"}, {"other_pane", "the other /split pane"}, {"close_tab", "close the tab"}}},
         {"View", {{"scroll_up", "scroll up half a page"}, {"scroll_down", "scroll down half a page"}, {"toggle_nicklist", "show or hide the nick list"},
                   {"toggle_topic", "show or hide the topic"}, {"toggle_tabs", "show or hide the tab list"}, {"toggle_mouse", "mouse on / off"},
                   {"toggle_events", "every join and part on its own line"}, {"keys", "this list"}}},
@@ -113,11 +114,11 @@ std::vector<KeyRow> key_rows(const std::map<std::string, std::string>& keymap) {
     std::vector<KeyRow> out;
     for (auto& [g, acts] : G) {
         out.push_back({g, "", "", ""});
-        if (!strcmp(g, "Tabs")) {  // Alt+1..0 in one row; a tab_N bound elsewhere gets its own
-            out.push_back({"", "M-1" "\xe2\x80\xa6" "0", "go to tab 1 to 10", ""});
+        if (!strcmp(g, "Tabs")) {  // Alt+1..9 in one row; a tab_N bound elsewhere gets its own
+            out.push_back({"", "M-1" "\xe2\x80\xa6" "9", "go to tab 1 to 9", ""});
             for (int i = 1; i <= 10; i++) {
                 std::string t = "tab_" + std::to_string(i), own;
-                for (auto& sp : split(by[t], ' ')) if (sp != "M-" + std::to_string(i % 10)) own += (own.empty() ? "" : " ") + sp;
+                for (auto& sp : split(by[t], ' ')) if (sp != "M-" + std::to_string(i)) own += (own.empty() ? "" : " ") + sp;
                 if (!own.empty()) out.push_back({"", own, "go to tab " + std::to_string(i), t});
             }
         }

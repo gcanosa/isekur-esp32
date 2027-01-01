@@ -93,7 +93,9 @@ A channel you join is added to its network's autojoin, and leaving it (`/part`, 
 
 ## The console
 
-While you type a command its usage shows above the line with the argument you are typing marked in it, and under it what fits there: the fixed words, channels, nicks, networks, aliases, plugins (with `/set `, the settings, their values and what they take). Tab, or Up/Down and Enter, or a click completes it, inside a word too. In a message Tab completes channels too, the one you're in first. Ctrl+Left and Ctrl+Right go by word. Tab on a nick offers the people you talk with first: those you named in your messages, then those who mentioned you, then those who spoke, then the rest by name (the webchat too). The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys, the same as the full iSekur's (Ctrl+N / Ctrl+P or Alt+↑ / Alt+↓ change tabs, Alt+← / Alt+→ go to the next server, Ctrl+W closes a tab, Ctrl+L hides the nick list); `/keys set close_tab M-q` changes one, for the console and the webchat (`/help keys`).
+While you type a command its usage shows above the line with the argument you are typing marked in it, and under it what fits there: the fixed words, channels, nicks, networks, aliases, plugins (with `/set `, the settings, their values and what they take). Tab, or Up/Down and Enter, or a click completes it, inside a word too. In a message Tab completes channels too, the one you're in first. Ctrl+Left and Ctrl+Right go by word. Tab on a nick offers the people you talk with first: those you named in your messages, then those who mentioned you, then those who spoke, then the rest by name (the webchat too). The mouse works: a click on a tab opens it and the wheel scrolls (Shift+drag still selects text; `/set general.mouse off` gives the mouse back to the terminal). `/keys` lists the keys, the same as the full iSekur's (Ctrl+N / Ctrl+P or Alt+↑ / Alt+↓ change tabs, Alt+← / Alt+→ go to the next server, Alt+1..9 to that tab, Alt+0 to the console and, there, back where you were, Ctrl+W closes a tab, Ctrl+L hides the nick list); `/keys set close_tab M-q` changes one, for the console and the webchat (`/help keys`).
+
+Tabs are numbered from the first network: it is 1, whatever is above it, the console is 0 and the tabs under it (`*guide`) have none. `/win 12` goes to those past 9, and `/set tab_numbers off` hides the numbers in both tab lists.
 
 The console's look, as in the full iSekur: `tab_bar_position left|right|top`, `tab_bar_width`, `nicklist_width`, `nick_width` (empty: the theme's), `colors 256` for a terminal without 24-bit color, `cursor blink|block|off`, `complete_suffix` (`:` gives "bob: "), `bell_notifications` (the terminal's bell for private messages, mentions and invites), `e2e_effect`, `cpu_levels` and `mem_levels` for `/statusbar`, `banner_mono`. A paste of several lines sends each as a message; more than `paste_confirm` lines (5) asks first.
 
@@ -117,19 +119,19 @@ While you are an IRC operator (`+o` or `+s`), the server's notices and WALLOPS g
 
 A network's tab has the name you gave it (`-name`, `/server rename`); one added without a name shows what the network calls itself. While it is down and trying again, a right click on its tab has Stop reconnecting (or `/disconnect`).
 
-`/whois nick` comes as one block: a frame in the console, a card in the webchat; a theme that copies a client (irssi, weechat, bitchx, mirc...) words it as that client does (its `[formats] whois`).
+`/whois nick` comes as one block: a frame in the console, a card in the webchat; a theme that copies a client (irssi, weechat, bitchx, mirc...) words it as that client does (its `[formats] whois` and `whowas`). `/whowas nick` shows the same block for someone who left, one for each time they were here. `/topic` alone asks the server, so it says who set it and when.
 
-- `/ignore nick` (this network) or `/ignore -w nick` (all of them), `/unignore`; `/hilight add word` lights up lines with it (`*` works: `ger*`)
+- `/ignore nick` (this network) or `/ignore -w nick` (all of them), `/unignore`; the bouncer's clients don't hear them either (`/set bnc.ignore off` lets them); `/hilight add word` lights up lines with it (`*` works: `ger*`)
 - `/notify add nick`: "nick is online" in the network's tab (MONITOR, or ISON once a minute)
 - `/alias name /command && /command`, with `$1..$9`, `$1-`, `$*`, `$nick`, `$channel`, `$server`
 - `/mute` and `/quiet [smart]` for one tab, `/grep [-all] text`, `/win N`, `/move N`, `/rawlog` (passwords hidden)
 - `/sysinfo` shows the board on one line: name and address, iSekur and ESP-IDF versions, cores and clock, load per core since the last `/sysinfo`, memory and PSRAM, flash, SD card, Wi-Fi, chip temperature. `/sysinfo cpu memory` shows only those; `-say` sends it to the chat. `sysinfo.parts` and `sysinfo.separator` set the default
 - `/perform`, `/autoconnect on|off`, `/servers`, `/cycle`, `/setname`, `/ctcp`; `/auth` logs in by SASL while connected
 - `/register [email]` makes your nick an account where the server allows it (the password is asked for, hidden), `/verify account code` finishes it; then SASL logs you in
-- `/fold` takes a network's channels out of the tab list (its tab shows `+N`), `/tabstats [-yes]` counts the tabs, `/typing` makes other people's messages type themselves out
+- `/fold` takes a network's channels, or the tabs under the console, out of the tab list (its tab shows `+N`), `/markall` (Ctrl+R) marks every tab read, `/bug` says how to report one, `/tabstats [-yes]` counts the tabs, `/typing` makes other people's messages type themselves out
 - For ops: `/halfop`, `/kickban`, `/tempban nick minutes`, `/bans`, `/massop`, `/massvoice` and their `de` forms, `/masskick -yes`, `/lockdown`, `/unlock`, `/topicrotate minutes a | b`, `/chanstats`. Temp bans and topic rotation last while the board runs.
 
-Settings of the full iSekur that are here too (`/set` shows them all): `part_message`, `ctcp_version`, `ctcp_time`, `ctcp_ping`, `own_nick_color` (your nick in a color no other nick has), `timestamp_align left|right`, `nicklist_side right|left`, `input_prompt off` (nothing left of the input line), `hilight_window` (a copy of what lights up, in the first tab), `rejoin_on_kick`, `invite_join`, `join_filter off|smart|all`, `activity all|messages|highlights` (which lines mark a tab; the lines still show), `sasl_fail_disconnect`, `pre_away`, the webchat's `web_font`, `web_font_size`, `web_tree_lines`, `web_tree_autohide`, `web_tree_width`, `web_unread_badge`, `web_compact` (lines and lists closer together), `web_nick_grouping off` (the time and nick on every line), `mobile_gestures off` (no swipes on a phone), and `bnc.motd` for the bouncer's clients (`|` between lines). The ones that make sense for one network can be set per network too: `/set server.libera.rejoin_on_kick on`.
+Settings of the full iSekur that are here too (`/set` shows them all): `part_message`, `ctcp_version`, `ctcp_time`, `ctcp_ping`, `own_nick_color` (your nick in a color no other nick has), `timestamp_align left|right`, `nicklist_side right|left`, `input_prompt off` (nothing left of the input line), `hilight_window` (a copy of what lights up, in the first tab), `rejoin_on_kick`, `invite_join`, `join_filter off|smart|all`, `activity all|messages|highlights` (which lines mark a tab; the lines still show), `sasl_fail_disconnect`, `pre_away`, the webchat's `web_font`, `web_font_size`, `web_tree_lines`, `web_tree_autohide`, `web_tree_width`, `web_unread_badge`, `web_tab_icons off` (no icon on each tab), `web_compact` (lines and lists closer together), `web_nick_grouping off` (the time and nick on every line), `mobile_gestures off` (no swipes on a phone), and `bnc.motd` for the bouncer's clients (`|` between lines). The ones that make sense for one network can be set per network too: `/set server.libera.rejoin_on_kick on`.
 
 ## Modern IRC (IRCv3)
 
@@ -144,7 +146,7 @@ Where the server offers them (Ergo, soju, Libera, InspIRCd...):
 - **Deleting**: `/redact [reason]` takes back your last message; deleted ones show as `[message deleted]` (the SD log keeps them)
 - **Read markers**: a tab you read on the board counts as read on your other clients, and the other way round
 - **Logins**: SASL SCRAM-SHA-256 is used where offered (the password never goes over the wire), else PLAIN. `/certfp` shows the board's own certificate: `/set server.<name>.tls_cert on` sends it (CertFP: `/msg NickServ CERT ADD <fingerprint>`), and `sasl_mech external` logs in by it alone
-- **soju**: log in once to soju with your plain user name, and each network you have there becomes its own tab group (`<name>/libera`...), following what you add or delete in soju
+- **soju**: log in once to soju with your plain user name, and each network you have there becomes its own tab group (`<name>/libera`...), following what you add or delete in soju. With `/set server.<name>.bouncer_ignores on` (then reconnect) a plain `/ignore nick` is kept by soju, for every client you have there
 
 ## Bouncer
 
@@ -157,7 +159,7 @@ In the client: the board's address, port 6697, TLS on (accept its certificate), 
 
 Clients that speak IRCv3 can log in by SASL PLAIN instead (user `user/network`, the board's password), and ask for `server-time`, `echo-message`, `batch`, `draft/chathistory` (then they fetch history themselves instead of getting the replay), `away-notify`, `account-notify`, `chghost`, `setname`. The bouncer listens on IPv6 as well as IPv4.
 
-The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server host port -tls -name x`, then `/set server.x.password user/network:password`. What you say from the bouncer's other clients shows here as yours.
+The board also works behind a bouncer of its own (ZNC, soju, iSekur's): `/server host port -tls -name x`, then `/set server.x.password user/network:password`. What you say from the bouncer's other clients shows here as yours. `/set server.x.bouncer_passive on` (pounce, iSekur's) connects the board without counting as you being there, so the bouncer still marks you away; a client of the board's own bouncer can ask for the same (`causal.agency/passive`).
 
 ## Updates over the network
 

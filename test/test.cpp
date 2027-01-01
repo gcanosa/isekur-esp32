@@ -247,13 +247,161 @@ static void avatars() {
     assert(has(c.web_theme(), "\"group\":\"on\"")), c.exec(b, "/set web_nick_grouping off"), assert(has(all(out), "\"group\":\"off\""));
 }
 
+// iSekur 0.6.4's: tab numbers, the console's fold, /whowas, /topic's answer, /markall, what the bouncer's clients don't hear, soju's blocked nicks
+static void since_063() {
+    long long clock = 1000000;
+    Core c;
+    c.now_ms = [&] { return clock; };
+    c.init(ini_parse("[general]\nnick = me\n[server.ex]\nhost = irc.example.org\nautojoin = #a\n[server.two]\nhost = irc2.example.org\n", false));
+    Server* s = c.servers.at(0).get();
+    auto feed = [&](const std::string& t) { c.feed(s, t.data(), t.size()); };
+    auto sent = [&] { std::string o; for (size_t n = 1; n;) { clock += 60000; auto v = c.take(s); n = v.size(), o += all(v); } return o; };
+    auto last = [](Buffer* b) { return b->lines.empty() ? std::string() : b->lines.back().text; };
+    c.connected(s), sent();
+    feed(":x CAP * LS :server-time causal.agency/passive\r\n"), assert(!has(sent(), "passive"));  // asked for only with bouncer_passive on
+    feed(":x CAP * ACK :server-time\r\n:x 001 me :hi\r\n:me!u@h JOIN #a\r\n:x 332 me #a :the topic\r\n:x 353 me = #a :me @carol troll\r\n:x 366 me #a :End\r\n"), sent();
+    Buffer *b = c.find(s, "#a"), *st = s->status, *two = c.servers.at(1)->status;
+    c.select(b);
+
+    // numbers: the console 0, the first network 1, whatever is under the console
+    assert(c.tab_num(c.home) == 0 && c.tab_num(st) == 1 && c.tab_num(b) == 2 && c.tab_num(two) == 3);
+    assert(!c.console_tabs()), c.exec(c.home, "/fold"), assert(c.home->lines.back().kind == LK::ERROR && !c.home->collapsed);
+    c.exec(b, "/guide");
+    Buffer* g = c.active;
+    assert(g->name == "*guide" && c.console_tabs() && c.tab_num(g) == -1 && c.num_tag(g).empty() && c.tab_num(st) == 1 && c.num_tag(b) == "2:");
+    for (auto& x : {"", "x", "99", "-1", "1234567", "2x"}) assert(!c.by_num(x));
+    c.exec(g, "/win 2"), assert(c.active == b);
+    c.exec(b, "/win 99"), assert(c.active == b);
+    c.exec(b, "/win 0"), assert(c.active == c.home);
+    Tui t(c);
+    t.resize(100, 30), c.select(b);
+    auto draw = [&] { return t.resize(100, 30), plain(t.render()); };  // the whole screen, not what changed
+    auto key = [&](const char* k) { t.input(k, strlen(k)); };
+    key("\x1b" "0"), assert(c.active == c.home);
+    key("\x1b" "0"), assert(c.active == b);  // and back
+    key("\x1b" "3"), assert(c.active == two);
+    key("\x1b" "0"), key("\x1b" "0"), assert(c.active == two), c.select(b);
+    for (const char* pos : {"left", "right", "top"}) {
+        c.exec(c.home, std::string("/set tab_bar_position ") + pos);
+        std::string o = draw();
+        assert(has(o, *pos == 't' ? " 2:#a " : "2") && has(o, "*guide") && has(o, "2:ex/#a"));
+        c.exec(c.home, "/set tab_numbers off"), o = draw();
+        assert(!has(o, " 2:#a ") && has(o, "#a") && has(o, "2:ex/#a"));  // the status bar still says it
+        c.exec(c.home, "/set tab_numbers on");
+    }
+    assert(has(c.web_theme(), "\"tn\":1") && has(c.web_theme(), "\"ico\":1"));
+    c.exec(c.home, "/set tab_numbers off"), c.exec(c.home, "/set web_tab_icons off"), assert(has(c.web_theme(), "\"tn\":0") && has(c.web_theme(), "\"ico\":0"));
+    c.exec(c.home, "/set tab_numbers on"), c.exec(c.home, "/set web_tab_icons on");
+
+    // the console's tabs fold as a network's do
+    auto menu = [&](Buffer* x) { std::string o; for (auto& i : c.tab_menu(x)) o += i.first + "=" + i.second + ";"; return o; };
+    assert(has(menu(c.home), "Hide its tabs=/fold;"));
+    c.exec(g, "/fold"), assert(c.home->collapsed && !st->collapsed && has(c.web_buf(c.home, false), "\"fold\":1") && has(menu(c.home), "Show its tabs=/fold;"));
+    c.exec(c.home, "/set tab_bar_position left"), c.select(b);
+    std::string o = draw();
+    assert(has(o, "CMD") && has(o, "+1") && !has(o, "\u2514 *guide") && has(o, "\u2514 #a"));
+    c.select(c.home), key("\x0e"), assert(c.active == st);  // Ctrl+N: past the hidden one
+    c.web_input("{\"t\":\"fold\",\"buf\":" + std::to_string(c.home->id) + "}"), assert(!c.home->collapsed && has(draw(), "\u2514 *guide"));
+    c.exec(c.home, "/fold"), c.close(g), assert(!has(draw(), " +0")), c.home->collapsed = false;
+    c.select(b);
+
+    // /topic asks the server: who set it and when, as on joining; another channel's answers where it was asked
+    c.exec(b, "/topic"), assert(sent() == "TOPIC #a\r\n");
+    feed(":x 332 me #a :the topic\r\n:x 333 me #a carol!u@h 1700000000\r\n");
+    assert(b->lines[b->lines.size() - 2].text == "Topic: the topic" && last(b).rfind("Topic set by carol on 2023-11-", 0) == 0);
+    assert(topic_label(b->lines[b->lines.size() - 2]) == 7 && !topic_label(b->lines.back()));
+    c.exec(b, "/topic #far"), assert(sent() == "TOPIC #far\r\n");
+    feed(":x 332 me #far :over there\r\n:x 333 me #far bob 1700000000\r\n");
+    const Line& far = b->lines[b->lines.size() - 2];
+    assert(far.text == "Topic of #far: over there" && far.kind == LK::TOPIC && topic_label(far) == 15 && has(last(b), "Topic set by bob on ") && b->topic == "the topic");
+    feed(":carol!u@h TOPIC #a :new one\r\n"), assert(!topic_label(b->lines.back()) && b->topic == "new one");
+
+    // /whowas: a block for each time, the newest first
+    c.exec(b, "/whowas"), assert(b->lines.back().kind == LK::ERROR && sent().empty());
+    c.exec(b, "/whowas bob 2"), assert(sent() == "WHOWAS bob 2\r\n");
+    size_t n = b->lines.size();
+    feed(":x 314 me bob ~b old.host * :Bob B\r\n:x 312 me bob hub.example :Fri Jan 1 20:00:00 2027\r\n:x 330 me bob bobacc :was logged in as\r\n"
+         ":x 314 me bob ~b older.host * :Bob\r\n:x 369 me bob :End of WHOWAS\r\n");
+    assert(b->lines.size() == n + 2 && s->whois.empty() && s->who.empty());
+    const Line w1 = b->lines[n], w2 = b->lines[n + 1];
+    assert(w1.text.rfind("╭─ bob ─ whowas ─", 0) == 0 && has(w1.text, "│ Address    ~b@old.host") && has(w1.text, "│ Account    bobacc") && has(w1.text, "│ Server     hub.example\n") && has(w1.text, "│ Last seen  Fri Jan 1 20:00:00 2027"));
+    assert(has(w2.text, "~b@older.host") && has(w2.text, "Last seen  earlier") && w1.badge_kind == 'w' && !strcmp(whois_key(w1.text), "whowas"));
+    assert(whois_own("$nick was $account on $server, $seen", w1.text)[0] == "bob was bobacc on hub.example, Fri Jan 1 20:00:00 2027");
+    assert(has(draw(), "╭─ bob ─ whowas ─"));
+    Theme keep = c.theme;
+    assert(load_theme("mirc", c.theme) && c.theme.formats.count("whowas") && !has(draw(), "╭─ bob")), c.theme = keep;
+    feed(":x 406 me ghost :There was no such nickname\r\n:x 369 me ghost :End of WHOWAS\r\n"), assert(has(b->lines.back().text + b->lines[b->lines.size() - 2].text, "There was no such nickname"));
+    feed(":x 311 me al u h * :Al\r\n:x 312 me al hub.example :The hub\r\n:x 318 me al :End\r\n"), assert(!strcmp(whois_key(last(b)), "whois") && has(last(b), "hub.example  The hub"));
+
+    // a server's notice said to a channel is the channel's; a private one's copy in the console names who it is from
+    n = st->lines.size(), feed(":irc.x NOTICE #a :to you all\r\n"), assert(last(b) == "to you all" && st->lines.size() == n);
+    c.select(two), feed(":carol!u@h NOTICE me :me: look here\r\n");  // no query open: in the network's tab
+    assert(has(last(c.home), "[ex/carol]") && has(last(c.home), "look here") && has(last(st), "look here"));
+    feed(":carol!u@h PRIVMSG #a :me: hey\r\n"), assert(has(last(c.home), "[ex/#a]"));
+    feed(":carol!u@h PRIVMSG me :me: psst\r\n"), assert(has(last(c.home), "[ex/carol]") && has(last(c.home), "psst"));
+    c.close(c.find(s, "carol")), c.select(b);
+
+    // /markall tells the server where it keeps read markers, once for each tab with news
+    s->caps.insert("draft/read-marker"), s->caps.insert("labeled-response"), c.select(two), sent();
+    feed(":carol!u@h PRIVMSG #a :news\r\n"), assert(b->activity);
+    c.exec(two, "/markall"), o = sent();
+    assert(!b->activity && !b->unread && o.find("MARKREAD #a timestamp=") == 0 && !has(o, "@label") && !has(o.substr(1), "MARKREAD"));
+    feed(":carol!u@h PRIVMSG #a :more\r\n"), b->read_sent = 0, key("\x12"), assert(!b->activity && has(sent(), "MARKREAD #a "));
+    s->caps.erase("draft/read-marker"), s->caps.erase("labeled-response"), c.select(b);
+    c.exec(b, "/bug"), assert(has(last(b), ISEKUR_VERSION) && sent().empty());
+
+    // the bouncer's clients don't hear who you ignore; joins they do. A passive one isn't you being there
+    auto p = std::make_shared<BncClient>();
+    p->on = true, p->net = "ex", p->user = "u", p->ip = "10.0.0.9", c.bnc_add(p);
+    auto heard = [&] { std::string r; for (auto& l : p->out) r += l + "\n"; p->out.clear(), p->out_bytes = 0; return r; };
+    c.exec(b, "/ignore troll"), heard();
+    const char* noise = ":troll!t@h PRIVMSG #a :spam\r\n:troll!t@h NOTICE me :spam\r\n:troll!t@h INVITE me #spam\r\n:troll!t@h PART #a\r\n:carol!c@h PRIVMSG #a :after\r\n";
+    feed(noise), o = heard(), assert(!has(o, "spam") && has(o, ":troll!t@h PART #a\n") && has(o, ":after"));
+    c.exec(c.home, "/set bnc.ignore off"), feed(noise), assert(has(heard(), "PRIVMSG #a :spam")), c.exec(c.home, "/set bnc.ignore on");
+    n = b->lines.size(), feed("@+typing=active :troll!t@h TAGMSG #a\r\n"), assert(!b->typing.count("troll") && b->lines.size() == n);
+    c.exec(b, "/unignore troll"), sent(), heard();
+    c.bnc_line(*p, "CAP REQ :causal.agency/passive"), assert(has(heard(), "ACK :causal.agency/passive") && p->passive());
+    c.exec(c.home, "/set bnc.enabled on"), c.exec(c.home, "/bnc"), assert(has(last(c.home), "10.0.0.9  ex as u (passive)"));
+    c.spoke = false, c.bnc_line(*p, "PRIVMSG #a :a robot's"), assert(!c.spoke);
+    c.bnc_line(*p, "CAP REQ :-causal.agency/passive"), c.bnc_line(*p, "PRIVMSG #a :mine"), assert(!p->passive() && c.spoke);
+    c.bnc_drop(p->id), sent();
+
+    // bouncer_passive, bouncer_ignores: asked for only when on. soju has no avatars, and its blocked nicks are its /ignore list
+    c.cfg["server.ex"]["bouncer_passive"] = "on", feed(":x CAP me NEW :causal.agency/passive\r\n"), assert(sent() == "CAP REQ :causal.agency/passive\r\n");
+    s->caps_ls.insert("soju.im/bouncer-networks");
+    const char* offer = ":x CAP me NEW :draft/metadata-2=max-keys=0\r\n";
+    feed(offer), assert(sent().empty());
+    c.cfg["server.ex"]["bouncer_ignores"] = "on", feed(offer), assert(sent() == "CAP REQ :draft/metadata-2\r\n");
+    feed(":x CAP me ACK :draft/metadata-2\r\n"), assert(sent() == "METADATA * SUB soju.im/blocked\r\n" && !s->has_avatars());
+    n = c.home->lines.size();
+    feed(":x METADATA Troll soju.im/blocked * 1\r\n:x METADATA pal soju.im/blocked * 0\r\n:x METADATA pal soju.im/muted * 1\r\n");
+    assert(!s->blocks && c.ignored(s, "troll!u@h") && !c.ignored(s, "pal!u@h"));
+    c.exec(b, "/ignore early"), assert(sent().empty() && has(c.opt("server.ex", "ignore"), "early")), c.exec(b, "/unignore early");  // not subscribed yet: the board's own list
+    n = c.home->lines.size(), feed(":x 770 * soju.im/blocked\r\n"), assert(s->blocks && c.home->lines.size() == n);
+    c.exec(b, "/ignore spammer"), assert(sent() == "METADATA spammer SET soju.im/blocked 1\r\n" && c.opt("server.ex", "ignore").empty() && !c.ignored(s, "spammer!u@h"));
+    feed(":x 761 * spammer soju.im/blocked * 1\r\n:x METADATA spammer soju.im/blocked * 1\r\n");
+    assert(c.ignored(s, "Spammer!u@h") && last(c.home).rfind("Ignoring spammer on ex (kept by the bouncer", 0) == 0);
+    n = b->lines.size(), feed(":spammer!u@h PRIVMSG #a :buy\r\n"), assert(b->lines.size() == n);
+    c.exec(b, "/ignore spammer!*@*"), assert(sent().empty() && last(b) == "spammer is ignored on ex already, by the bouncer");
+    c.exec(b, "/ignore"), assert(last(b) == "Ignoring on ex, kept by the bouncer: spammer troll");
+    for (const char* l : {"/ignore *!*@bad.host", "/ignore -p quiet", "/ignore -u2h later", "/ignore b*t"}) c.exec(b, l);  // masks, types and times stay here
+    assert(sent().empty() && split(c.opt("server.ex", "ignore"), ' ').size() == 4);
+    c.cfg["server.ex"]["ignore"] = "spammer!*@*,x", assert(!c.ignored(s, "spammer!u@h"));  // an exception here wins
+    c.cfg["server.ex"]["ignore"] = "spammer!*@*", c.exec(b, "/unignore spammer");  // on both lists: off both
+    assert(sent() == "METADATA spammer SET soju.im/blocked 0\r\n" && c.opt("server.ex", "ignore").empty());
+    feed(":x METADATA spammer soju.im/blocked * 0\r\n"), assert(!c.ignored(s, "spammer!u@h") && last(c.home).rfind("No longer ignoring spammer on ex", 0) == 0);
+    c.exec(b, "/unignore spammer"), assert(sent().empty() && has(last(b), "is not ignored on ex"));
+    c.exec(b, "/avatar"), assert(sent().empty() && last(b) == "ex has no avatars");
+    feed(":x CAP me DEL :draft/metadata-2\r\n"), assert(!s->blocks && s->blocked.empty());
+}
+
 int main(int, char** argv) {
     std::ifstream f(argv[1]);
     std::string themes((std::istreambuf_iterator<char>(f)), {});
     themes_blob = themes;
     for (auto& n : theme_names()) { Theme t; assert(load_theme(n, t) && !t.el.empty()); }
     assert(theme_names().size() == 48);
-    shortcuts(), audit(), avatars();
+    shortcuts(), audit(), avatars(), since_063();
 
     long long clock = 1000000;
     Core c;
@@ -386,7 +534,7 @@ int main(int, char** argv) {
     }
     {  // /split: two panes, Alt+O swaps, picking the other's tab swaps, closing it unsplits
         Buffer* home = c.home;
-        c.select(b), c.exec(b, "/split 1"), assert(c.split_buf == home);
+        c.select(b), c.exec(b, "/split 0"), assert(c.split_buf == home);
         t.resize(100, 30);
         std::string o = t.render();
         assert(has(o, "│") && has(o, "iSekur"));
@@ -766,7 +914,7 @@ int main(int, char** argv) {
             c.select(b);
             feed(":x 324 me_ #auto +nt\r\n"), assert(last(b) == "Channel #auto modes: [+nt]");
             feed(":x 329 me_ #auto 1700000000\r\n"), assert(has(last(b), "Channel #auto created 2023-11-"));
-            feed(":x 333 me_ #auto bob!u@h 1700000000\r\n"), assert(has(last(b), "Topic set by bob (u@h) on 2023-11-"));
+            feed(":x 333 me_ #auto bob!u@h 1700000000\r\n"), assert(last(b).rfind("Topic set by bob on 2023-11-", 0) == 0 && last(b).size() == strlen("Topic set by bob on 2023-11-14 22:13"));
             feed(":x 221 me_ +iw\r\n"), assert(last(b) == "Your user mode is [+iw]");
             c.exec(b, "/names"), assert(has(b->lines[b->lines.size() - 2].text, "Users in #auto: ") && last(b)[0] == '[');
             assert(has(c.web_lines(b, "lines", b->lines.size() - 1, b->lines.size()), "\"bk\":\"n\""));
@@ -849,7 +997,7 @@ int main(int, char** argv) {
         clock += 60000, c.send(s, "PASS secret"), c.take(s), assert(last(raw) == "\xe2\x86\x92 PASS ***");
         feed(":x NOTICE me_ :hi\r\n"), assert(last(raw) == "\xe2\x86\x90 :x NOTICE me_ :hi");
         c.exec(raw, "/close"), feed(":x NOTICE me_ :hi\r\n"), assert(s->raw_id == 0);
-        c.exec(b, "/win 1"), assert(c.active == c.home);
+        c.exec(b, "/win 0"), assert(c.active == c.home);
         c.exec(c.home, "/servers"), assert(last(c.home) == "ex: irc.example.org:6697 tls, connected as me_");
         c.exec(c.home, "/server"), assert(last(c.home).rfind("Usage: /server", 0) == 0);
         c.exec(c.home, "/sysinfo"), assert(c.home->lines.back().kind == LK::ERROR);  // no board here
@@ -1830,7 +1978,7 @@ int main(int, char** argv) {
         t.resize(100, 30), c.select(b);
         c.exec(c.home, "/set tab_bar_position top"), c.exec(c.home, "/set colors 256"), c.exec(c.home, "/set cursor off");
         std::string o = t.render();
-        assert(has(o, "38;5;") && !has(o, "38;2;") && !has(o, "\x1b[?25h") && has(o, " 1:CMD "));
+        assert(has(o, "38;5;") && !has(o, "38;2;") && !has(o, "\x1b[?25h") && has(o, " 0:CMD ") && has(o, " 1:"));
         c.exec(c.home, "/set tab_bar_position foo"), assert(c.home->lines.back().kind == LK::ERROR);
         c.exec(c.home, "/set nick_width 30"), assert(c.home->lines.back().kind == LK::ERROR);
         c.exec(c.home, "/set cpu_levels 90 50 10"), assert(c.home->lines.back().kind == LK::ERROR);

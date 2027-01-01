@@ -24,6 +24,7 @@ void Core::bnc_from_server(Server* s, const std::string& raw, const Msg& m) {  /
         c == "METADATA" || c == "761" || c == "766" || c == "770" || c == "774") return;  // the clients didn't ask for these
     if (auto bt = m.tags.find("batch"); bt != m.tags.end() && s->hist.count(bt->second)) return;  // history the board asked for
     if (keep_refused(s, m)) return;  // keep_nick's own try
+    if (on("bnc", "ignore") && ignore_drops(s, m)) return;  // whoever you /ignore, the clients don't hear either. Not -j's joins and parts: their nick lists need them
     std::string l = raw[0] == '@' ? raw.substr(std::min(raw.size(), raw.find(' ') + 1)) : raw;
     auto t = m.tags.find("time");
     std::string tm = t == m.tags.end() ? "" : t->second;
@@ -139,8 +140,8 @@ void Core::bnc_line(BncClient& c, const std::string& raw) {
     if (cmd == "CAP") {
         std::string sub = m.p(0);
         for (auto& ch : sub) ch = (char)toupper((unsigned char)ch);
-        static const std::set<std::string> OFFER = {"server-time", "sasl", "echo-message", "batch", "draft/chathistory", "away-notify", "account-notify", "chghost", "setname", "multi-prefix", "extended-join", "userhost-in-names", "invite-notify"};
-        if (sub == "LS") c.cap_neg = !c.on, bnc_put(c, ":isekur CAP " + me + " LS :server-time sasl=PLAIN echo-message batch draft/chathistory away-notify account-notify chghost setname multi-prefix extended-join userhost-in-names invite-notify");
+        static const std::set<std::string> OFFER = {"server-time", "sasl", "echo-message", "batch", "draft/chathistory", "away-notify", "account-notify", "chghost", "setname", "multi-prefix", "extended-join", "userhost-in-names", "invite-notify", "causal.agency/passive"};
+        if (sub == "LS") c.cap_neg = !c.on, bnc_put(c, ":isekur CAP " + me + " LS :server-time sasl=PLAIN echo-message batch draft/chathistory away-notify account-notify chghost setname multi-prefix extended-join userhost-in-names invite-notify causal.agency/passive");
         else if (sub == "LIST") {
             std::string l;
             for (auto& x : c.caps) l += (l.empty() ? "" : " ") + x;
@@ -201,7 +202,7 @@ void Core::bnc_line(BncClient& c, const std::string& raw) {
         Buffer* b = find(s, to);
         if (!b && !chan && bufs.size() < MAX_BUFS && to.find(',') == std::string::npos && !to.empty() && to[0] != '*') b = open(s, BT::QUERY, to);
         // you wrote (not a CTCP reply the client sends by itself): autoaway, as iSekur's
-        if (text.empty() || text[0] != '\1' || action) spoke = true, key_at = moved_at = now_ms();
+        if (!c.passive() && (text.empty() || text[0] != '\1' || action)) spoke = true, key_at = moved_at = now_ms();
         // a chat of ours: as if typed here (shown everywhere, encrypted if it is); else as it came
         if (b && (b->type == BT::QUERY || b->joined) && (text.empty() || text[0] != '\1' || action) && s->state == SS::CONNECTED) {
             if (action) text = text.substr(8, text.size() - 8 - (text.back() == '\1'));
@@ -294,7 +295,7 @@ void Core::bnc_login(BncClient& c, bool ok) {
         }
     }
     c.room = c.out_bytes + 256 * 1024;
-    print(home, LK::INFO, "Bouncer: " + c.user + " attached to " + s->name + " from " + c.ip);
+    print(home, LK::INFO, "Bouncer: " + c.user + " attached to " + s->name + " from " + c.ip + (c.passive() ? " (passive)" : ""));
 }
 int Core::bnc_add(std::shared_ptr<BncClient> c) {
     c->id = bnc_next++;

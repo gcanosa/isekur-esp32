@@ -113,8 +113,16 @@ Snote snote_parse(const Line& l);
 Style snote_style(const Theme& t, const Snote& n);  // the color of its label
 constexpr size_t WHOIS_LABEL = 11;  // a whois row's label column (whois_text)
 std::string whois_text(const std::map<std::string, std::string>& w);
-// a theme's [formats] whois: that block in the theme's own rows, colored with mIRC codes. "\v" in one: where the rows it wraps onto start
+const char* whois_key(const std::string& block);  // "whowas" for a whowas' block (it says when), else "whois": the [formats] key that words it
+// a theme's [formats] whois or whowas: that block in the theme's own rows, colored with mIRC codes. "\v" in one: where the rows it wraps onto start
 std::vector<std::string> whois_own(const std::string& format, const std::string& block);
+// how long the "Topic: " or "Topic of #chan: " before a channel's topic is, 0 on other lines: the console draws it bold and the topic in the
+// chat's color, apart from the lines around it (the webchat's TOPIC_RE)
+inline size_t topic_label(const Line& l) {
+    if (l.kind != LK::TOPIC || (l.text.rfind("Topic: ", 0) && l.text.rfind("Topic of ", 0))) return 0;
+    size_t at = l.text.find(": ");  // a channel's name has no spaces
+    return at == std::string::npos ? 0 : at + 2;
+}
 // e2e_effect, as iSekur's: a line (de)crypts in E2E_FX_MS. Incoming: noise settles into the text, left to right with a little scatter;
 // your own: a band of noise sweeps over it. Text char i of n at now: the glyph to draw instead, or 0 to draw it as is
 constexpr long long E2E_FX_MS = 450;
@@ -158,7 +166,7 @@ struct Buffer {
     long long join_id = 0;                    // the "You have joined" line: history goes above it
     char quiet = 0;      // /quiet: 0 shows joins and the rest, 'a' hides them, 's' but for who spoke lately
     bool quiet_typing = false;  // made quiet by /typing, not by you
-    bool collapsed = false;     // /fold, on a network's tab: its channels are out of the tab list
+    bool collapsed = false;     // /fold, on a network's tab: its channels are out of the tab list; on the console: the tabs under it
     bool placed = false;        // /move put it there: autosort leaves it be
 };
 struct Server {
@@ -196,7 +204,7 @@ struct Server {
     struct BanEntry { std::string mask, setter; time_t ts; };
     struct BanList { std::string chan, err; char mode = 'b'; std::vector<BanEntry> v; bool loading = false; time_t at = 0; };
     BanList bl;  // the list the webchat's ban window asked for last
-    std::string whois;  // irc_lower(nick) between its 311 and 318
+    std::string whois;  // irc_lower(nick) between its 311 and 318 (a whowas: 314 and 369)
     std::map<std::string, std::string> who;  // what that whois said so far, by label ("nick": the nick itself)
     int cap_wait = 0;       // CAP REQ lines not answered yet
     std::string statusmsg;  // 005 STATUSMSG: the prefixes a message to part of a channel may have (@#chan)
@@ -225,6 +233,10 @@ struct Server {
     std::string av_sent;                     // ours as last sent; "" = none
     std::set<std::string> av_ask;            // irc_lower(nick)s a /avatar asks about: their 761 / 766 is shown
     std::map<std::string, time_t> av_sync;   // irc_lower(#chan) -> when to ask for its avatars again (774); 0: asked
+    bool soju() const { return caps_ls.count("soju.im/bouncer-networks") > 0; }
+    bool has_avatars() const { return caps.count("draft/metadata-2") > 0 && !soju(); }  // soju takes only its own metadata keys
+    std::set<std::string> blocked;           // bouncer_ignores: irc_lower(nick)s soju has blocked; told again on every connect, never in the settings
+    bool blocks = false;                     // soju took our subscription to them: /ignore nick goes there
     int sts_port = 0;                        // STS: TLS on this port whatever the config says (an upgrade)
     bool conn_tls = false;                   // this connection is TLS with the certificate checked (set by the network task)
     bool utf8only = false;                   // ISUPPORT UTF8ONLY: the legacy charset stays off
@@ -288,6 +300,7 @@ struct BncClient {  // an IRC client on the bouncer port; bnc.cpp has its socket
     std::string ip, nick, user, pass, net;
     bool cap_neg = false, cap_time = false, got_user = false, want_auth = false, on = false, done = false;
     std::set<std::string> caps;  // what it asked for: server-time, echo-message, batch, draft/chathistory, away-notify...
+    bool passive() const { return caps.count("causal.agency/passive") > 0; }  // pounce's: it isn't you being there (a logger, a notifier)
     bool sasl = false, authed = false;  // logging in by SASL PLAIN; the login was right
     int fails = 0;
     std::deque<std::string> out;  // lines for it, without \r\n
@@ -368,7 +381,15 @@ struct Core {
     void lock_tick();
     unsigned exits = 0;  // /exit: every SSH console closes when it changes
     void exit_cmd(Buffer* b, const std::string& cmd, std::string args);
-    void fold(Buffer* st);  // a network's channels out of the tab list, and back (/fold, the webchat's arrow)
+    void fold(Buffer* st);  // a network's channels, or the console's tabs, out of the tab list, and back (/fold, the webchat's arrow)
+    Buffer* head(const Buffer* b) const { return b->srv ? b->srv->status : home; }  // the tab b is listed under: its network's, or the console
+    bool console_tabs() const { return bufs.size() > 1 && !bufs[1]->srv; }          // *guide, *about: open() puts them right after it
+    int tab_num(const Buffer* b) const;          // the number a tab shows and /win takes: the console 0, the first network 1 and so on; -1: a tab under the console has none
+    std::string num_tag(const Buffer* b) const { int n = tab_num(b); return n < 0 ? "" : std::to_string(n) + ":"; }  // "3:", before its name
+    Buffer* by_num(const std::string& n) const;  // null: not a number, or no such tab
+    void go_console();                           // Alt+0: to the console, and there, back to the tab it was opened from
+    int console_from = 0;                        // that tab's id
+    void mark_all_read();                        // /markall, Ctrl+R: no tab has news, here or (draft/read-marker) on your other clients
     std::function<std::string()> cfg_load;  // /reload: the settings as kept in flash
     std::string web_themecat();             // the webchat's theme picker: the installed ones and the catalog's
     ThemeCat theme_cat() const;
@@ -502,7 +523,8 @@ struct Core {
     bool alias_run(Buffer* b, const std::string& name, const std::string& args);
     int typing_quiet(bool on);  // /typing: quiet channels while it is on; how many changed
     bool ignored(Server* s, const std::string& prefix);
-    std::string ignore_types(Server* s, const std::string& prefix);  // [server.X] and -w's [general] ignore: the types that match
+    bool ignore_drops(Server* s, const Msg& m, bool* strip = nullptr);  // this message is one /ignore drops; strip: it only loses its colors
+    std::string ignore_types(Server* s, const std::string& prefix);  // [server.X] and -w's [general] ignore, soju's blocked nicks: the types that match
     bool hilight_word(Server* s, const std::string& text);
     void notify_seen(Server* s, const std::string& nicks, bool on, bool all);
     bool keep_refused(const Server* s, const Msg& m) const;  // the server's no to keep_nick's NICK (nobody typed it: not shown)
@@ -540,6 +562,7 @@ struct Core {
     std::string sasl_pick(Server* s);        // the mechanism to use: "" none
     void sasl_step(Server* s, const std::string& in);
     bool avatar_line(Server* s, const Msg& m);  // METADATA and its numerics: true if it was one
+    void blocks_start(Server* s);            // bouncer_ignores: subscribe to soju's blocked nicks
     void avatar_start(Server* s);            // connected and the capability is on: subscribe, and send ours
     void avatar_send(Server* s);             // avatar_url to the server: set, or taken away
     void avatar_put(Server* s, const std::string& url);  // "": none
@@ -599,6 +622,7 @@ struct Core {
     void about(Buffer* from);  // the *about tab, as iSekur's
     std::string ask_infos() const;  // the Settings window's list  // scans, then wifi_seen; show: prints it in b
     long long typing_until = 0;  // typing_effect: a line is still typing itself out (the console draws more often)
+    std::string next_from;       // print(): whom a private message is from, for its hilight_window copy
     int next_hilight = 0;        // print(): 1 a highlight (the hilight_window copy of a line), -1 not one, and no bell
     // check_updates (update.cpp): once a day <update.url>.version, a newer one is said once
     std::string update_ver;      // the newer release, "" none

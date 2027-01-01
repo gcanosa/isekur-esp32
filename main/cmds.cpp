@@ -53,12 +53,15 @@ std::vector<std::pair<std::string, std::string>> Core::arg_names(const Buffer* b
     } else if (cmd == "alias" && (!n || is({"del"}))) {
         if (auto al = cfg.find("alias"); al != cfg.end()) for (auto& [k, v] : al->second) if (!v.empty()) out.push_back({k, perform_show(v)});
     } else if (cmd == "win" && !n) {
-        for (size_t i = 0; i < bufs.size(); i++) out.push_back({std::to_string(i + 1), bufs[i]->name + (bufs[i]->srv && bufs[i]->type != BT::STATUS ? "  " + bufs[i]->srv->name : "")});
+        for (auto& t : bufs) if (int i = tab_num(t.get()); i >= 0) out.push_back({std::to_string(i), t->name + (t->srv && t->type != BT::STATUS ? "  " + t->srv->name : "")});
     } else if (cmd == "theme" && is({"update"})) for (auto& t : theme_names()) out.push_back({t, ""});
     else if (cmd == "perform" && is({"preset"})) out = {{"undernet", "X"}, {"quakenet", "Q"}, {"eggdrop", "a bot"}, {"idlerpg", "the IdleRPG bot"}};
     else if (cmd == "hilight" && is({"del"})) for (auto& h : mine("hilight_words")) out.push_back({h, ""});
     else if (cmd == "notify" && is({"del"})) for (auto& h : mine("notify")) out.push_back({h, ""});
-    else if (cmd == "unignore" && !n) for (auto& h : mine("ignore")) out.push_back({ign_mask(h), ""});
+    else if (cmd == "unignore" && !n) {
+        for (auto& h : mine("ignore")) out.push_back({ign_mask(h), ""});
+        if (b && b->srv) for (auto& h : b->srv->blocked) out.push_back({h, "kept by the bouncer"});
+    }
     else if (cmd == "keys" && is({"set", "add", "default"})) {
         for (auto& r : key_rows(keymap())) if (!r.act.empty()) {
             std::string l;
@@ -80,7 +83,7 @@ static std::string edit_words(const std::string& list, const std::string& w, boo
 
 std::string Core::ignore_types(Server* s, const std::string& prefix) {
     if (prefix.find('!') == std::string::npos) return "";  // servers and services' notices stay
-    std::string who = irc_lower(prefix), out, types;
+    std::string who = irc_lower(prefix), out = s->blocked.count(who.substr(0, who.find('!'))) ? "pcntid" : "", types;
     time_t now = time(nullptr), until;
     for (const std::string& sec : {std::string("server.") + s->name, std::string("general")})  // general: /ignore -w, every network
         for (auto& e : split(opt(sec, "ignore"), ' ')) {
@@ -368,13 +371,14 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         if (!chat) return err("Go to a channel or a private chat");
         return say(b, text, LK::MSG), true;
     }
-    if (cmd == "fold") {  // a network's channels out of the tab list, and back
-        if (!s) return err("Not a network's tab");
-        Buffer* st = s->status;
+    if (cmd == "fold") {  // a network's channels, or the console's tabs, out of the tab list, and back
+        if (!s && !console_tabs()) return err("The console has no tabs to hide");
+        Buffer* st = head(b);
         fold(st);
         int n = 0;
         for (auto& x : bufs) n += x->srv == s && x.get() != st;
-        return info(st->collapsed ? s->name + "'s " + std::to_string(n) + " tabs are folded into it (+" + std::to_string(n) + "); /fold again shows them" : s->name + "'s tabs show again");
+        std::string whose = (s ? s->name : "The console") + "'s ";
+        return info(st->collapsed ? whose + std::to_string(n) + " tabs are folded into it (+" + std::to_string(n) + "); /fold again shows them" : whose + "tabs show again");
     }
     if (cmd == "typing") {  // /typing [on|off]: typing_effect
         if (!args.empty() && args != "on" && args != "off") return err("Usage: /typing [on|off]");
@@ -462,6 +466,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         std::vector<std::string> av = split(args, ' '), rest;
         for (size_t i = 0; i < av.size(); i++) {
             const std::string& a = av[i];
+            if (a.empty()) continue;  // /ignore alone: the list
             if (a.size() < 2 || a[0] != '-') { rest.push_back(a); continue; }
             if (a == "-t" && i + 2 < av.size() && parse_span(av[i + 1])) { span = parse_span(av[++i]); continue; }  // the old "-t 2h mask"; -t alone is CTCPs, as in mIRC
             for (size_t j = 1; j < a.size(); j++) {
@@ -493,11 +498,24 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
                 std::string ty, m = ign_mask(e, &until, &ty);
                 shown += (shown.empty() ? "" : " ") + m + (ty != "pcntid" ? " [" + ty + "]" : "") + (until ? " (" + fmt_dur((long)(until - now)) + " left)" : "");
             }
-            info(masks.empty() ? "Ignore list on " + where + " is empty" : "Ignoring on " + where + ": " + shown);
+            std::string there;  // soju's own list (bouncer_ignores)
+            if (!all) for (auto& n : s->blocked) there += (there.empty() ? "" : " ") + n;
+            if (!masks.empty() || there.empty()) info(masks.empty() ? "Ignore list on " + where + " is empty" : "Ignoring on " + where + ": " + shown);
+            if (!there.empty()) info("Ignoring on " + where + ", kept by the bouncer: " + there);
             if (!all && !opt("general", "ignore").empty()) info("On every network too: /ignore -lw");
             return true;
         }
-        std::string mask = rest[0];
+        std::string mask = rest[0], who = mask;
+        if (who.size() > 4 && who.compare(who.size() - 4, 4, "!*@*") == 0) who.resize(who.size() - 4);
+        // bouncer_ignores: a nick and nothing else goes on soju's list, not the settings', and off it too: the other clients
+        // there follow. Masks, types and times stay here, soju has none
+        bool plain = s && !all && s->blocks && s->state == SS::CONNECTED && rest.size() == 1 && who.find_first_of("*?!@:,") == std::string::npos && s->chantypes.find(who[0]) == std::string::npos;
+        bool there = plain && s->blocked.count(irc_lower(who));
+        auto block = [&](const char* v) { send(s, "METADATA " + who + " SET soju.im/blocked " + v); };  // its METADATA back says it's done
+        if (!rm && plain && types.empty() && !span) {
+            if (there) return info(who + " is ignored on " + where + " already, by the bouncer");
+            return block("1"), true;
+        }
         if (rest.size() > 1) {  // nick N: their address, as the nicklists know it
             const std::string& n = rest[1];
             if (n.size() != 1 || !isdigit((unsigned char)n[0])) return err(usage);
@@ -510,7 +528,8 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         } else if (mask.find('!') == std::string::npos && mask.find('@') == std::string::npos) mask += "!*@*";
         auto it = std::find_if(masks.begin(), masks.end(), [&](const std::string& e) { return irc_lower(ign_mask(e)) == irc_lower(mask); });
         if (rm) {
-            if (it == masks.end()) return err(mask + " is not ignored on " + where);
+            if (there) block("0");
+            if (it == masks.end()) return there ? true : err(mask + " is not ignored on " + where);  // in the settings as well: off both
             masks.erase(it);
         } else {  // again: the new types and time (or for good) replace the old
             std::string e = mask + (types.empty() || types == "pcntid" ? "" : "," + types) + (span ? "=" + std::to_string((long long)(now + span)) : "");
@@ -670,7 +689,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
     }
     if (cmd == "avatar") {
         if (!son(s, "avatars")) return err("Avatars are off here: /set avatars on");
-        if (!s->caps.count("draft/metadata-2")) return err(s->name + " has no avatars");
+        if (!s->has_avatars()) return err(s->name + " has no avatars");
         std::string a = word(args);
         if (a.empty()) a = s->nick;
         if (irc_lower(a) == "off") {
@@ -714,8 +733,7 @@ bool Core::more_cmd(Buffer* b, const std::string& cmd, std::string args) {
         return info(q == 'a' ? "Quiet mode on: joins, parts, quits, nick changes and mode changes are hidden here" : q == 's' ? "Quiet mode smart: joins, parts, quits, nick changes and mode changes show only for people who spoke in the last 5 minutes" : "Quiet mode off: showing joins, parts, quits, nick changes and mode changes");
     }
     if (cmd == "win") {
-        int n = atoi(args.c_str());
-        if (n >= 1 && n <= (int)bufs.size()) select(bufs[n - 1].get());  // as iSekur's: says nothing when there is no such tab
+        if (Buffer* t = by_num(args.substr(0, args.find(' ')))) select(t);  // as iSekur's: says nothing when there is no such tab
         return true;
     }
     if (cmd == "move") {  // as iSekur's: this tab to place N among its network's tabs, a network's tab (with its tabs) among the networks
@@ -945,7 +963,7 @@ void Core::list_table(Server* s) {
 
 // /split [side|stack|auto] [N|name|off]: a second tab beside the focused one (the SSH console's)
 void Core::split_cmd(Buffer* b, const std::string& args) {
-    auto label = [&](Buffer* t) { size_t i = 0; while (bufs[i].get() != t) i++; return std::to_string(i + 1) + ":" + (t->srv ? t->name : "iSekur"); };
+    auto label = [&](Buffer* t) { return num_tag(t) + (t == home ? "iSekur" : t->name); };
     std::string a;
     int mode = -1;
     for (auto& w : split(args, ' ')) {
@@ -970,8 +988,7 @@ void Core::split_cmd(Buffer* b, const std::string& args) {
         while (bufs[i].get() != active) i++;
         if (bufs.size() > 1) t = bufs[(i + 1) % bufs.size()].get();  // the next tab
     } else if (a.find_first_not_of("0123456789") == std::string::npos) {
-        size_t n = (size_t)atoi(a.c_str());
-        if (n >= 1 && n <= bufs.size()) t = bufs[n - 1].get();
+        t = by_num(a);
     } else {
         for (auto& x : bufs) if (!t && x->srv == b->srv && irc_lower(x->name) == irc_lower(a)) t = x.get();  // this network's first
         for (auto& x : bufs) if (!t && irc_lower(x->name) == irc_lower(a)) t = x.get();
@@ -1066,7 +1083,7 @@ void Core::serve_cmd(Buffer* b, const std::string& w, std::string args) {
         return info("Webchat on https://" + ip + (port == 443 ? "" : ":" + std::to_string(port)) + (cm == std::string::npos ? "" : " (" + st.substr(cm + 2) + ")"));
     }
     info("BNC on " + ip + ":" + std::to_string(port) + " (TLS), log in as " + opt("login", "user") + "/<network>:<password>" + (cfg["bnc"]["password_hash"].empty() ? "" : " (the bouncer's own password; /bnc password off: the board's login)"));
-    for (auto& x : bncs) info("  " + x->ip + "  " + (x->net.empty() ? "(no network)" : x->net) + " as " + (x->on ? x->user : "logging in"));
+    for (auto& x : bncs) info("  " + x->ip + "  " + (x->net.empty() ? "(no network)" : x->net) + " as " + (x->on ? x->user : "logging in") + (x->passive() ? " (passive)" : ""));
     if (bncs.empty()) info("  no clients attached");
 }
 
@@ -1130,7 +1147,7 @@ static std::string theme_unknown(const std::string& body) {
                    "status_bat input input_prompt set_key set_value timestamp separator nicklist nicklist_title nicklist_border nicklist_op nicklist_voice msg_self event_marker event_marker_mid nick_bracket "
                    "nick_bracket_self marker day hilight note hilight_text hilight_line hilight_bar join join_text part part_text self_text quit notice action info event error menu menu_border menu_sel link plugin "},
         {"nicks", ""},  // any
-        {"formats", " join topic topic_set created status prompt whois "},
+        {"formats", " join topic topic_set created status prompt whois whowas "},
         {"layout", " nicklist_width tab_bar_width nick_width font_size frame_radius frame_gap nicklist nicklist_groups tabbar topicbar mirc_colors frame_shadow crt tab_bar_position window nick_brackets event_marker separator "
                    "timestamp font "}};
     for (auto& [sec, kv] : ini_parse(body, true)) {
@@ -1289,9 +1306,9 @@ std::string Core::web_themecat() {
            ",\"st\":\"" + (c.st == 1 ? "ok" : c.st == 2 ? "off" : "loading") + "\"}";
 }
 
-// ---- /fold: the webchat's arrow on a network's tab too -----------------------------------------------------------
+// ---- /fold: the webchat's arrow on a network's tab, and on the console, too -----------------------------------------------------------
 void Core::fold(Buffer* st) {
-    if (!st || st->type != BT::STATUS || !st->srv) return;
+    if (!st || st->type != BT::STATUS) return;
     st->collapsed = !st->collapsed, changed(st), ver++;
 }
 

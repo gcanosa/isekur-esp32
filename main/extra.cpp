@@ -20,8 +20,8 @@ void Core::poke(bool move) {  // someone is here: a key (or only the mouse)
 // ---- autoaway: away with nobody attached (console, webchat or bouncer), or after `idle` minutes without a key; back when you send something ----
 static void autoaway(Core& c) {
     long long now = c.now_ms();
-    // a bouncer client is somebody on too, as iSekur's
-    bool here = c.attached() || std::any_of(c.bncs.begin(), c.bncs.end(), [](auto& b) { return b->on && !b->done; });
+    // a bouncer client is somebody on too, as iSekur's; not a passive one
+    bool here = c.attached() || std::any_of(c.bncs.begin(), c.bncs.end(), [](auto& b) { return b->on && !b->done && !b->passive(); });
     if (here) c.gone_at = now;
     long idle = atol(c.opt("autoaway", "idle").c_str()) * 60000, limit = idle ? idle : atol(c.opt("autoaway", "grace").c_str()) * 1000;
     bool want = c.on("autoaway", "enabled") && ((!here && now - c.gone_at >= limit) || (idle && now - (c.on("autoaway", "mouse") ? c.moved_at : c.key_at) >= idle));
@@ -536,7 +536,7 @@ int fold_kind(const Line& l) {
     case LK::NICK: return 2;
     case LK::HOST: return 3;
     case LK::MODE: return t.rfind("mode/", 0) == 0 ? 4 : -1;
-    case LK::TOPIC: return t.find(" changed the topic to: ") != std::string::npos || t.find(" removed the topic") != std::string::npos ? 6 : -1;
+    case LK::TOPIC: return topic_label(l) ? -1 : t.find(" changed the topic to: ") != std::string::npos || t.find(" removed the topic") != std::string::npos ? 6 : -1;
     default: return -1;
     }
 }

@@ -79,7 +79,7 @@ std::string Core::web_theme() {
     std::string o = "{\"t\":\"theme\",\"name\":" + json_str(theme.name) + ",\"sb\":1000,\"font\":" + json_str(opt("general", "web_font") == "theme" ? "" : opt("general", "web_font")) +
                     ",\"fsize\":" + json_str(opt("general", "web_font_size").empty() ? theme.lay("font_size", "") : opt("general", "web_font_size")) +
                     ",\"tsa\":" + json_str(opt("general", "timestamp_align")) + ",\"tsh\":" + json_str(opt("general", "timestamp_hover")) + ",\"tree\":" + json_str(opt("general", "web_tree_lines")) + ",\"treew\":" + json_str(opt("general", "web_tree_width")) +
-                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"compact\":" + json_str(opt("general", "web_compact")) + ",\"group\":" + json_str(opt("general", "web_nick_grouping")) + ",\"snf\":" + (on("general", "snotice_format") ? "1" : "0") + ",\"swipe\":" + (on("general", "mobile_gestures") ? "1" : "0") + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
+                    ",\"ah\":" + json_str(opt("general", "web_tree_autohide")) + ",\"ub\":" + json_str(opt("general", "web_unread_badge")) + ",\"compact\":" + json_str(opt("general", "web_compact")) + ",\"group\":" + json_str(opt("general", "web_nick_grouping")) + ",\"snf\":" + (on("general", "snotice_format") ? "1" : "0") + ",\"swipe\":" + (on("general", "mobile_gestures") ? "1" : "0") + ",\"ip\":" + (on("general", "input_prompt") ? "1" : "0") + ",\"tn\":" + (on("general", "tab_numbers") ? "1" : "0") + ",\"ico\":" + (on("general", "web_tab_icons") ? "1" : "0") + ",\"logs\":" + std::string(on("general", "log") && !log_dir.empty() ? "1" : "0") + ",\"zen\":null,\"tint\":";
     char tj[64] = "null";  // twilight: the theme goes tinted; the page does its own colors and the pictures
     bool wt = tinted() && opt("twilight", "where") != "terminal";
     if (wt) snprintf(tj, sizeof tj, "[%.3f,%.3f,%.3f,0,%d]", tint[0], tint[1], tint[2], on("twilight", "media") ? 1 : 0);
@@ -100,7 +100,7 @@ std::string Core::web_theme() {
     o += "},\"lay\":{";
     for (auto& [k, v] : theme.layout) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(v);
     o += std::string(o.back() == '{' ? "" : ",") + "\"complete_suffix\":" + json_str(opt("general", "complete_suffix") == "off" ? "" : opt("general", "complete_suffix")) + "},\"fm\":{";  // [formats] status, prompt and whois: the page lays them out itself
-    for (const char* k : {"status", "prompt", "whois"})
+    for (const char* k : {"status", "prompt", "whois", "whowas"})
         if (auto f = theme.formats.find(k); f != theme.formats.end()) o += std::string(o.back() == '{' ? "" : ",") + json_str(k) + ":" + json_str(f->second);
     o += "},\"nicks\":[";
     for (RGB n : theme.nicks) o += std::string(o.back() == '[' ? "" : ",") + json_str(rgb_hex(shade({n, -1, 0}, dbg, true).fg));
@@ -173,20 +173,20 @@ static std::string desk_group(const Key& k) {
     static const std::map<std::string, const char*> G = {
         {"nick", "Identity"}, {"altnick", "Identity"}, {"keep_nick", "Identity"}, {"user", "Identity"}, {"realname", "Identity"},
         {"theme", "Look"}, {"theme_dir", "Look"}, {"colors", "Look"}, {"own_nick_color", "Look"}, {"timestamp", "Look"}, {"timestamp_align", "Look"}, {"timestamp_hover", "Look"},
-        {"nick_width", "Look"}, {"typing_effect", "Look"}, {"avatars", "Look"}, {"avatar_url", "Look"}, {"scrollback", "Look"}, {"tab_bar_position", "Look"}, {"tab_bar_width", "Look"}, {"nicklist_side", "Look"}, {"nicklist_width", "Look"},
+        {"nick_width", "Look"}, {"typing_effect", "Look"}, {"avatars", "Look"}, {"avatar_url", "Look"}, {"scrollback", "Look"}, {"tab_bar_position", "Look"}, {"tab_bar_width", "Look"}, {"tab_numbers", "Look"}, {"nicklist_side", "Look"}, {"nicklist_width", "Look"},
         {"statusbar", "Look"}, {"cpu_levels", "Look"}, {"mem_levels", "Look"}, {"input_prompt", "Look"}, {"mouse", "Look"}, {"cursor", "Look"}, {"web_font", "Look"}, {"web_font_size", "Look"}, {"web_tree_width", "Look"},
         {"quit_message", "Messages"}, {"part_message", "Messages"}, {"ctcp_version", "Messages"}, {"ctcp_time", "Messages"}, {"ctcp_ping", "Messages"}, {"send_typing", "Messages"},
         {"complete_suffix", "Messages"}, {"paste_confirm", "Messages"},
         {"join_filter", "Channels"}, {"log_keep", "Logs"}, {"lock_idle", "Security"},
-        {"web_tree_lines", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"web_compact", "Look"}, {"web_nick_grouping", "Look"}, {"mobile_gestures", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
+        {"web_tree_lines", "Look"}, {"web_tab_icons", "Look"}, {"web_tree_autohide", "Look"}, {"web_unread_badge", "Look"}, {"web_compact", "Look"}, {"web_nick_grouping", "Look"}, {"mobile_gestures", "Look"}, {"show_guide", "Look"}, {"banner_mono", "Look"},
         {"hilight_window", "Messages"}, {"bell_notifications", "Messages"}, {"activity", "Messages"}, {"snotice_format", "Messages"}, {"e2e_effect", "Channels"}};
     auto it = G.find(k.key);
     return it == G.end() ? k.group : it->second;
 }
 static int key_pos(const std::string& key) {  // where iSekur lists it in its group; the board's own keys after
     static const std::vector<std::string> O = {"sasl_fail_disconnect", "nick", "altnick", "keep_nick", "user", "realname", "theme", "theme_dir", "colors", "own_nick_color", "timestamp", "timestamp_align", "timestamp_hover",
-        "nick_width", "typing_effect", "avatars", "avatar_url", "scrollback", "tab_bar_position", "tab_bar_width", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "input_prompt", "mouse", "cursor", "web_font", "web_font_size",
-        "web_tree_lines", "web_tree_autohide", "web_tree_width", "web_unread_badge", "web_compact", "web_nick_grouping", "mobile_gestures", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "snotice_format", "paste_confirm", "complete_suffix", "send_typing",
+        "nick_width", "typing_effect", "avatars", "avatar_url", "scrollback", "tab_bar_position", "tab_bar_width", "tab_numbers", "nicklist_side", "nicklist_width", "statusbar", "cpu_levels", "mem_levels", "input_prompt", "mouse", "cursor", "web_font", "web_font_size",
+        "web_tree_lines", "web_tab_icons", "web_tree_autohide", "web_tree_width", "web_unread_badge", "web_compact", "web_nick_grouping", "mobile_gestures", "banner_mono", "show_guide", "hilight_window", "bell_notifications", "activity", "snotice_format", "paste_confirm", "complete_suffix", "send_typing",
         "quit_message", "part_message", "ctcp_version", "ctcp_time", "ctcp_ping", "join_filter", "e2e_effect", "log_keep", "lock_idle"};
     auto it = std::find(O.begin(), O.end(), key);
     return it == O.end() ? 1000 : (int)(it - O.begin());
@@ -287,7 +287,7 @@ std::vector<std::string> Core::web_input(const std::string& json) {
     else if (t == "focus") { if (m["pick"] == "1" && b != active) select(b); }
     else if (t == "read" || t == "seen") { if (b->activity || b->unread) b->activity = b->unread = 0, changed(b); mark_read(b); }
     else if (t == "typing") typed(b, m["text"]);
-    else if (t == "readall") { for (auto& x : bufs) x->activity = x->unread = 0, changed(x.get()); }
+    else if (t == "readall") mark_all_read();
     else if (t == "theme") {  // the picker's live preview: not saved
         if (load_theme(m["name"], theme)) { ver++; if (cast) cast(web_theme()); }
     } else if (t == "theme_cat") {  // the picker opened: what is known now, the catalog's list when it comes
@@ -382,6 +382,7 @@ std::vector<std::pair<std::string, std::string>> Core::nick_menu(Buffer* b, cons
     add("Query", "/query " + nick), add("Whois", "/whois " + nick), add("Mention", nick + ": ");
     add("", ""), add("CTCP Version", "/ctcp " + nick + " VERSION"), add("CTCP Ping", "/ctcp " + nick + " PING"), add("CTCP Time", "/ctcp " + nick + " TIME");
     bool ign = false;
+    ign |= s->blocked.count(irc_lower(nick)) > 0;
     for (auto& e : split(opt("server." + s->name, "ignore"), ' ')) ign |= irc_lower(e) == irc_lower(nick + "!*@*");
     add("", ""), add(ign ? "Unignore" : "Ignore", (ign ? "/unignore " : "/ignore ") + nick);
     if (half) {
@@ -413,6 +414,7 @@ std::vector<std::pair<std::string, std::string>> Core::tab_menu(Buffer* b) {
     Server* s = b->srv;
     if (b->type == BT::STATUS && !s) {  // the console tab: it never closes
         m = {{"Clear", "/clear"}, {"", ""}, {"Servers", "/servers"}, {"Keys", "/keys"}};
+        if (console_tabs()) m.insert(m.begin() + 1, {b->collapsed ? "Show its tabs" : "Hide its tabs", "/fold"});
         if (lock_on()) m.push_back({"", ""}), m.push_back({"Lock", "/lock"});
         return m;
     }

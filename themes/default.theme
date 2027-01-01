@@ -40,7 +40,7 @@ msg_self       = #82aaff default bold
 # nick_bracket = #5555ff    the < > of nick_brackets; unset: the nick's color
 # nick_bracket_self = #ff55ff    yours; unset: nick_bracket's
 marker         = #ff5fd7
-# day          = #565f89    the "end of Thu 10 Dec" and "start of" lines at midnight; unset: the timestamp's color
+# day          = #9ece6a    the "start of Fri 11 Dec" line at midnight; unset: join's. The "end of" line has the timestamp's color
 hilight        = #ffffff #c2185b bold
 # note         = #ffffff #c2185b bold    the INFO badge on iSekur's own notices (updates, hints); unset: hilight's
 hilight_text   = #ffd6ec default
@@ -67,6 +67,7 @@ palette = #ff6b6b #ffa94d #ffd43b #a9e34b #69db7c #38d9a9 #3bc9db #4dabf7 #748ff
 
 [formats]
 # whois = $nick is $address ($name)\n$nick on $channels    /whois in your own rows, as mirc.theme does; unset: a card
+# whowas = $nick was $address ($name)\n$nick was last seen $seen    the same for /whowas ($account, $server too); unset: a card
 
 [layout]
 nicklist       = on
